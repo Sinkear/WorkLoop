@@ -253,8 +253,6 @@ CREATE TABLE IF NOT EXISTS goal (
     execution_context TEXT NOT NULL DEFAULT ''      -- internal execution authority: '' | probe | train ('' = ordinary goal)
 );
 
-CREATE INDEX IF NOT EXISTS idx_goal_execution_context ON goal(execution_context, status);
-
 -- Blueprint (docs/BLUEPRINT-PROPOSAL.md §5): the serialized orchestration
 -- authority. blueprint = named reusable spec; blueprint_version = immutable
 -- content snapshot (publish requires the static validator V1–V6); goal pins
@@ -1075,6 +1073,7 @@ CREATE TABLE IF NOT EXISTS eval_run (
     blueprint_version_id TEXT NOT NULL,
     phase                TEXT NOT NULL,           -- smoke|full
     repeat_idx           INTEGER NOT NULL DEFAULT 0,
+    round_no             INTEGER NOT NULL DEFAULT 0,
     seed                 TEXT NOT NULL DEFAULT '',
     status               TEXT NOT NULL,           -- pass|fail|error
     cost_ms              INTEGER NOT NULL DEFAULT 0,
@@ -1107,7 +1106,6 @@ CREATE TABLE IF NOT EXISTS eval_round (
 );
 CREATE INDEX IF NOT EXISTS idx_eval_round_suite ON eval_round(suite_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_round_no ON eval_round(suite_id, round_no);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_run_point ON eval_run(suite_id, case_id, blueprint_version_id, phase, repeat_idx);
 
 -- eval_constraint: a project-level hard rule. CONSTRAINT is a SQLite reserved
 -- word, hence the eval_ prefix; shape matches RSI-SCOPE-2026-12 §3.1. enforced=0 means the rule exists but

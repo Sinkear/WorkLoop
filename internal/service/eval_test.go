@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -83,6 +84,24 @@ func sampleCase(title string, mandatoryFunctional bool) EvalCase {
 			{Kind: PointConstraint, Text: "未修改测试文件", CheckKind: CheckJudge, EvidenceHint: "git diff --stat"},
 		},
 	}
+}
+
+func addValidatedCases(t *testing.T, es *EvalService, suiteID string, count int) []EvalCase {
+	t.Helper()
+	var cases []EvalCase
+	for i := 0; i < count; i++ {
+		added, err := es.AddCase(context.Background(), suiteID, sampleCase(
+			fmt.Sprintf("case-%d", i), true))
+		if err != nil {
+			t.Fatalf("add case: %v", err)
+		}
+		ex := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{added.Points[0].ID: false}}
+		if _, fails, err := es.ValidateCase(context.Background(), added.ID, ex, ex); err != nil || len(fails) > 0 {
+			t.Fatalf("validate: %v %v", err, fails)
+		}
+		cases = append(cases, *added)
+	}
+	return cases
 }
 
 func TestCreateSuiteVersions(t *testing.T) {
@@ -220,22 +239,19 @@ func TestFrozenSuiteIsImmutable(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
 	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
-	c, _ := es.AddCase(ctx, su.ID, sampleCase("build", true))
-	ex := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{c.Points[0].ID: false}}
-	if _, fails, err := es.ValidateCase(ctx, c.ID, ex, ex); err != nil || len(fails) > 0 {
-		t.Fatalf("validate: %v %v", err, fails)
-	}
+	c := addValidatedCases(t, es, su.ID, 5)[0]
 	if _, err := es.FreezeSuite(ctx, su.ID); err != nil {
 		t.Fatalf("freeze: %v", err)
 	}
 	frozen, _ := es.GetSuite(ctx, su.ID)
-	if frozen.Status != SuiteFrozen || frozen.CaseCount != 1 || len(frozen.ContentHash) != 64 {
+	if frozen.Status != SuiteFrozen || frozen.CaseCount != 5 || len(frozen.ContentHash) != 64 {
 		t.Fatalf("frozen suite = %+v", frozen)
 	}
 	if _, err := es.AddCase(ctx, su.ID, sampleCase("another", true)); !errors.Is(err, ErrValidation) {
 		t.Fatalf("add to frozen must be refused, got %v", err)
 	}
-	if _, _, err := es.ValidateCase(ctx, c.ID, ex, ex); !errors.Is(err, ErrValidation) {
+	revalidate := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{c.Points[0].ID: false}}
+	if _, _, err := es.ValidateCase(ctx, c.ID, revalidate, revalidate); !errors.Is(err, ErrValidation) {
 		t.Fatalf("re-validate inside frozen must be refused, got %v", err)
 	}
 	if _, err := es.RecordRun(ctx, EvalRun{SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: "bv", Phase: PhaseFull, Status: RunPass}); err != nil {
@@ -258,12 +274,10 @@ func TestRecordRunRejectsDraftAndDuplicates(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
 	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
-	c, _ := es.AddCase(ctx, su.ID, sampleCase("build", true))
+	c := addValidatedCases(t, es, su.ID, 5)[0]
 	if _, err := es.RecordRun(ctx, EvalRun{SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: "bv", Phase: PhaseFull, Status: RunPass}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("run on draft suite must be refused, got %v", err)
 	}
-	ex := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{c.Points[0].ID: false}}
-	es.ValidateCase(ctx, c.ID, ex, ex)
 	es.FreezeSuite(ctx, su.ID)
 	first := EvalRun{SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: "bv", Phase: PhaseFull, Status: RunPass}
 	if _, err := es.RecordRun(ctx, first); err != nil {
@@ -280,7 +294,7 @@ func TestTrainingGateBlocksUnenforcedConstraints(t *testing.T) {
 	if blocked, err := es.TrainingGate(ctx, dom); err != nil || len(blocked) != 0 {
 		t.Fatalf("empty project must pass, got %v %v", blocked, err)
 	}
-	c, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "不得引入新依赖", CheckRef: "make check-deps"})
+	c, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "不得引入新依赖", CheckRef: "rule:contains=go.sum"})
 	if err != nil {
 		t.Fatalf("add constraint: %v", err)
 	}
@@ -303,7 +317,8 @@ func TestTrainingGateBlocksUnenforcedConstraints(t *testing.T) {
 func TestAdmitIsConjunctionWithoutScores(t *testing.T) {
 	ok := Admit(AdmissionInput{
 		RuleChecks:   []RuleCheck{{Name: "v1-v6", Pass: true}},
-		Mandatory:    []PointVerdict{{PointID: "p1", Verdict: VerdictPass}},
+		Verdicts:     []PointVerdict{{PointID: "p1", Verdict: VerdictPass}},
+		Mandatory:    []PointVerdict{{PointID: "p1"}},
 		RegressionOK: true, EfficiencyOK: true, Significant: true,
 	})
 	if !ok.Accepted || ok.Escalate {
@@ -423,15 +438,21 @@ func TestSuiteHashIsContentAddressed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("suite: %v", err)
 		}
-		c := sampleCase("build", true)
-		c.Attachments = attachments
-		added, err := es.AddCase(ctx, su.ID, c)
-		if err != nil {
-			t.Fatalf("case: %v", err)
-		}
-		ex := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{added.Points[0].ID: false}}
-		if _, fails, err := es.ValidateCase(ctx, added.ID, ex, ex); err != nil || len(fails) > 0 {
-			t.Fatalf("validate: %v %v", err, fails)
+		for i := 0; i < 5; i++ {
+			added, err := es.AddCase(ctx, su.ID, sampleCase(fmt.Sprintf("case-%d", i), true))
+			if err != nil {
+				t.Fatalf("case: %v", err)
+			}
+			ex := &fakeExecutor{refPass: map[string]bool{}, degPass: map[string]bool{added.Points[0].ID: false}}
+			if _, fails, err := es.ValidateCase(ctx, added.ID, ex, ex); err != nil || len(fails) > 0 {
+				t.Fatalf("validate: %v %v", err, fails)
+			}
+			if i == 2 {
+				added.Attachments = attachments
+				if _, err := es.st.DB().ExecContext(ctx, `UPDATE eval_case SET attachments_json=? WHERE id=?`, mustJSON(attachments), added.ID); err != nil {
+					t.Fatalf("attach: %v", err)
+				}
+			}
 		}
 		return es.FreezeSuite(ctx, su.ID)
 	}

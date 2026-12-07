@@ -199,6 +199,9 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE rsi_round ADD COLUMN convergence_state TEXT NOT NULL DEFAULT 'none'`,
 		`ALTER TABLE rsi_round ADD COLUMN rejected_novel_count INTEGER NOT NULL DEFAULT 0`,
 		`CREATE INDEX IF NOT EXISTS idx_eval_run_version ON eval_run(blueprint_version_id)`,
+		`ALTER TABLE eval_run ADD COLUMN round_no INTEGER NOT NULL DEFAULT 0`,
+		`DROP INDEX IF EXISTS uq_eval_run_point`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_run_point_round ON eval_run(suite_id, case_id, blueprint_version_id, phase, repeat_idx, round_no)`,
 		`DROP TABLE IF EXISTS trace_span`,
 		// Insight panel (2026-11-08): the optimization-round ledger replaces
 		// the never-written v1 snapshot table — trend data derives from rounds.

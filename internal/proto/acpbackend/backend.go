@@ -170,7 +170,8 @@ func (b *Backend) Execute(ctx context.Context, spec proto.ExecuteSpec) (*proto.R
 // (the old select-default push silently dropped events AND raced the
 // close — a real panic window).
 type eventForwarder struct {
-	events chan<- proto.Event
+	delegate usageForwarder
+	events   chan<- proto.Event
 	// notify coalesces "queue became non-empty" wakeups (cap 1): push never
 	// blocks, and the pump's select wakes the instant an event lands instead
 	// of re-checking the queue on a 2ms ticker. done closes with the
@@ -198,6 +199,12 @@ func newEventForwarder(events chan<- proto.Event) *eventForwarder {
 // push enqueues an event. Non-blocking and lossless (bounded by memory, not
 // by the consumer's speed). After close, pushes are dropped.
 func (f *eventForwarder) push(e proto.Event) {
+	if f.delegate != nil {
+		if e.Type == proto.EventUsage {
+			f.delegate.push(usageEvent{used: e.ContextUsed, total: e.ContextSize, cost: e.CostUSD})
+		}
+		return
+	}
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()

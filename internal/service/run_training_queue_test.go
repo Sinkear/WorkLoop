@@ -21,15 +21,10 @@ func queuedRun(t *testing.T, gs *GoalService, rs *RunService, st *store.Store,
 	ctx := context.Background()
 	g, err := gs.Create(ctx, Goal{
 		Title: title, DomainID: domainID, AssigneeType: "agent", AssigneeID: agentID,
-		Status: "active", SourceRef: sourceRef,
+		Status: "active", SourceRef: sourceRef, ExecutionContext: probeContextFor(sourceRef),
 	})
 	if err != nil {
 		t.Fatalf("create goal %s: %v", title, err)
-	}
-	if strings.HasPrefix(sourceRef, TrainingSourcePrefix) {
-		if _, err := st.DB().ExecContext(ctx, `UPDATE goal SET execution_context=? WHERE id=?`, GoalExecutionContextProbe, g.ID); err != nil {
-			t.Fatalf("mark probe: %v", err)
-		}
 	}
 	r, err := rs.EnqueueForGoal(ctx, *g)
 	if err != nil {
@@ -39,6 +34,16 @@ func queuedRun(t *testing.T, gs *GoalService, rs *RunService, st *store.Store,
 		t.Fatalf("stamp queued_at: %v", err)
 	}
 	return r.ID
+}
+
+func probeContextFor(sourceRef string) string {
+	if sourceRef == "" {
+		return ""
+	}
+	if strings.HasPrefix(sourceRef, TrainingSourcePrefix) || strings.HasPrefix(sourceRef, "rsi:judge:") {
+		return GoalExecutionContextProbe
+	}
+	return ""
 }
 
 // A probe queued BEFORE a production run must not be claimed first. Training

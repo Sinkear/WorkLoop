@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sinkear/workloop/internal/events"
@@ -128,6 +129,7 @@ type EvalRun struct {
 	BlueprintVersionID string  `json:"blueprint_version_id"`
 	Phase              string  `json:"phase"`
 	RepeatIdx          int     `json:"repeat_idx"`
+	RoundNo            int     `json:"round_no"`
 	Seed               string  `json:"seed"`
 	Status             string  `json:"status"`
 	CostMS             int64   `json:"cost_ms"`
@@ -176,11 +178,19 @@ type EvalService struct {
 	st         *store.Store
 	bus        *events.Bus
 	blueprints *BlueprintService
+	suiteLocks sync.Map
 }
 
 // NewEvalService builds the service.
 func NewEvalService(st *store.Store, bus *events.Bus) *EvalService {
 	return &EvalService{st: st, bus: bus, blueprints: NewBlueprintService(st, bus)}
+}
+
+func (s *EvalService) lockSuite(suiteID string) func() {
+	locked, _ := s.suiteLocks.LoadOrStore(suiteID, &sync.Mutex{})
+	lock := locked.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
 }
 
 // CreateSuite opens a new draft. Version 0 means "next version for this
@@ -435,6 +445,8 @@ func (s *EvalService) requireDraftSuite(ctx context.Context, suiteID string) (*E
 // AddCase appends a draft case (with points) to a draft suite. A case is born
 // draft/unvalidated: only ValidateCase can promote it.
 func (s *EvalService) AddCase(ctx context.Context, suiteID string, c EvalCase) (*EvalCase, error) {
+	unlock := s.lockSuite(suiteID)
+	defer unlock()
 	if _, err := s.requireDraftSuite(ctx, suiteID); err != nil {
 		return nil, err
 	}
@@ -546,8 +558,9 @@ type CaseFailure struct {
 
 // ValidateCase runs the two-sided check: the reference implementation must
 // satisfy every mandatory point, and the degraded variant must fail at least
-// one of them. A rubric that accepts both is not measuring anything, so the
-// case is rejected (kept with the reason, never silently dropped).
+// one mandatory point. A rubric that accepts both, or one that fails only a
+// non-mandatory point, is not measuring anything that admission will enforce,
+// so the case is rejected (kept with the reason, never silently dropped).
 func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseExecutor, judge CaseJudge) (*EvalCase, []CaseFailure, error) {
 	var c EvalCase
 	var att, tags sql.NullString
@@ -562,6 +575,8 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 	if err != nil {
 		return nil, nil, fmt.Errorf("get eval case: %w", err)
 	}
+	unlock := s.lockSuite(c.SuiteID)
+	defer unlock()
 	su, err := s.GetSuite(ctx, c.SuiteID)
 	if err != nil {
 		return nil, nil, err
@@ -615,13 +630,14 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 	}
 	discriminated := false
 	for _, v := range badVerdicts {
-		if v.Verdict == VerdictFail {
-			discriminated = true
-			break
+		for _, p := range pts {
+			if p.Mandatory && p.ID == v.PointID && v.Verdict == VerdictFail {
+				discriminated = true
+			}
 		}
 	}
 	if !discriminated {
-		reasons = append(reasons, "degraded variant still passes every point — the rubric does not discriminate")
+		reasons = append(reasons, "degraded variant still passes every mandatory point — the rubric does not discriminate")
 	}
 
 	validation, _ := json.Marshal(map[string]any{
@@ -635,9 +651,30 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 		c.Status = CaseRejected
 	}
 	c.ValidationJSON = string(validation)
-	if _, err := s.st.DB().ExecContext(ctx,
+	tx, err := s.st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("record case validation: %w", err)
+	}
+	defer tx.Rollback()
+	var freshStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM eval_suite WHERE id=?`, su.ID).Scan(&freshStatus); err != nil {
+		return nil, nil, fmt.Errorf("re-check eval suite before validation write: %w", err)
+	}
+	if freshStatus != SuiteDraft {
+		return nil, nil, NewValidationError(fmt.Sprintf(
+			"eval suite %s became %s while case %s was validating: rejected — the frozen suite is immutable",
+			su.ID, freshStatus, c.ID))
+	}
+	result, err := tx.ExecContext(ctx,
 		`UPDATE eval_case SET status=?, validation_json=? WHERE id=?`,
-		c.Status, c.ValidationJSON, c.ID); err != nil {
+		c.Status, c.ValidationJSON, c.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("record case validation: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected != 1 {
+		return nil, nil, fmt.Errorf("record case validation: case %s no longer exists", c.ID)
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("record case validation: %w", err)
 	}
 	if len(reasons) == 0 {
@@ -647,11 +684,13 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 }
 
 // FreezeSuite locks a draft and stamps the content hash. Requirements are the
-// platform's promise that a frozen suite is usable: at least one validated
-// case, every validated case has a point, and at least one mandatory
-// functional point exists somewhere (otherwise "all mandatory points pass"
-// would be vacuously true).
+// platform's promise that a frozen suite is usable: enough validated non-
+// holdout cases for a paired round, every validated case has a point, and at
+// least one mandatory functional point exists somewhere (otherwise "all
+// mandatory points pass" would be vacuously true).
 func (s *EvalService) FreezeSuite(ctx context.Context, suiteID string) (*EvalSuite, error) {
+	unlock := s.lockSuite(suiteID)
+	defer unlock()
 	su, err := s.requireDraftSuite(ctx, suiteID)
 	if err != nil {
 		return nil, err
@@ -661,12 +700,16 @@ func (s *EvalService) FreezeSuite(ctx context.Context, suiteID string) (*EvalSui
 		return nil, err
 	}
 	var validated int
+	paired := 0
 	mandatory := 0
 	for _, c := range cases {
 		if c.Status != CaseValidated {
 			continue
 		}
 		validated++
+		if !c.Holdout {
+			paired++
+		}
 		if len(c.Points) == 0 {
 			return nil, NewValidationError(fmt.Sprintf("validated case %s has no points", c.ID))
 		}
@@ -681,6 +724,11 @@ func (s *EvalService) FreezeSuite(ctx context.Context, suiteID string) (*EvalSui
 	}
 	if mandatory == 0 {
 		return nil, NewValidationError("cannot freeze: no mandatory functional point exists — every admission would pass by default")
+	}
+	if paired < (RoundConfig{}).resolved().MinPairs {
+		return nil, NewValidationError(fmt.Sprintf(
+			"cannot freeze: only %d validated non-holdout case(s) — a paired round needs at least %d",
+			paired, (RoundConfig{}).resolved().MinPairs))
 	}
 	hash, err := suiteContentHash(cases)
 	if err != nil {
@@ -707,10 +755,14 @@ func (s *EvalService) FreezeSuite(ctx context.Context, suiteID string) (*EvalSui
 	// Rejected cases are kept on the row (their reasons stay visible) but they
 	// are not part of the effective set: case_count counts validated only.
 	n := validated
-	if _, err := s.st.DB().ExecContext(ctx,
-		`UPDATE eval_suite SET status=?, case_count=?, content_hash=?, frozen_at=? WHERE id=?`,
-		SuiteFrozen, n, hash, nowRFC3339(), su.ID); err != nil {
+	result, err := s.st.DB().ExecContext(ctx,
+		`UPDATE eval_suite SET status=?, case_count=?, content_hash=?, frozen_at=? WHERE id=? AND status=?`,
+		SuiteFrozen, n, hash, nowRFC3339(), su.ID, SuiteDraft)
+	if err != nil {
 		return nil, fmt.Errorf("freeze eval suite: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected != 1 {
+		return nil, NewValidationError(fmt.Sprintf("eval suite %s is no longer draft: freezing failed without mutating an immutable version", su.ID))
 	}
 	return s.GetSuite(ctx, su.ID)
 }
@@ -832,9 +884,9 @@ func (s *EvalService) RecordRun(ctx context.Context, r EvalRun) (*EvalRun, error
 	r.ID = newID()
 	r.CreatedAt = nowRFC3339()
 	_, err = s.st.DB().ExecContext(ctx,
-		`INSERT INTO eval_run (id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.SuiteID, r.CaseID, r.BlueprintVersionID, r.Phase, r.RepeatIdx, r.Seed,
+		`INSERT INTO eval_run (id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,round_no,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.SuiteID, r.CaseID, r.BlueprintVersionID, r.Phase, r.RepeatIdx, r.RoundNo, r.Seed,
 		r.Status, r.CostMS, r.CostUSD, r.ResultJSON, r.JudgeJSON, r.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("record eval run: %w", err)
@@ -848,7 +900,7 @@ func (s *EvalService) ListRuns(ctx context.Context, suiteID string, limit int) (
 		limit = 200
 	}
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at
+		`SELECT id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,round_no,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at
 		 FROM eval_run WHERE suite_id=? ORDER BY created_at DESC LIMIT ?`, suiteID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list eval runs: %w", err)
@@ -858,7 +910,7 @@ func (s *EvalService) ListRuns(ctx context.Context, suiteID string, limit int) (
 	for rows.Next() {
 		var r EvalRun
 		if err := rows.Scan(&r.ID, &r.SuiteID, &r.CaseID, &r.BlueprintVersionID, &r.Phase,
-			&r.RepeatIdx, &r.Seed, &r.Status, &r.CostMS, &r.CostUSD, &r.ResultJSON, &r.JudgeJSON, &r.CreatedAt); err != nil {
+			&r.RepeatIdx, &r.RoundNo, &r.Seed, &r.Status, &r.CostMS, &r.CostUSD, &r.ResultJSON, &r.JudgeJSON, &r.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan eval run: %w", err)
 		}
 		out = append(out, r)

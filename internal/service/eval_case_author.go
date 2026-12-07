@@ -126,13 +126,17 @@ func ParseCaseAuthorJSON(text string) (*authoredBatch, error) {
 	return &out, nil
 }
 
-// AuthorCases runs the author and persists the whole batch in one
-// transaction. Any invalid case fails the batch: a partially generated suite
-// is worse than no suite, because it hides which probes were never reviewed.
+// AuthorCases runs the author and persists the whole batch in one transaction
+// under the suite lock. Any invalid case fails the batch: a partially generated
+// suite is worse than no suite, because it hides which probes were never
+// reviewed. Holding the lock across the generation turn prevents a concurrent
+// freeze from making the produced cases immutable before their write is seen.
 func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAuthorInput, author *AgentCaseAuthor) (*CaseAuthorResult, error) {
 	if author == nil || author.Invoker == nil {
 		return nil, NewValidationError("case author is not configured: set the proposer role first")
 	}
+	unlock := s.lockSuite(suiteID)
+	defer unlock()
 	su, err := s.requireDraftSuite(ctx, suiteID)
 	if err != nil {
 		return nil, err
@@ -185,6 +189,13 @@ func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAu
 		return nil, fmt.Errorf("save authored cases: %w", err)
 	}
 	defer tx.Rollback()
+	var draftStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM eval_suite WHERE id=?`, suiteID).Scan(&draftStatus); err != nil {
+		return nil, fmt.Errorf("re-check eval suite before saving authored cases: %w", err)
+	}
+	if draftStatus != SuiteDraft {
+		return nil, NewValidationError(fmt.Sprintf("eval suite %s became %s while cases were being authored: rejected", suiteID, draftStatus))
+	}
 	saved := make([]EvalCase, 0, len(cases))
 	for _, c := range cases {
 		added, err := addCaseTx(ctx, tx, suiteID, c)

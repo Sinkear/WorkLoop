@@ -51,6 +51,11 @@ func (s *EvalService) AddConstraint(ctx context.Context, c Constraint) (*Constra
 	if c.Enforced && strings.TrimSpace(c.CheckRef) == "" {
 		return nil, NewValidationError("enforced requires check_ref — a constraint nothing computes is not enforced")
 	}
+	if strings.TrimSpace(c.CheckRef) != "" {
+		if problem := CheckRefProblem("", c.CheckRef); problem != "" {
+			return nil, NewValidationError(fmt.Sprintf("constraint.check_ref %q: %s", c.CheckRef, problem))
+		}
+	}
 	c.ID = newID()
 	c.CreatedAt = nowRFC3339()
 	if _, err := s.st.DB().ExecContext(ctx,
@@ -95,6 +100,11 @@ func (s *EvalService) SetConstraintEnforced(ctx context.Context, id string, enfo
 	}
 	if enforced && strings.TrimSpace(c.CheckRef) == "" {
 		return nil, NewValidationError("cannot enforce a constraint without check_ref")
+	}
+	if strings.TrimSpace(c.CheckRef) != "" {
+		if problem := CheckRefProblem("", c.CheckRef); problem != "" {
+			return nil, NewValidationError(fmt.Sprintf("constraint.check_ref %q: %s", c.CheckRef, problem))
+		}
 	}
 	if _, err := s.st.DB().ExecContext(ctx, `UPDATE eval_constraint SET enforced=? WHERE id=?`, enforced, id); err != nil {
 		return nil, fmt.Errorf("update constraint: %w", err)
@@ -181,28 +191,41 @@ func Admit(in AdmissionInput) AdmissionResult {
 			reasons = append(reasons, fmt.Sprintf("rule check %q failed: %s", rc.Name, rc.Detail))
 		}
 	}
-	unknown := 0
+	unknownIDs := map[string]bool{}
+	verdictsByID := map[string]PointVerdict{}
+	for _, v := range in.Verdicts {
+		verdictsByID[v.PointID] = v
+	}
 	for _, v := range in.Mandatory {
-		switch v.Verdict {
+		merged, ok := verdictsByID[v.PointID]
+		if !ok {
+			merged = PointVerdict{PointID: v.PointID, Verdict: VerdictUnknown, Note: "mandatory verdict missing"}
+		}
+		if merged.Verdict == VerdictPass && v.Verdict != VerdictPass && v.Verdict != "" {
+			merged.Verdict = v.Verdict
+			merged.PointID = v.PointID
+		}
+		switch merged.Verdict {
 		case VerdictPass:
 		case VerdictFail:
-			reasons = append(reasons, fmt.Sprintf("mandatory point %s failed", v.PointID))
+			reasons = append(reasons, fmt.Sprintf("mandatory point %s failed", merged.PointID))
 		case VerdictUnknown, "":
-			unknown++
-			reasons = append(reasons, fmt.Sprintf("mandatory point %s is unknown (treated as fail)", v.PointID))
+			unknownIDs[merged.PointID] = true
+			reasons = append(reasons, fmt.Sprintf("mandatory point %s is unknown (treated as fail)", merged.PointID))
 		default:
-			unknown++
-			reasons = append(reasons, fmt.Sprintf("mandatory point %s has an unrecognised verdict %q (treated as fail)", v.PointID, v.Verdict))
+			unknownIDs[merged.PointID] = true
+			reasons = append(reasons, fmt.Sprintf("mandatory point %s has an unrecognised verdict %q (treated as fail)", merged.PointID, merged.Verdict))
 		}
 	}
-	// Count unknowns across every verdict, not just mandatory ones: an unknown
-	// on a non-mandatory point still means a human could not tell, which is an
-	// escalation signal even when it does not gate.
-	for _, v := range in.Verdicts {
+	// Count unknowns by point across the merged evidence. Mandatory and
+	// Verdicts often describe the same point; unknown non-mandatory points are
+	// still escalation signals.
+	for pointID, v := range verdictsByID {
 		if v.Verdict == VerdictUnknown || v.Verdict == "" {
-			unknown++
+			unknownIDs[pointID] = true
 		}
 	}
+	unknown := len(unknownIDs)
 	if !in.RegressionOK {
 		reasons = append(reasons, "regression suite regressed")
 	}
