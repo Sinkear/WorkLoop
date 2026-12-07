@@ -60,7 +60,9 @@ func fakeMachinePeer(t *testing.T, d *Daemon, machineID string) <-chan link.Conf
 	// The daemon's end of the link is the client conn.
 	d.RegisterMachinePeer(machineID, link.NewPeer(conn))
 	t.Cleanup(func() {
-		d.MachinePeer(machineID).Close()
+		if p := d.MachinePeer(machineID); p != nil {
+			p.Close()
+		}
 		conn.Close()
 		srv.CloseClientConnections()
 		srv.Close()

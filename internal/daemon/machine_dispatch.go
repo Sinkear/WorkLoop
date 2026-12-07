@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ func (d *Daemon) RegisterMachinePeer(machineID string, p *link.Peer) {
 		// (its old link was still registered). Silent before. Wait() must not
 		// be used here — it blocks until the old link dies, and this one is
 		// still alive; the peer's own logger records the close reason.
-		logging.Infof("machine: %s reconnected — displacing the previous live link", machineID)
+		logging.Warnf("chat_incident: displace machine=%s trigger=register — reconnected; displacing the previous live link", machineID)
 		old.Close() // stale link — its unregister will no-op (peer identity)
 	}
 	d.machinePeers[machineID] = p
@@ -48,7 +49,7 @@ func (d *Daemon) RegisterMachinePeer(machineID string, p *link.Peer) {
 	// reopen the chat (it reconnects to the same agent → new chat.open over the
 	// new peer). This runs on EVERY register (including first connect, which
 	// has no chats — the loop is a no-op).
-	d.closeChatsForMachine(machineID)
+	d.closeChatsForMachine(machineID, "register")
 }
 
 // closeChatsForMachine tears down all chats bound to a machine — the
@@ -59,7 +60,7 @@ func (d *Daemon) RegisterMachinePeer(machineID string, p *link.Peer) {
 // AFTER releasing chat.mu — it may block on a write deadline, and holding
 // the lock would stall ChatWrite/MachineChatFrame (same pattern as
 // MachineChatClosed/CloseChat).
-func (d *Daemon) closeChatsForMachine(machineID string) {
+func (d *Daemon) closeChatsForMachine(machineID, trigger string) {
 	var toClose []*chatEntry
 	var toCloseIDs []string
 	d.chat.mu.Lock()
@@ -73,7 +74,8 @@ func (d *Daemon) closeChatsForMachine(machineID string) {
 	}
 	d.chat.mu.Unlock()
 	if len(toClose) > 0 {
-		logging.Infof("chat: tearing down %d chat(s) bound to machine %s — the machine-side bridge is gone: %s", len(toClose), machineID, strings.Join(toCloseIDs, ", "))
+		sort.Strings(toCloseIDs)
+		logging.Warnf("chat_incident: teardown machine=%s chats=%s trigger=%s — tearing down %d chat(s) bound to machine %s: the machine-side bridge is gone", machineID, strings.Join(toCloseIDs, ","), trigger, len(toClose), machineID)
 	}
 	for _, e := range toClose {
 		if e.close != nil {
@@ -98,7 +100,7 @@ func (d *Daemon) UnregisterMachinePeer(machineID string, p *link.Peer) {
 	if ok && cur == p {
 		// This IS the live peer dropping — tear down its chats.
 		logging.Warnf("machine: %s went OFFLINE — its link was dropped (runs it was executing will not report back; queued dispatch for it now fails fast)", machineID)
-		d.closeChatsForMachine(machineID)
+		d.closeChatsForMachine(machineID, "unregister")
 	} else {
 		// A stale drain: the machine already reconnected. Worth one line —
 		// otherwise a link flap looks like nothing happened.
