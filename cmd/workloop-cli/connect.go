@@ -138,6 +138,16 @@ func connectCmd(args []string) (exitCode int) {
 		}
 		return 2
 	}
+	// One connect process owns the state file. Acquire before any state
+	// read/write or registration: a second process with the same machine
+	// identity would displace the first and tear down its live chats.
+	lock, err := acquireConnectStateLock()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		cliLogf("connect: %v", err)
+		return 1
+	}
+	defer lock.Close()
 	if *maxRuns < 1 || *maxSpawns < 1 || *maxChats < 1 {
 		cliLogf("connect: --max-runs, --max-spawns and --max-chats must be >= 1")
 		return 2

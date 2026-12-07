@@ -5,7 +5,7 @@
 // unparsed to the machine. Protocol shapes mirror internal/acp.
 //
 // Reliability contract (bug 2 — /goals/new "交给管家创建" hung silently):
-//   * Every HANDSHAKE step has a deadline (connect 15s, initialize 20s,
+//   * Every HANDSHAKE step has a deadline (connect 15s, initialize 45s,
 //     session/new 30s, session/list 20s). A turn (session/prompt) still has
 //     no artificial limit — an agent takes as long as it takes; its socket
 //     death rejects it immediately.
@@ -79,7 +79,7 @@ export interface AcpChatCallbacks {
 // a spawn/initialize/session handshake that has not answered by then is a
 // half-dead channel, not a slow agent. See the header contract.
 const CONNECT_OPEN_TIMEOUT_MS = 15_000;
-const INITIALIZE_TIMEOUT_MS = 20_000;
+const INITIALIZE_TIMEOUT_MS = 45_000;
 const SESSION_LIST_TIMEOUT_MS = 20_000;
 // Model switching is a convenience, not part of the handshake: short so an
 // agent without session/set_model fails fast and the turn proceeds.

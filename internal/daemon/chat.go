@@ -79,7 +79,7 @@ type queuedFrame struct {
 // chatOpenTimeout bounds the readiness handshake of one chat.open. The
 // machine performs an ACP initialize before returning, so this is a "can
 // the CLI answer at all" deadline, not a cap on the user's turns. It must be
-// short enough to sit inside the web client's initialize budget (20s).
+// short enough to sit inside the web client's initialize budget (45s).
 var chatOpenTimeout = 10 * time.Second
 
 // OpenChatForAgent validates the agent's machine and spawns the
