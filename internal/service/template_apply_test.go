@@ -1048,8 +1048,10 @@ func TestParseTemplateFilesMixedValidity(t *testing.T) {
 func TestNormalizeKindFilter(t *testing.T) {
 	for in, want := range map[string]string{
 		"squad": TemplateKindSquad, "project": TemplateKindProject,
+		"agent": TemplateKindAgent, "workflow": TemplateKindWorkflow,
 		"squad-template": TemplateKindSquad, TemplateKindProject: TemplateKindProject,
-		"": "", "bogus": "",
+		TemplateKindWorkflow: TemplateKindWorkflow,
+		"":                   "", "bogus": "",
 	} {
 		if got := normalizeKindFilter(in); got != want {
 			t.Errorf("normalizeKindFilter(%q) = %q, want %q", in, got, want)

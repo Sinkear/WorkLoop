@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sinkear/workloop/internal/gitutil"
@@ -30,10 +31,14 @@ const (
 	// templateAppliedKey keeps the "which entity did this template produce"
 	// bookkeeping behind the practice list's “已加入” badge.
 	templateAppliedKey = "platform.template_applied"
-	// There is deliberately NO built-in remote repository (m01058 #4): the
-	// practice library must not fail or hit the network when the deployer has
-	// not configured a source. An empty config means "no source configured" —
-	// List returns empty, not a fetch error.
+	// DefaultTemplateRepoURL is the practice source seeded on first boot.
+	// The workloop-case repo carries both standalone templates and case
+	// packages; a user-set platform.template_repo always wins (seeding is
+	// skipped once the key exists, and clearing the source is not offered by
+	// the UI). The seed only writes the config — the caller decides whether to
+	// refresh immediately or let List's lazy fetch do it.
+	DefaultTemplateRepoURL    = "https://gitcode.com/Sinkear/workloop-case.git"
+	DefaultTemplateRepoBranch = "main"
 )
 
 // TemplateRepoConfig is the platform.template_repo value.
@@ -136,6 +141,22 @@ const (
 type TemplateService struct {
 	st       *store.Store
 	settings *SettingsService
+	// refreshMu guards inflight, not the fetch itself. A fetch can take the
+	// full refreshTimeout, so holding a lock across it would make List (and
+	// every other caller) wait without honoring request cancellation. One
+	// in-flight call is shared by all waiters: success and failure both
+	// broadcast through refreshCall.done, so a failed startup fetch cannot
+	// turn into a serial retry queue.
+	refreshMu sync.Mutex
+	inflight  *refreshCall
+}
+
+// refreshCall is one shared fetch. done is closed after result/err are set;
+// waiters read them only after <-done, which provides the happens-before edge.
+type refreshCall struct {
+	done   chan struct{}
+	result *TemplateFetchResult
+	err    error
 }
 
 func NewTemplateService(st *store.Store, settings *SettingsService) *TemplateService {
@@ -173,6 +194,46 @@ func (s *TemplateService) SetRepoConfig(ctx context.Context, cfg TemplateRepoCon
 	}
 	raw, _ := json.Marshal(cfg)
 	return s.settings.Set(ctx, templateRepoKey, string(raw))
+}
+
+// SeedDefaultRepo installs the built-in practice source the first time the
+// daemon boots. It never overwrites a source the user configured (including
+// any value written by an older version), and it is idempotent — the second
+// boot finds the key and returns seeded=false.
+//
+// The caller normally kicks one background Refresh after seeded=true so the
+// project / squad / workflow practice sections are populated without waiting
+// for a page load. A fetch failure is not fatal: the config stays, the list
+// falls back to an empty state, and the next refresh retries.
+func (s *TemplateService) SeedDefaultRepo(ctx context.Context) (bool, error) {
+	raw, err := s.settings.Get(ctx, templateRepoKey)
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(raw) != "" {
+		var existing TemplateRepoConfig
+		if err := json.Unmarshal([]byte(raw), &existing); err != nil {
+			// Corrupt / legacy-shaped config: leave it untouched so
+			// RepoConfig reports the validation error and the operator can
+			// see which value broke. Silently overwriting would destroy a
+			// hand-configured URL.
+			return false, nil
+		}
+		if strings.TrimSpace(existing.GitURL) != "" {
+			return false, nil
+		}
+		// A parsed config with an empty git_url cannot serve a practice
+		// list; repair that one with the built-in source.
+	}
+	cfg := TemplateRepoConfig{GitURL: DefaultTemplateRepoURL, Branch: DefaultTemplateRepoBranch}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return false, err
+	}
+	if err := s.settings.Set(ctx, templateRepoKey, string(b)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ── applied bookkeeping (“已加入”) ──
@@ -280,12 +341,54 @@ func (s *TemplateService) deriveApplied(ctx context.Context, c *templateCache, s
 // the snapshot in app_settings. On fetch failure the error is returned AND
 // the previous cache is kept (the list endpoint degrades gracefully).
 func (s *TemplateService) Refresh(ctx context.Context, token string) (*TemplateFetchResult, error) {
+	return s.startRefresh(ctx, token)
+}
+
+// startRefresh joins an in-flight fetch when one exists; otherwise it becomes
+// the leader. Every waiter receives the leader's result AND error, rather than
+// retrying the clone itself after a failure. Waiting honors ctx cancellation
+// so a browser request can give up instead of sitting on a dead host.
+func (s *TemplateService) startRefresh(ctx context.Context, token string) (*TemplateFetchResult, error) {
+	s.refreshMu.Lock()
+	if call := s.inflight; call != nil {
+		s.refreshMu.Unlock()
+		return s.waitRefresh(ctx, call)
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	s.inflight = call
+	s.refreshMu.Unlock()
+
+	res, err := s.refresh(ctx, token)
+
+	s.refreshMu.Lock()
+	call.result, call.err = res, err
+	s.inflight = nil
+	close(call.done)
+	s.refreshMu.Unlock()
+	return res, err
+}
+
+// waitRefresh waits for a shared fetch, but never longer than the caller's
+// context allows. The leader's error is surfaced as-is; a waiter never starts
+// a second clone to retry a failure the leader already reported.
+func (s *TemplateService) waitRefresh(ctx context.Context, call *refreshCall) (*TemplateFetchResult, error) {
+	select {
+	case <-call.done:
+		return call.result, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// refresh performs the fetch with no service lock held. The caller owns the
+// shared refreshCall lifecycle.
+func (s *TemplateService) refresh(ctx context.Context, token string) (*TemplateFetchResult, error) {
 	cfg, err := s.RepoConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.GitURL) == "" {
-		return nil, NewCodedError(CodeTemplateFetchFailed, "实践库源尚未接入——配置 platform.template_repo 后再刷新")
+		return nil, NewCodedError(CodeTemplateSourceUnset, "实践源尚未配置——先配置实践源再刷新")
 	}
 	// Bound the clone independently of the request ctx — a dead GitCode host
 	// must not wedge the caller. refreshTimeout was previously declared but
@@ -482,9 +585,19 @@ func (s *TemplateService) cached(ctx context.Context) (*templateCache, error) {
 	return &c, nil
 }
 
+// cacheSourceMatches reports whether the snapshot came from the currently
+// configured source. A source switch must never keep serving cards (or apply
+// IDs) from the previous repository.
+func cacheSourceMatches(c *templateCache, cfg TemplateRepoConfig) bool {
+	return strings.TrimSpace(c.Repo.GitURL) == strings.TrimSpace(cfg.GitURL) &&
+		strings.TrimSpace(c.Repo.Branch) == strings.TrimSpace(cfg.Branch)
+}
+
 // List returns the cached templates' metadata (optionally filtered by kind:
-// "squad" | "project" | full kind | ” = all). An empty cache triggers a
-// best-effort fetch so the first page load works with zero clicks.
+// "squad" | "project" | "workflow" | full kind | "" = all). A missing cache or
+// a cache from another configured source triggers one shared fetch; all
+// concurrent callers ride that fetch and receive its error instead of each
+// re-cloning the repo.
 func (s *TemplateService) List(ctx context.Context, kind string) ([]TemplateSummary, error) {
 	cfg, cerr := s.RepoConfig(ctx)
 	if cerr != nil {
@@ -495,13 +608,25 @@ func (s *TemplateService) List(ctx context.Context, kind string) ([]TemplateSumm
 		// never a 400 from an unreachable GitCode repo.
 		return []TemplateSummary{}, nil
 	}
-	c, err := s.cached(ctx)
-	if err != nil {
-		if _, rerr := s.Refresh(ctx, ""); rerr != nil {
-			return nil, err // surface the original (coded) cache error
+	c, cacheErr := s.cached(ctx)
+	if cacheErr == nil && !cacheSourceMatches(c, cfg) {
+		cacheErr = NewCodedError(CodeTemplateFetchFailed,
+			"实践源已变更——缓存来自另一个仓库，正在重新拉取")
+	}
+	if cacheErr != nil {
+		if _, rerr := s.startRefresh(ctx, ""); rerr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, rerr
 		}
-		if c, err = s.cached(ctx); err != nil {
-			return nil, err
+		c, cacheErr = s.cached(ctx)
+		if cacheErr != nil {
+			return nil, cacheErr
+		}
+		if !cacheSourceMatches(c, cfg) {
+			return nil, NewCodedError(CodeTemplateFetchFailed,
+				"刷新后的缓存仍来自另一个实践源，请检查实践源配置")
 		}
 	}
 	filter := normalizeKindFilter(kind)

@@ -11,9 +11,11 @@ import type { TemplateRepoConfig } from "@/lib/types";
 export function PracticeSourceDialog({
   initial,
   onClose,
+  onSaved,
 }: {
   initial?: TemplateRepoConfig;
   onClose: () => void;
+  onSaved?: () => void;
 }) {
   const save = useSetTemplateRepo();
   const refresh = useRefreshTemplates();
@@ -27,6 +29,7 @@ export function PracticeSourceDialog({
     setErr("");
     try {
       await save.mutateAsync({ git_url: gitUrl.trim(), branch: branch.trim() || "main" });
+      onSaved?.();
       await refresh.mutateAsync(undefined);
       onClose();
     } catch (e) {
@@ -59,7 +62,7 @@ export function PracticeSourceDialog({
           value={gitUrl}
           onChange={(e) => setGitUrl(e.target.value)}
           className={inputCls}
-          placeholder="https://gitcode.com/your-org/workloop-case.git"
+          placeholder="https://gitcode.com/Sinkear/workloop-case.git"
           autoFocus
         />
       </Field>

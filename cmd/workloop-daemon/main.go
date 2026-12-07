@@ -181,6 +181,25 @@ func main() {
 	// (P0 squad / P1 project — TEMPLATE-PLAN.md). The git tester is wired
 	// after the daemon exists (gitTester below).
 	templateSvc := service.NewTemplateService(st, settingsSvc)
+	// Practice source: seed the built-in workloop-case repo on first boot so
+	// the project / squad / workflow practice sections are populated without
+	// asking the deployer to hand-wire platform.template_repo. A configured
+	// source always wins; the refresh runs detached so an unreachable GitCode
+	// cannot delay startup. List's lazy fetch is the fallback if this fails.
+	if seeded, err := templateSvc.SeedDefaultRepo(context.Background()); err != nil {
+		logging.Warnf("templates: seed default practice source: %v", err)
+	} else if seeded {
+		logging.Infof("templates: seeded default practice source %s", service.DefaultTemplateRepoURL)
+		go func() {
+			res, err := templateSvc.Refresh(ctx, "")
+			if err != nil {
+				logging.Warnf("templates: initial refresh of default source: %v", err)
+				return
+			}
+			logging.Infof("templates: initial refresh fetched %d template(s), %d error(s)",
+				res.Fetched, len(res.Errors))
+		}()
+	}
 	templateApplySvc := service.NewTemplateApplyService(st, templateSvc,
 		agentSvc, skillSvc, squadSvc, domainSvc, goalSvc, schedSvc, nil)
 

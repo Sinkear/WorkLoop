@@ -62,6 +62,10 @@ export function PracticePackageCard({
   const isSquad = template.kind === "squad-template";
   const isWorkflow = template.kind === "workflow-template";
   const applied = template.applied;
+  // 案例包：同一 case:<id> 标签下的 project/squad/workflow 三条 entry 在
+  // 各自实践栏里各显示一张卡（同一案例、不同入口）。这里只负责把案例
+  // 身份标出来；聚合/去重由列表侧按 kind 过滤自然完成。
+  const caseID = template.tags?.find((t) => t.startsWith("case:"))?.slice("case:".length);
   const detailKind = isWorkflow ? "workflow" : isSquad ? "squad" : "project";
   const Icon = isWorkflow ? Workflow : isSquad ? Users : Boxes;
 
@@ -130,8 +134,16 @@ export function PracticePackageCard({
         </span>
         <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
           <ShieldCheck className="h-3 w-3" />
-          官方起步包
+          {caseID ? "案例包" : "官方起步包"}
         </span>
+        {caseID && (
+          <span
+            title={`来自案例仓：${caseID}`}
+            className="rounded-md border border-fuchsia-500/30 bg-fuchsia-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-fuchsia-300"
+          >
+            {caseID}
+          </span>
+        )}
         {applied && (
           <span
             title={`已加入：${applied.name}`}
@@ -141,14 +153,17 @@ export function PracticePackageCard({
             已加入
           </span>
         )}
-        {template.tags?.slice(0, 3).map((tag) => (
-          <span
-            key={tag}
-            className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-ink-3"
-          >
-            {tag}
-          </span>
-        ))}
+        {template.tags
+          ?.filter((tag) => !tag.startsWith("case:"))
+          .slice(0, 3)
+          .map((tag) => (
+            <span
+              key={tag}
+              className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-ink-3"
+            >
+              {tag}
+            </span>
+          ))}
       </div>
 
       <p className="mt-2 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-ink-3">
@@ -158,8 +173,8 @@ export function PracticePackageCard({
       <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
         <div className="flex min-w-0 gap-1.5">
           <dt className="shrink-0 text-ink-3">来源</dt>
-          <dd className="truncate text-ink-2" title={SOURCE_LABEL}>
-            {SOURCE_LABEL}
+          <dd className="truncate text-ink-2" title={caseID ? `案例仓 ${caseID}` : SOURCE_LABEL}>
+            {caseID ? "案例仓" : SOURCE_LABEL}
           </dd>
         </div>
         <div className="flex min-w-0 gap-1.5">
