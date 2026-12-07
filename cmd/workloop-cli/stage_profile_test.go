@@ -208,3 +208,45 @@ func TestStageRunProfileEmptyBlockRestoresRepoBaseline(t *testing.T) {
 		t.Fatalf("repo baseline must be restored alone, got:\n%s", got)
 	}
 }
+
+// TestStageRunProfilePlatformPrefixPrecedesDBPersona pins the steward
+// identity ordering on the RUN path: the dispatch's platform persona prefix
+// comes first, the user's DB addendum second, and this run's context last.
+// Processor runs are covered too — intake executes as the steward and must
+// not lose the platform identity.
+func TestStageRunProfilePlatformPrefixPrecedesDBPersona(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	ctx := context.Background()
+	workdir := t.TempDir()
+
+	stagePersona(t, home, "steward-1", "DB USER ADDENDUM")
+	p := link.RunDispatchParams{
+		RunID:         "r1",
+		AgentID:       "steward-1",
+		Proc:          true,
+		Scratch:       true,
+		PersonaPrefix: "PLATFORM PERSONA + DEPLOYMENT PRESET",
+		RunProfile:    "# RUN CONTEXT\nrole: owner",
+	}
+	if got := stageRunProfile(ctx, p, workdir); got == "" {
+		t.Fatal("staged block must not be empty")
+	}
+	got := readAgentsMd(t, workdir)
+	prefixAt := strings.Index(got, "PLATFORM PERSONA")
+	personaAt := strings.Index(got, "DB USER ADDENDUM")
+	profileAt := strings.Index(got, "# RUN CONTEXT")
+	if prefixAt < 0 || personaAt < 0 || profileAt < 0 ||
+		!(prefixAt < personaAt && personaAt < profileAt) {
+		t.Fatalf("want platform prefix → DB persona → run context, got:\n%s", got)
+	}
+	if strings.Count(got, "PLATFORM PERSONA") != 1 || strings.Count(got, "DB USER ADDENDUM") != 1 {
+		t.Fatalf("identity layers must not duplicate, got:\n%s", got)
+	}
+
+	// A re-run rewrites the file, never appends the prefix again.
+	stageRunProfile(ctx, p, workdir)
+	if again := readAgentsMd(t, workdir); strings.Count(again, "PLATFORM PERSONA") != 1 {
+		t.Fatalf("re-run must not layer the prefix, got:\n%s", again)
+	}
+}

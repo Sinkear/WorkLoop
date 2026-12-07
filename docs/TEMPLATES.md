@@ -14,9 +14,14 @@ WorkLoop 已经有完整的模板消费链路：从 Git 仓库读取 `registry.y
 | 模板类型 | `agent-template`、`squad-template`、`project-template`、`workflow-template` |
 | 仓库结构 | `registry.yaml`、`agents/*.yaml`、`squads/*.yaml`、`projects/*.yaml`、`cases/<case>/workflow.yaml`、`skills/<name>/` |
 | Web | 项目 / 小队 / 工作流页的「实践」段：实践源、刷新、应用 |
-| API | `GET /templates`、`GET /templates/{kind}/{id}`、`PUT /templates/repo`、`POST /templates/refresh`、`POST /templates/{squads|projects|agents|workflows}/{id}/apply`、`POST /templates/import[/preview]` |
+| API | `GET /templates`、`GET /templates/{kind}/{id}`、`PUT /templates/repo`、`POST /templates/refresh`、`POST /templates/{squads|projects|agents|workflows}/{id}/apply`、`DELETE /templates/{kind}/{id}/applied`、`POST /templates/import[/preview]` |
 
 模板只能表达**定义**，不能带走运行中的 goal 历史、run 记录、聊天记录。这是有意的：模板是可复用的起点，不是数据库快照。
+
+「已加入」徽标由 `platform.template_applied` 的正向记录和同名实体的 legacy 推导共同决定。`DELETE /templates/{kind}/{id}/applied`
+（CLI：`workloop template detach <kind> <id>`）只解除徽标，**不删除已创建的副本**；它会写一条
+`platform.template_detached` tombstone，防止下次列表时被 legacy 推导重新加回。再次 apply 会清除 tombstone。
+如果副本已被删除，列表会在下一次读取时清掉过期的正向记录，按钮恢复可用。
 
 ## 2. 从现有配置导出模板
 

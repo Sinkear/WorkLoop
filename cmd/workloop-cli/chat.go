@@ -88,8 +88,9 @@ type chatBridge struct {
 	// registered chat owns an entry; an in-flight or refused open keeps its
 	// own closure, so a duplicate chatID cannot release another attempt's
 	// slot (the channel token is not identifiable once sent).
-	slotHold map[string]func()
-	cgroupFD int
+	slotHold  map[string]func()
+	cgroupFD  int
+	serverURL string
 }
 
 const (
@@ -98,8 +99,9 @@ const (
 )
 
 type chatBridgeConfig struct {
-	MaxChats int
-	CgroupFD int
+	MaxChats  int
+	CgroupFD  int
+	ServerURL string
 }
 
 // chatOpening is one in-flight chat.open. The cancel function aborts the
@@ -136,11 +138,52 @@ func newChatBridge(cfgs ...chatBridgeConfig) *chatBridge {
 		readers:          map[string]*chatReader{},
 		slotHold:         map[string]func(){},
 		cgroupFD:         cfg.CgroupFD,
+		serverURL:        strings.TrimSpace(cfg.ServerURL),
 	}
 	if cfg.MaxChats > 0 {
 		b.slots = make(chan struct{}, cfg.MaxChats)
 	}
 	return b
+}
+
+// chatProcessEnv pins the chat's control-plane address and scoped credential
+// instead of inheriting whatever the connect process happened to have. The
+// connect --server value is authoritative: the old append-only env let a
+// deployment on 17450 silently hand chat CLI calls back to 47813.
+func chatProcessEnv(base []string, agentID, serverURL, apiToken string) []string {
+	env := setProcessEnv(base, "WORKLOOP_AGENT_ID", agentID)
+	env = setProcessEnv(env, "WORKLOOP_SERVER_URL", serverURL)
+	env = setProcessEnv(env, "WORKLOOP_API_TOKEN", apiToken)
+	return env
+}
+
+func composeChatContext(prefix, persona, brief string) string {
+	parts := []string{
+		strings.TrimSpace(prefix),
+		strings.TrimSpace(persona),
+		strings.TrimSpace(brief),
+	}
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+func setProcessEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	if value != "" {
+		out = append(out, prefix+value)
+	}
+	return out
 }
 
 // refreshAgentSkillCopies re-stages the agent's skill files into every LIVE
@@ -368,14 +411,7 @@ func (b *chatBridge) handleChatOpen(ctx context.Context, raw json.RawMessage, pe
 	// has no prompt builder, so this is where the agent learns it is in a chat
 	// surface and that `workloop agent history` exists.
 	persona, _ := os.ReadFile(filepath.Join(agentProfileDir(p.AgentID), "AGENTS.md"))
-	agentsMd := strings.TrimSpace(string(persona))
-	if p.ChatBrief != "" {
-		if agentsMd != "" {
-			agentsMd += "\n\n" + p.ChatBrief
-		} else {
-			agentsMd = p.ChatBrief
-		}
-	}
+	agentsMd := composeChatContext(p.PersonaPrefix, string(persona), p.ChatBrief)
 	if agentsMd != "" {
 		_ = os.WriteFile(filepath.Join(p.Cwd, "AGENTS.md"), []byte(agentsMd), 0o644)
 	}
@@ -391,11 +427,16 @@ func (b *chatBridge) handleChatOpen(ctx context.Context, raw json.RawMessage, pe
 	// run `workloop agent history` from chat (no run token in the chat
 	// path — the history endpoint resolves identity from this env, like the
 	// run path's executor sets it at exec.go spawn).
-	base := os.Environ()
-	base = append(base, "WORKLOOP_AGENT_ID="+p.AgentID)
-	base = append(base, "WORKLOOP_SERVER_URL="+os.Getenv("WORKLOOP_SERVER_URL"))
+	serverURL := b.serverURL
+	if serverURL == "" {
+		serverURL = strings.TrimSpace(os.Getenv("WORKLOOP_SERVER_URL"))
+	}
+	if serverURL == "" {
+		serverURL = defaultServerURL
+	}
+	env := chatProcessEnv(os.Environ(), p.AgentID, serverURL, p.APIToken)
 	if shimDir, err := ensureWorkLoopShim(); err == nil && shimDir != "" {
-		base = append(base, "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		env = setProcessEnv(env, "PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 	if err := openCtx.Err(); err != nil {
 		return nil, &link.RPCError{Code: link.CodeInternal, Message: "chat open aborted: " + err.Error()}
@@ -411,7 +452,7 @@ func (b *chatBridge) handleChatOpen(ctx context.Context, raw json.RawMessage, pe
 		Env:        p.Env,
 		Cwd:        p.Cwd,
 		CgroupFD:   b.cgroupFD,
-	}, base)
+	}, env)
 	if err != nil {
 		cliLogf("chat: spawn for agent %s FAILED: %s (cwd=%s): %v", p.AgentID, p.ACPSpawn[0], p.Cwd, err)
 		return nil, &link.RPCError{Code: link.CodeInternal, Message: "runtime: " + err.Error()}

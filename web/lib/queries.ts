@@ -121,6 +121,7 @@ import {
   applySquadTemplate,
   applyProjectTemplate,
   applyWorkflowTemplate,
+  detachTemplate,
   getTemplateRepo,
   setTemplateRepo,
   listRsiSessions,
@@ -1245,6 +1246,17 @@ export function useApplyWorkflowTemplate() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.blueprints });
       qc.invalidateQueries({ queryKey: qk.squads });
+      qc.invalidateQueries({ queryKey: qk.templates });
+    },
+  });
+}
+
+// 解除加入只改徽标簿记，不改副本；刷新模板列表即可让按钮重新可点。
+export function useDetachTemplate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ kind, id }: { kind: string; id: string }) => detachTemplate(kind, id),
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.templates });
     },
   });

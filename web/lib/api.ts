@@ -520,6 +520,12 @@ export const applyProjectTemplate = (id: string, body: ApplyProjectOverrides) =>
 // default) publish v1.
 export const applyWorkflowTemplate = (id: string, body: ApplyWorkflowOverrides) =>
   api<ApplyWorkflowResult>(`/templates/workflows/${id}/apply`, { method: "POST", body: JSON.stringify(body) });
+// 解除加入：只清掉“已加入”徽标（及同名推导的 legacy 状态），不删除副本。
+export const detachTemplate = (kind: string, id: string) =>
+  api<{ ok: boolean; kind: string; id: string }>(
+    `/templates/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/applied`,
+    { method: "DELETE" }
+  );
 
 // ── RSI 训练分析（docs/research/rsi-summary.md §5.5） ──
 // 列表是裸数组；详情是一个聚合对象；overview 只吃 days。PATCH/POST 返回 {ok:true}，

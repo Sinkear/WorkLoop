@@ -439,6 +439,25 @@ func TestBuiltinVODContent(t *testing.T) {
 	}
 }
 
+func TestBuiltinPlatformContent(t *testing.T) {
+	skillMD, err := builtinSkillsFS.ReadFile("assets/workloop-platform/SKILL.md")
+	if err != nil {
+		t.Fatalf("read platform SKILL.md: %v", err)
+	}
+	for _, want := range []string{
+		"name: workloop-platform",
+		"workloop platform overview",
+		"workloop template detach",
+		"$WORKLOOP_SERVER_URL",
+		"不删除副本",
+		"不直接读 `.workloop/workloop.db`",
+	} {
+		if !strings.Contains(string(skillMD), want) {
+			t.Fatalf("platform SKILL.md must contain %q", want)
+		}
+	}
+}
+
 // TestEnsureBuiltinRejectsForeignName: every builtin's machine name is
 // reserved; a different skill already holding one makes the seed fail loudly
 // instead of silently stealing the name.

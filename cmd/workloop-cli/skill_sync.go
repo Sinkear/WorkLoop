@@ -463,7 +463,7 @@ func httpDoJSON(method, url string, body map[string]any) (*http.Response, error)
 	if payload != nil {
 		reader = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequest(method, url, reader)
+	req, err := apiRequest(method, url, reader)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, url, err)
 	}

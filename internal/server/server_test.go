@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/Sinkear/workloop/internal/authscope"
 	"github.com/Sinkear/workloop/internal/service"
 	"github.com/Sinkear/workloop/internal/store"
 )
@@ -336,5 +338,62 @@ func TestAuthMiddleware(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !called {
 		t.Fatalf("new token after rotation: expected 200, got %d", rec.Code)
+	}
+}
+
+func TestAuthMiddlewareScopedChatToken(t *testing.T) {
+	settings := newTestSettings(t, "secret123")
+	called := 0
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.WriteHeader(http.StatusOK)
+	})
+	h := authMiddleware(settings, next)
+	token, err := authscope.Mint("secret123", "agent-1", "chat-1", authscope.ScopeSteward, time.Now())
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/templates/project/demo", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || called != 1 {
+		t.Fatalf("allowed scoped route: status %d called=%d body=%s", rec.Code, called, rec.Body.String())
+	}
+
+	req = httptest.NewRequest("DELETE", "/settings/platform", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || called != 1 {
+		t.Fatalf("denied scoped route: status %d called=%d", rec.Code, called)
+	}
+
+	chatToken, err := authscope.Mint("secret123", "agent-2", "chat-2", authscope.ScopeChat, time.Now())
+	if err != nil {
+		t.Fatalf("mint chat token: %v", err)
+	}
+	req = httptest.NewRequest("GET", "/agents/agent-2/history", nil)
+	req.Header.Set("Authorization", "Bearer "+chatToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || called != 2 {
+		t.Fatalf("owned history: status %d called=%d body=%s", rec.Code, called, rec.Body.String())
+	}
+	req = httptest.NewRequest("DELETE", "/templates/project/demo/applied", nil)
+	req.Header.Set("Authorization", "Bearer "+chatToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || called != 2 {
+		t.Fatalf("chat token mutation: status %d called=%d", rec.Code, called)
+	}
+
+	req = httptest.NewRequest("GET", "/templates/project/demo", nil)
+	req.Header.Set("Authorization", "Bearer "+token+"x")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || called != 2 {
+		t.Fatalf("tampered scoped token: status %d called=%d", rec.Code, called)
 	}
 }

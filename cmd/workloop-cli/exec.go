@@ -256,9 +256,8 @@ func (e *executor) execute(p link.RunDispatchParams) {
 	// (platform background, goal, team, role contract, tool surface —
 	// shipped in the dispatch) is persona material too and is staged into
 	// the same file; the prompt carries the task only.
-	pushedProfile := ""
+	pushedProfile := stageRunProfile(ctx, p, workdir)
 	if !p.Proc {
-		pushedProfile = stageRunProfile(ctx, p, workdir)
 		// Skills ride the workdir too (project-level): staged from the
 		// pushed dir under their ORIGINAL names — the user's own global
 		// skills are never touched. Scratch workdirs are platform-owned
@@ -830,8 +829,8 @@ func writeAgentProfile(agentID, systemPrompt string) error {
 // must come from THIS run alone:
 //
 //   - scratch workdirs are platform-owned: AGENTS.md is rewritten
-//     WHOLESALE as this run's persona + RunProfile; nothing on disk
-//     survives the spawn.
+//     WHOLESALE as this run's PersonaPrefix + persona + RunProfile;
+//     nothing on disk survives the spawn.
 //   - git workdirs keep the REPO's AGENTS.md (the COMMITTED HEAD version —
 //     the project's ground truth, never clobbered) and replace everything
 //     the platform layered after it with this run's persona + RunProfile;
@@ -843,7 +842,14 @@ func writeAgentProfile(agentID, systemPrompt string) error {
 // change commit.
 func stageRunProfile(ctx context.Context, p link.RunDispatchParams, workdir string) string {
 	personaB, _ := os.ReadFile(filepath.Join(agentProfileDir(p.AgentID), "AGENTS.md"))
-	block := strings.TrimSpace(string(personaB))
+	parts := make([]string, 0, 3)
+	if prefix := strings.TrimSpace(p.PersonaPrefix); prefix != "" {
+		parts = append(parts, prefix)
+	}
+	if persona := strings.TrimSpace(string(personaB)); persona != "" {
+		parts = append(parts, persona)
+	}
+	block := strings.Join(parts, "\n\n")
 	if rp := strings.TrimSpace(p.RunProfile); rp != "" {
 		if block != "" {
 			block += "\n\n"
