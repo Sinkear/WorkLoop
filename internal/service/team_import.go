@@ -48,14 +48,14 @@ const (
 // rows at the start of each import — the table holds at most one pending +
 // zero/one just-finished row.
 type TeamImport struct {
-	ID              string `json:"id"`
-	RunID           string `json:"run_id"`
-	GitURL          string `json:"git_url"`
-	GitCredentials  string `json:"git_credentials"`
-	DefaultBranch   string `json:"default_branch"`
-	Status          string `json:"status"` // pending|completed|failed
-	Result          string `json:"result"` // JSON summary
-	CreatedAt       string `json:"created_at"`
+	ID             string `json:"id"`
+	RunID          string `json:"run_id"`
+	GitURL         string `json:"git_url"`
+	GitCredentials string `json:"git_credentials"`
+	DefaultBranch  string `json:"default_branch"`
+	Status         string `json:"status"` // pending|completed|failed
+	Result         string `json:"result"` // JSON summary
+	CreatedAt      string `json:"created_at"`
 }
 
 // teamJSON is the structured artifact the import agent produces (team.json).
@@ -213,14 +213,15 @@ func (s *TeamImportService) ImportTeam(ctx context.Context, req ImportRequest) (
 	// marker is what the daemon recognizes import goals by (isImportGoal).
 	prompt := importPrompt(runtimeNames)
 	goal, err := s.goalSvc.Create(ctx, Goal{
-		Title:         importGoalTitle,
-		Description:   prompt,
-		DomainID:      domain.ID,
-		AssigneeType:  "agent",
-		AssigneeID:    steward.ID,
-		Status:        "active",
-		CreatedByType: "system",
-		CreatedByID:   ImportCreatedByID,
+		Title:            importGoalTitle,
+		Description:      prompt,
+		DomainID:         domain.ID,
+		AssigneeType:     "agent",
+		AssigneeID:       steward.ID,
+		Status:           "active",
+		CreatedByType:    "system",
+		CreatedByID:      ImportCreatedByID,
+		ExecutionContext: GoalExecutionContextHuman,
 	})
 	if err != nil {
 		_, _ = s.st.DB().ExecContext(ctx, `DELETE FROM team_import WHERE id=?`, ti.ID)

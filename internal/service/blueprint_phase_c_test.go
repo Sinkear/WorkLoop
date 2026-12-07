@@ -213,7 +213,7 @@ func runInferGoalToEnd(t *testing.T, gs *GoalService, rs *RunService, st *store.
 	squadID := workflowSquadForDomain(t, st, domainID, worker)
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "t", AssigneeType: "squad", AssigneeID: squadID,
-		Status: "active", DomainID: domainID, 
+		Status: "active", DomainID: domainID,
 	})
 	if err != nil {
 		t.Fatalf("goal: %v", err)
@@ -333,7 +333,7 @@ func differentShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store
 	worker := seedAgent(t, st, "w2-"+newID()[:8])
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "t2", AssigneeType: "agent", AssigneeID: worker,
-		Status: "active", DomainID: domainID, 
+		Status: "active", DomainID: domainID,
 	})
 	if err != nil {
 		t.Fatal(err)

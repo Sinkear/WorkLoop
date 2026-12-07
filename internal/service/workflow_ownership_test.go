@@ -69,7 +69,7 @@ func TestWorkflowOwnershipAndDefaultPin(t *testing.T) {
 	// 1) squad B task with no pin resolves B's default latest published.
 	g1, err := gs.Create(ctx, Goal{
 		Title: "default pin", AssigneeType: "squad", AssigneeID: sqB,
-		Status: "backlog", DomainID: dom, 
+		Status: "backlog", DomainID: dom,
 	})
 	if err != nil {
 		t.Fatalf("create default goal: %v", err)

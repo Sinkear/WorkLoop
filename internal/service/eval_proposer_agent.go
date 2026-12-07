@@ -42,7 +42,9 @@ func AskPrompt(suite *EvalSuite, specContent string, failingTitles []string, ver
 	b.WriteString("You are proposing ONE change to a workflow, as a patch object. You do not apply it; the platform does.\n\n")
 	b.WriteString("Rules:\n")
 	b.WriteString("- Output JSON only: {\"ops\":[...],\"expected_effect\":\"...\",\"retest_plan\":\"...\"}\n")
-	b.WriteString("- ops is a list of closed-enum operations: add_node, update_node, remove_node, add_edge, remove_edge.\n")
+	b.WriteString("- ops is a list of closed-enum operations: add_node, update_node, delete_node, add_edge, delete_edge.\n")
+	b.WriteString("- node payload is {\"id\":\"...\",\"type\":\"task|condition|end\",\"title\":\"...\",\"task\":{\"assignee\":\"agent:<id>|squad:<id>\",\"brief\":\"...\"}} (task is required for task nodes).\n")
+	b.WriteString("- edge payload is {\"source\":\"<node id>\",\"source_handle\":\"done|<condition case id>|else\",\"target\":\"<node id>\"}.\n")
 	b.WriteString("- expected_effect must be falsifiable: name the observable change and the case it should fix.\n")
 	b.WriteString("- retest_plan must name which cases to re-run and what would falsify the hypothesis.\n")
 	b.WriteString("- Do not invent node ids; reuse existing ids for updates/removals. Do not remove gate nodes.\n")
@@ -105,7 +107,7 @@ func ParsePatchJSON(text string) (*RSIPatch, error) {
 	}
 	for _, op := range patch.Ops {
 		switch op.Op {
-		case "add_node", "update_node", "remove_node", "add_edge", "remove_edge":
+		case "add_node", "update_node", "delete_node", "add_edge", "delete_edge":
 		default:
 			return nil, NewValidationError(fmt.Sprintf("proposer patch uses unknown op %q", op.Op))
 		}

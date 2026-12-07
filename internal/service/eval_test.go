@@ -349,6 +349,9 @@ func TestEfficiencyGateAndPairing(t *testing.T) {
 	if EfficiencyGate(100, 121, 0.2) {
 		t.Fatalf("121 vs 100 must fail")
 	}
+	if EfficiencyGate(0, 1, 0.2) {
+		t.Fatal("unknown baseline usage must fail closed, not silently pass")
+	}
 	if sig, p := PairedSignTest(5, 0, 5); !sig {
 		t.Fatalf("5-0 at minPairs=5 must be significant (p=%f)", p)
 	}

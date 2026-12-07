@@ -27,7 +27,7 @@ func noisyShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store.Sto
 	squadID := workflowSquadForDomain(t, st, domainID, worker)
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "tn", AssigneeType: "squad", AssigneeID: squadID,
-		Status: "active", DomainID: domainID, 
+		Status: "active", DomainID: domainID,
 	})
 	if err != nil {
 		t.Fatal(err)

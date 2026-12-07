@@ -89,6 +89,9 @@ func TestNextRoundFromProposalPublishesAndStarts(t *testing.T) {
 	if g.ExecutionMode != "train" || g.BlueprintVersionID != fx.draftID {
 		t.Fatalf("round must be train + pinned to the applied version, got %+v", g)
 	}
+	if g.ExecutionContext != GoalExecutionContextTrain {
+		t.Fatalf("outer next round must use execution_context=train, got %q", g.ExecutionContext)
+	}
 	if g.DomainID != fx.domain || g.AssigneeID != fx.agentID || g.AssigneeType != "agent" {
 		t.Fatalf("round must inherit the origin execution context, got %+v", g)
 	}
@@ -102,9 +105,12 @@ func TestNextRoundFromProposalPublishesAndStarts(t *testing.T) {
 		t.Fatalf("description must cite proposal + expected metric, got %q", g.Description)
 	}
 
-	// The loop requires the applied version to become authority.
-	if v, err := fx.bs.GetVersion(ctx, fx.draftID); err != nil || v.Status != "published" {
-		t.Fatalf("applied version must be published by the entry, got %v (%v)", v, err)
+	// The next-round pin must keep the applied version as an immutable draft.
+	if v, err := fx.bs.GetVersion(ctx, fx.draftID); err != nil || v.Status != "draft" {
+		t.Fatalf("applied version must remain a pinned draft, got %v (%v)", v, err)
+	}
+	if err := fx.bs.DeleteVersion(ctx, fx.draftID); err == nil {
+		t.Fatal("DeleteVersion must reject the draft pinned by the next round")
 	}
 	// Create(active)+pin compiles the plan (BUG-3 invariant), so the round is
 	// actually spec-bound — the whole point of the next round.
@@ -114,6 +120,11 @@ func TestNextRoundFromProposalPublishesAndStarts(t *testing.T) {
 	}
 	if nodes == 0 {
 		t.Fatalf("active pinned round must materialize its plan")
+	}
+	// A train goal pins a draft but remains under human acceptance: pinning
+	// alone must not flip it to the probe auto-complete path.
+	if g.Category != "hitl" {
+		t.Fatalf("next round must inherit human acceptance, got %q", g.Category)
 	}
 	// And its first owner run exists (active creation is run-bearing).
 	var runs int

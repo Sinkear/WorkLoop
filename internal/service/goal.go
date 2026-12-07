@@ -98,6 +98,10 @@ type Goal struct {
 	BlueprintID      string `json:"blueprint_id,omitempty"`
 	BlueprintName    string `json:"blueprint_name,omitempty"`
 	BlueprintVersion int    `json:"blueprint_version,omitempty"`
+	// ExecutionContext is internal-only authority. It is never decoded from
+	// an HTTP body: probe marks platform-created probes/judges/proposers and
+	// train marks the outer Loop execution goal. Empty is ordinary work.
+	ExecutionContext string `json:"-"`
 }
 
 // goalRunContext is what ReconcileOnRunEnd reasons about. Carried separately
@@ -196,6 +200,13 @@ func retryBackoffFor(attempt int) time.Duration {
 const (
 	handoffWarnThreshold  = 4
 	handoffCycleThreshold = 8
+)
+
+// Goal execution contexts. These are internal authority, never a client flag.
+const (
+	GoalExecutionContextHuman = "human"
+	GoalExecutionContextProbe = "probe"
+	GoalExecutionContextTrain = "train"
 )
 
 // StaleConflictResolver identifies conflict changes whose head_ref is already
@@ -306,6 +317,10 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 	if g.Title == "" {
 		return nil, NewFieldRequiredError("title")
 	}
+	if g.ExecutionContext != "" && g.ExecutionContext != GoalExecutionContextHuman && g.ExecutionContext != GoalExecutionContextProbe && g.ExecutionContext != GoalExecutionContextTrain {
+		return nil, NewValidationError("invalid execution context")
+	}
+	allowDraft := g.ExecutionContext == GoalExecutionContextProbe || g.ExecutionContext == GoalExecutionContextTrain
 	if g.AssigneeType == "" {
 		if g.AssigneeID == "" {
 			// No assignee at all — an unassigned backlog item (the web
@@ -461,7 +476,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 		if err != nil {
 			return nil, fmt.Errorf("check blueprint version: %w", err)
 		}
-		if status != "published" {
+		if status != "published" && !(allowDraft && status == "draft") {
 			return nil, NewValidationError(fmt.Sprintf("blueprint_version_id %q is %s — only a published version can be pinned", g.BlueprintVersionID, status))
 		}
 		if ownerSquad != "" {
@@ -557,9 +572,9 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 		domainID = g.DomainID
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,source_ref,connection_id,execution_mode,content_capture,budget_usd,sample_rate,iteration_focus,blueprint_version_id)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		g.ID, g.Title, g.Description, domainID, g.AssigneeType, g.AssigneeID, g.Status, g.Category, g.HandoffNote, g.CreatedByType, g.CreatedByID, g.CreatedAt, g.SourceRef, g.ConnectionID, g.ExecutionMode, g.ContentCapture, g.BudgetUSD, g.SampleRate, g.IterationFocus, g.BlueprintVersionID); err != nil {
+		`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,source_ref,connection_id,execution_mode,content_capture,budget_usd,sample_rate,iteration_focus,blueprint_version_id,execution_context)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.Title, g.Description, domainID, g.AssigneeType, g.AssigneeID, g.Status, g.Category, g.HandoffNote, g.CreatedByType, g.CreatedByID, g.CreatedAt, g.SourceRef, g.ConnectionID, g.ExecutionMode, g.ContentCapture, g.BudgetUSD, g.SampleRate, g.IterationFocus, g.BlueprintVersionID, g.ExecutionContext); err != nil {
 		return nil, fmt.Errorf("insert goal: %w", err)
 	}
 	// The creation activity carries the category: the UI timeline reads this
@@ -667,7 +682,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 
 func (s *GoalService) List(ctx context.Context) ([]Goal, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,
+		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
 		        (SELECT r.agent_id FROM run r WHERE r.goal_id = g.id AND r.status IN ('running','queued') ORDER BY r.created_at DESC LIMIT 1),
 		        CASE WHEN g.status != 'review' THEN ''
 		     WHEN (SELECT COUNT(*) FROM run r WHERE r.goal_id=g.id AND r.role='review' AND r.status IN ('queued','running')) = 0 THEN 'awaiting_approval'
@@ -676,7 +691,7 @@ func (s *GoalService) List(ctx context.Context) ([]Goal, error) {
 		        COALESCE((SELECT bv.blueprint_id FROM blueprint_version bv WHERE bv.id=g.blueprint_version_id),''),
 		        COALESCE((SELECT b.name FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id WHERE bv.id=g.blueprint_version_id),''),
 		        COALESCE((SELECT bv.version FROM blueprint_version bv WHERE bv.id=g.blueprint_version_id),0)
-		 FROM goal g ORDER BY g.created_at DESC`)
+		 FROM goal g WHERE COALESCE(g.execution_context,'') != 'probe' ORDER BY g.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +700,7 @@ func (s *GoalService) List(ctx context.Context) ([]Goal, error) {
 	for rows.Next() {
 		var g Goal
 		var domainID, currentAgent sql.NullString
-		if err := rows.Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion); err != nil {
+		if err := rows.Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion); err != nil {
 			return nil, err
 		}
 		g.DomainID = domainID.String
@@ -841,7 +856,7 @@ func (s *GoalService) Get(ctx context.Context, id string) (*Goal, error) {
 	var g Goal
 	var domainID, currentAgent sql.NullString
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,
+		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
 		        (SELECT r.agent_id FROM run r WHERE r.goal_id = g.id AND r.status IN ('running','queued') ORDER BY r.created_at DESC LIMIT 1),
 		        CASE WHEN g.status != 'review' THEN ''
 		     WHEN (SELECT COUNT(*) FROM run r WHERE r.goal_id=g.id AND r.role='review' AND r.status IN ('queued','running')) = 0 THEN 'awaiting_approval'
@@ -851,7 +866,7 @@ func (s *GoalService) Get(ctx context.Context, id string) (*Goal, error) {
 		        COALESCE((SELECT b.name FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id WHERE bv.id=g.blueprint_version_id),''),
 		        COALESCE((SELECT bv.version FROM blueprint_version bv WHERE bv.id=g.blueprint_version_id),0)
 		 FROM goal g WHERE g.id=?`, id).
-		Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion)
+		Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1114,39 +1129,66 @@ func (s *GoalService) CompleteHandoff(ctx context.Context, goalID, toRunID strin
 // cancelled and discarding the result. (Killing the process is a resource
 // optimization, not a correctness requirement.)
 func (s *GoalService) Cancel(ctx context.Context, goalID string) (*Goal, error) {
-	res, err := s.st.DB().ExecContext(ctx,
+	var out *Goal
+	if err := withBusyRetry(func() error {
+		g, err := s.cancelOnce(ctx, goalID)
+		if err == nil {
+			out = g
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *GoalService) cancelOnce(ctx context.Context, goalID string) (*Goal, error) {
+	tx, err := s.st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("cancel goal: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
 		`UPDATE goal SET status='cancelled' WHERE id=? AND status NOT IN ('done','failed','cancelled')`,
 		goalID)
 	if err != nil {
 		return nil, fmt.Errorf("cancel goal: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var status string
+		_ = tx.QueryRowContext(ctx, `SELECT status FROM goal WHERE id=?`, goalID).Scan(&status)
+		if status == "cancelled" {
+			return nil, NewConflictError("goal is already cancelled")
+		}
 		return nil, ErrNotFound
 	}
 	// Drop queued runs; running runs are left to report in (their result is
 	// discarded by reconcile). A cancelled goal must not dispatch.
-	if _, err := s.st.DB().ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE run SET status='cancelled', cancel_reason='goal_cancelled' WHERE goal_id=? AND status='queued'`, goalID); err != nil {
 		return nil, fmt.Errorf("cancel queued runs: %w", err)
 	}
 	// v2 (决策 6-8): cascade-cancel the goal's sub-goals — terminal ones keep
 	// their history (verified/cancelled/failed stay), active work stops.
-	if _, err := s.st.DB().ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE sub_goal SET status='cancelled' WHERE goal_id=? AND status NOT IN ('verified','cancelled','failed')`, goalID); err != nil {
 		return nil, fmt.Errorf("cancel sub-goals: %w", err)
 	}
 	// Parked blueprint nodes (human gates, ready/running steps) are reconciled
 	// by run completions, which never arrive after a cancel. Mark them skipped
 	// so an open gate cannot keep the workbench feed / nav badge alive forever.
-	if _, err := s.st.DB().ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE blueprint_node SET state='skipped'
 		 WHERE goal_id=? AND state IN ('pending','running')`, goalID); err != nil {
 		return nil, fmt.Errorf("skip blueprint nodes: %w", err)
 	}
-	if _, err := s.st.DB().ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO activity_log (id,goal_id,actor_type,actor_id,action,detail,created_at) VALUES (?,?,?,?,'cancelled','{}',?)`,
 		newID(), goalID, "human", "", now()); err != nil {
 		return nil, fmt.Errorf("insert activity: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("cancel goal: %w", err)
 	}
 	s.bus.Publish(ctx, events.Event{Topic: "goal:finished", Payload: map[string]any{
 		"goal_id": goalID, "status": "cancelled", "summary": "",
@@ -1638,6 +1680,10 @@ func (s *GoalService) reconcileOnRunEndOnce(ctx context.Context, rc goalRunConte
 	if err != nil {
 		return fmt.Errorf("load goal for reconcile: %w", err)
 	}
+	var executionContext string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(execution_context,'') FROM goal WHERE id=?`, rc.GoalID).Scan(&executionContext); err != nil {
+		return fmt.Errorf("load goal execution context: %w", err)
+	}
 	owns, err := s.ownRunByGoal(ctx, tx, rc, g)
 	if err != nil {
 		return err
@@ -1925,7 +1971,7 @@ func (s *GoalService) reconcileOnRunEndOnce(ctx context.Context, rc goalRunConte
 		// (auto_completed) so the UI timeline can explain why no review card
 		// appeared, and the finish event carries category + auto_approved so
 		// the notify layer can render the auto-completion.
-		if g.Category == "hootl" {
+		if g.Category == "hootl" || executionContext == GoalExecutionContextProbe {
 			res, err := tx.ExecContext(ctx,
 				`UPDATE goal SET status='done', handoff_note='' WHERE id=? AND status NOT IN ('done','failed','cancelled','review')`,
 				rc.GoalID)
@@ -1935,7 +1981,11 @@ func (s *GoalService) reconcileOnRunEndOnce(ctx context.Context, rc goalRunConte
 			if n, _ := res.RowsAffected(); n == 0 {
 				break // the goal moved elsewhere (review/terminal raced) — no auto-complete
 			}
-			detail, _ := json.Marshal(map[string]any{"category": "hootl", "gate_skipped": true})
+			detailCategory := "hootl"
+			if executionContext == GoalExecutionContextProbe {
+				detailCategory = GoalExecutionContextProbe
+			}
+			detail, _ := json.Marshal(map[string]any{"category": detailCategory, "gate_skipped": true})
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO activity_log (id,goal_id,actor_type,actor_id,action,detail,created_at) VALUES (?,?,?,?,'auto_completed',?,?)`,
 				newID(), rc.GoalID, "system", "", string(detail), now()); err != nil {
@@ -1952,7 +2002,7 @@ func (s *GoalService) reconcileOnRunEndOnce(ctx context.Context, rc goalRunConte
 				rc.GoalID).Scan(&doneSummary)
 			pendingEvents = append(pendingEvents, events.Event{Topic: "goal:finished", Payload: map[string]any{
 				"goal_id": rc.GoalID, "status": "done", "summary": doneSummary,
-				"category": "hootl", "auto_approved": true,
+				"category": detailCategory, "auto_approved": true,
 			}})
 			// Terminal state: the same post-completion side effects as the
 			// hitl done path (the RSI analysis session seals/analyzes once the
@@ -3618,8 +3668,8 @@ func (s *GoalService) MarkDelivered(ctx context.Context, goalID string, success 
 		}
 		defer tx.Rollback()
 
-		var statusCheck string
-		err = tx.QueryRowContext(ctx, `SELECT status FROM goal WHERE id=?`, goalID).Scan(&statusCheck)
+		var statusCheck, executionContext string
+		err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(execution_context,'') FROM goal WHERE id=?`, goalID).Scan(&statusCheck, &executionContext)
 		if errors.Is(err, sql.ErrNoRows) {
 			// A missing goal is not transient — never retry it.
 			return ErrNotFound
@@ -3627,7 +3677,9 @@ func (s *GoalService) MarkDelivered(ctx context.Context, goalID string, success 
 		if err != nil {
 			return fmt.Errorf("load goal: %w", err)
 		}
-		_ = statusCheck
+		if success && executionContext == GoalExecutionContextProbe {
+			return NewValidationError("probe goals are not deliverable")
+		}
 
 		if success {
 			// C1 made real (P6, issue #31): the comment below claimed pending

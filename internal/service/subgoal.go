@@ -29,7 +29,7 @@ type SubGoal struct {
 	VerifierID        string   `json:"verifier_id"`         // '' = machine (domain verify commands)
 	DependsOn         []string `json:"depends_on"`          // first run waits until ALL are verified (W-RSI gating)
 	DispatchCommentID string   `json:"dispatch_comment_id"` // the leader's dispatch comment for this work item ('' = legacy row): the run released LATER by wakeDependentsTx carries it as run.trigger_comment_id, so a gated work item's report still threads to its dispatch
-	TeamSquadID       string   `json:"team_squad_id"`        // Phase B (§11.5): the squad whose roster/playbook this item's runs are briefed with; '' = fall back to the goal's own squad
+	TeamSquadID       string   `json:"team_squad_id"`       // Phase B (§11.5): the squad whose roster/playbook this item's runs are briefed with; '' = fall back to the goal's own squad
 	Status            string   `json:"status"`              // running|verifying|verified|rejected|cancelled|failed（pending/done 无写入路径，见 schema.sql）
 	ExecutionAttempt  int      `json:"execution_attempt"`
 	QualityIteration  int      `json:"quality_iteration"`

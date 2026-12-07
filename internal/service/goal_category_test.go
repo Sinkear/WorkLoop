@@ -122,7 +122,7 @@ func TestGoalCategoryHOOTLAutoCompletes(t *testing.T) {
 	domID := dom.ID
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "unattended work",
+		Title:        "unattended work",
 		AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domID,
 	})
 	if err != nil {
@@ -186,6 +186,39 @@ func TestGoalCategoryHOOTLAutoCompletes(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("HOOTL auto-completion must publish goal:finished")
+	}
+}
+
+func TestGoalListExcludesProbeButGetIncludesIt(t *testing.T) {
+	gs, _, _, st := newTestCluster(t)
+	ctx := context.Background()
+	agent := seedAgent(t, st, "probe-agent")
+	domID := seedDomain(t, st)
+	normal, err := gs.Create(ctx, Goal{Title: "ordinary work", AssigneeType: "agent", AssigneeID: agent, Status: "backlog", DomainID: domID})
+	if err != nil {
+		t.Fatalf("create ordinary goal: %v", err)
+	}
+	if _, err := gs.Create(ctx, Goal{
+		Title: "probe telemetry", AssigneeType: "agent", AssigneeID: agent,
+		Status: "backlog", DomainID: domID, ExecutionContext: GoalExecutionContextProbe,
+	}); err != nil {
+		t.Fatalf("create probe goal: %v", err)
+	}
+	var probeID string
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT id FROM goal WHERE execution_context=?`, GoalExecutionContextProbe).Scan(&probeID); err != nil {
+		t.Fatalf("find probe goal: %v", err)
+	}
+	list, err := gs.List(ctx)
+	if err != nil {
+		t.Fatalf("list goals: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != normal.ID || list[0].ExecutionContext != "" {
+		t.Fatalf("List must exclude probe goals, got %+v", list)
+	}
+	probe, err := gs.Get(ctx, probeID)
+	if err != nil || probe == nil || probe.ExecutionContext != GoalExecutionContextProbe {
+		t.Fatalf("Get must still be able to fetch a probe goal: %+v %v", probe, err)
 	}
 }
 

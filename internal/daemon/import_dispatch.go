@@ -53,12 +53,16 @@ func (d *Daemon) importGoalIDForRun(ctx context.Context, runID string) string {
 // service.IsAutoApproveGoal so the recognition logic lives in one place.
 // maybeFireReviewReady calls this to skip the review-ready card.
 func (d *Daemon) isAutoApproveGoal(ctx context.Context, goalID string) bool {
-	var createdByType, createdByID string
+	var createdByType, createdByID, executionContext string
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT created_by_type, COALESCE(created_by_id,'') FROM goal WHERE id=?`, goalID).
-		Scan(&createdByType, &createdByID)
+		`SELECT created_by_type, COALESCE(created_by_id,''), COALESCE(execution_context,'')
+		 FROM goal WHERE id=?`, goalID).
+		Scan(&createdByType, &createdByID, &executionContext)
 	if err != nil {
 		return false
+	}
+	if executionContext == service.GoalExecutionContextProbe {
+		return true
 	}
 	return service.IsAutoApproveGoal(ctx, d.st.DB(), createdByType, createdByID)
 }
