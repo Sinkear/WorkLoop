@@ -397,6 +397,11 @@ CREATE TABLE IF NOT EXISTS run (
     base_ref           TEXT NOT NULL DEFAULT '',  -- subgoal runs: merge-base(goal branch, sub-goal branch) at run end — the Change revision's integration base
     head_ref           TEXT NOT NULL DEFAULT '',  -- subgoal runs: the branch head SHA the Change revision delivers
     dirty_snapshot     TEXT NOT NULL DEFAULT '',  -- retired (run-scoped workspaces, 决策 6-2); kept for now
+    -- Handoff forensics (A-alternative + B, 决策 6-6 延伸): repo-relative dirty
+    -- paths + diff stats captured on the execution machine when a writable run
+    -- is cut/fails before commit. JSON; '' = no snapshot. Never file contents
+    -- and never the workdir's absolute path.
+    worktree_snapshot  TEXT NOT NULL DEFAULT '',
     token              TEXT NOT NULL DEFAULT '',  -- per-run execution credential (CLI 分支 Phase 2): issued at claim, sent to the executor, carried by the agent's CLI commands to /rpc; valid only while status='running'
     queued_at          TEXT NOT NULL,
     started_at         TEXT NOT NULL DEFAULT '',

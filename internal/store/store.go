@@ -142,6 +142,10 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE run ADD COLUMN context_size INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE run ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE run ADD COLUMN cost_currency TEXT NOT NULL DEFAULT ''`,
+		// Handoff snapshot (A-alternative + B, 决策 6-6 延伸): the machine's
+		// repo-relative dirty/changed list captured when a writable run is cut
+		// or fails before commit. '' = old rows / no capture.
+		`ALTER TABLE run ADD COLUMN worktree_snapshot TEXT NOT NULL DEFAULT ''`,
 		// Workflow ownership (Phase B, WEB-IA-REDESIGN.md D1/D5): a squad's
 		// default workflow id. '' = none → tasks auto-decompose. New column
 		// only; the blueprint table rebuild above lives outside this loop.
