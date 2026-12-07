@@ -17,14 +17,22 @@ import (
 // (repo-relative dirty paths + diff stats). Raw result_summary is NEVER
 // injected — decision 4-4 revised retired that.
 //
-// Returns "" when there is no handoff event (nothing to reconstruct). A
-// handoff event with an empty from_run_id falls back to the latest terminal
-// owner run before the event; no previous run → no block (never fabricate).
+// Returns "" when this run is not the successor recorded by a handoff event
+// (nothing to reconstruct). A handoff event with an empty from_run_id falls
+// back to the latest terminal owner run before the event; no previous run →
+// no block (never fabricate).
 func (d *Daemon) handoffSnapshotBlock(ctx context.Context, goalID, newRunID string) string {
+	// Pin the event to THIS successor run. Assign back-fills to_run_id in the
+	// same transaction that enqueues the new owner run, so a real handoff's
+	// successor always matches; Reopen/Relaunch reuse goal.handoff_note but
+	// insert no handoff_event, and older events belong to older runs. No row
+	// here means no handoff memory for this run.
 	var handoffAt, fromRunID string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT created_at, from_run_id FROM handoff_event WHERE goal_id=? ORDER BY created_at DESC LIMIT 1`,
-		goalID).Scan(&handoffAt, &fromRunID); err != nil {
+		`SELECT created_at, from_run_id FROM handoff_event
+		  WHERE goal_id=? AND to_run_id=?
+		  ORDER BY created_at DESC LIMIT 1`,
+		goalID, newRunID).Scan(&handoffAt, &fromRunID); err != nil {
 		return ""
 	}
 	if fromRunID == "" {
@@ -38,11 +46,17 @@ func (d *Daemon) handoffSnapshotBlock(ctx context.Context, goalID, newRunID stri
 			return ""
 		}
 	}
-	var agentID, agentName, status, finishedAt, snapshot string
+	var agentID, agentName, status, finishedAt, snapshot, role string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT r.agent_id, COALESCE(a.name,''), r.status, r.finished_at, r.worktree_snapshot
+		`SELECT r.agent_id, COALESCE(a.name,''), r.status, r.finished_at, r.worktree_snapshot, r.role
 		   FROM run r LEFT JOIN agent a ON a.id=r.agent_id WHERE r.id=?`,
-		fromRunID).Scan(&agentID, &agentName, &status, &finishedAt, &snapshot); err != nil {
+		fromRunID).Scan(&agentID, &agentName, &status, &finishedAt, &snapshot, &role); err != nil {
+		return ""
+	}
+	// Defense in depth: only an owner run may be rendered as "previous
+	// owner". The handoff query and the fallback both select owner runs; a
+	// corrupt/legacy event must not make a sub-goal/review agent the owner.
+	if role != "owner" {
 		return ""
 	}
 	if agentName == "" {
@@ -121,7 +135,9 @@ func repoRelativePaths(paths []string) []string {
 		// Entries are "XY path"; validate the PATH half, not the whole line
 		// (filepath.IsAbs("M /abs") is false because of the status prefix).
 		if _, path, ok := strings.Cut(p, " "); ok && repoRelativePath(path) {
-			out = append(out, p)
+			// Escape control characters at render time: Git allows them in
+			// path names, and a raw newline would forge a prompt line.
+			out = append(out, sanitizeSnapshotPath(p))
 		}
 	}
 	return out
@@ -131,14 +147,47 @@ func repoRelativeChanged(files []link.WorktreeChangedFile) []link.WorktreeChange
 	out := make([]link.WorktreeChangedFile, 0, len(files))
 	for _, f := range files {
 		if repoRelativePath(f.Path) {
+			f.Path = sanitizeSnapshotPath(f.Path)
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
+// sanitizeSnapshotPath makes one path (or one "XY path" dirty entry) safe for
+// a single prompt line. Git permits newlines, carriage returns, tabs and
+// other C0 controls in file names; JSON escaping protects the DB, but a raw
+// control rendered into the prompt could forge a list item or instruction
+// line. Common whitespace controls get readable escapes; any other C0/DEL
+// becomes \xNN. The stored snapshot itself stays unchanged.
+func sanitizeSnapshotPath(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, r)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // repoRelativePath rejects absolute POSIX/Windows paths. Git's own output is
-// always relative to the worktree root; this is a corruption guard.
+// always relative to the worktree root; this is a corruption guard. Control
+// characters are intentionally accepted (git allows them): dropping such a
+// path would hide real WIP, so sanitizeSnapshotPath renders it safely instead.
 func repoRelativePath(p string) bool {
 	if p == "" || filepath.IsAbs(p) {
 		return false

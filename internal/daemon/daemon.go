@@ -3332,8 +3332,10 @@ func (d *Daemon) assemblePrompt(ctx context.Context, q *service.ClaimedRow, in p
 	// Handoff memory (A-alternative + B): the successor owner gets a bounded
 	// digest of the previous owner's latest report + the repo-relative
 	// worktree snapshot captured at the cut. Never raw result_summary
-	// (决策 4-4 revised).
-	if in.runRole == "owner" && in.handoff != "" {
+	// (决策 4-4 revised). The block itself decides whether THIS run is the
+	// successor recorded by a handoff_event; handoff_note also carries
+	// Reopen/Relaunch wording, so it is NOT the handoff signal.
+	if in.runRole == "owner" {
 		extras.WriteString(d.handoffSnapshotBlock(ctx, q.GoalID, q.RunID))
 	}
 	if in.subGoalRun && in.subGoalID != "" {

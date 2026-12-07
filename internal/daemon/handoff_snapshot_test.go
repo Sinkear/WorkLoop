@@ -158,6 +158,154 @@ func TestHandoffPromptNoSnapshotNoReport(t *testing.T) {
 	}
 }
 
+// TestHandoffSnapshotInjectedWithoutHandoffNote is the P2-a empty-note
+// regression: HTTP/RPC assign does not require handoff_note, but Assign still
+// records the handoff_event and binds to_run_id to the successor. The
+// successor must receive the handoff block even when the note is empty.
+func TestHandoffSnapshotInjectedWithoutHandoffNote(t *testing.T) {
+	t.Parallel()
+	d, st, goalID, agentID := seedCtx(t)
+	ctx := context.Background()
+	prevAgent := seedSnapshotPrevAgent(t, st)
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,status,role,attempt,finished_at,queued_at,created_at)
+		 VALUES ('run-prev-empty-note',?,?,?,?,?,?,?,?,?,?)`,
+		goalID, prevAgent, "worker", "worker", "cancelled", "owner", 1,
+		"2026-08-17T10:10:00Z", "2026-08-17T09:00:00Z", "2026-08-17T09:00:00Z"); err != nil {
+		t.Fatalf("insert prev run: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO handoff_event (id,goal_id,from_type,from_id,to_type,to_id,from_run_id,to_run_id,reason,actor_type,actor_id,created_at)
+		 VALUES ('he-empty-note',?, 'agent',?, 'agent',?, 'run-prev-empty-note', 'run-empty-note', '', 'human', '', ?)`,
+		goalID, prevAgent, agentID, "2026-08-17T11:00:00Z"); err != nil {
+		t.Fatalf("insert handoff event: %v", err)
+	}
+
+	q := &service.ClaimedRow{RunID: "run-empty-note", GoalID: goalID, AgentID: agentID, Attempt: 1}
+	prompt := d.assemblePrompt(ctx, q, promptInputs{runRole: "owner", goalTitle: "g"})
+	for _, want := range []string{
+		"## Handoff snapshot (previous owner)",
+		"PrevOwner", "run-prev-empty-note",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("an empty note must not suppress handoff memory; want %q, got:\n%s", want, prompt)
+		}
+	}
+}
+
+// TestHandoffSnapshotNotInjectedForOlderHandoffEvent is the P2-a stale-event
+// regression: Reopen/Relaunch write goal.handoff_note, which the prompt reads
+// as in.handoff, but they do NOT insert a handoff_event. An old event bound to
+// an older successor run must not be rendered as this run's previous owner.
+func TestHandoffSnapshotNotInjectedForOlderHandoffEvent(t *testing.T) {
+	t.Parallel()
+	d, st, goalID, agentID := seedCtx(t)
+	ctx := context.Background()
+	prevAgent := seedSnapshotPrevAgent(t, st)
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,status,role,attempt,finished_at,queued_at,created_at)
+		 VALUES ('run-prev-original',?,?,?,?,?,?,?,?,?,?)`,
+		goalID, prevAgent, "worker", "worker", "cancelled", "owner", 1,
+		"2026-08-17T10:10:00Z", "2026-08-17T09:00:00Z", "2026-08-17T09:00:00Z"); err != nil {
+		t.Fatalf("insert prev run: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO handoff_event (id,goal_id,from_type,from_id,to_type,to_id,from_run_id,to_run_id,reason,actor_type,actor_id,created_at)
+		 VALUES ('he-old',?, 'agent',?, 'agent',?, 'run-prev-original', 'run-original-successor', 'take over', 'human', '', ?)`,
+		goalID, prevAgent, agentID, "2026-08-17T11:00:00Z"); err != nil {
+		t.Fatalf("insert handoff event: %v", err)
+	}
+
+	q := &service.ClaimedRow{RunID: "run-reopened", GoalID: goalID, AgentID: agentID, Attempt: 1}
+	prompt := d.assemblePrompt(ctx, q, promptInputs{
+		runRole: "owner", goalTitle: "g", handoff: "Reopened: retry the failed gate",
+	})
+	if strings.Contains(prompt, "## Handoff snapshot") || strings.Contains(prompt, "Previous owner:") {
+		t.Fatalf("a Reopen/Relaunch run must not inherit an older handoff event's block, got:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "Reopened: retry the failed gate") {
+		t.Fatalf("the reopen note itself must still reach the wake line, got:\n%s", prompt)
+	}
+}
+
+// TestHandoffSnapshotSanitizesControlCharactersInPaths is the P2-b
+// regression: Git permits newlines and other control characters in file
+// names. Rendering them raw would let a path forge an independent prompt
+// line; every dirty/changed bullet must stay on one line and show visible
+// escapes instead.
+func TestHandoffSnapshotSanitizesControlCharactersInPaths(t *testing.T) {
+	t.Parallel()
+	d, st, goalID, agentID := seedCtx(t)
+	ctx := context.Background()
+	prevAgent := seedSnapshotPrevAgent(t, st)
+	snap := link.WorktreeSnapshot{
+		RunID:   "run-prev-control",
+		AgentID: prevAgent,
+		DirtyFiles: []string{
+			"?? line\nbreak.txt",
+			"M normal.go",
+			"M tab\tname.txt",
+			"M cr\rname.txt",
+		},
+		ChangedFiles: []link.WorktreeChangedFile{
+			{Path: "dir/line\nbreak.txt", Added: 1, Deleted: 1},
+			{Path: "normal.go", Added: 2, Deleted: 3},
+			{Path: "esc\x1b[31mred.txt", Added: 4, Deleted: 5},
+		},
+		CapturedAt: "2026-08-17T10:05:00Z",
+	}
+	snapJSON, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,status,role,attempt,worktree_snapshot,finished_at,queued_at,created_at)
+		 VALUES ('run-prev-control',?,?,?,?,?,?,?,?,?,?,?)`,
+		goalID, prevAgent, "worker", "worker", "cancelled", "owner", 1,
+		string(snapJSON), "2026-08-17T10:10:00Z", "2026-08-17T09:00:00Z", "2026-08-17T09:00:00Z"); err != nil {
+		t.Fatalf("insert prev run: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO handoff_event (id,goal_id,from_type,from_id,to_type,to_id,from_run_id,to_run_id,reason,actor_type,actor_id,created_at)
+		 VALUES ('he-control',?, 'agent',?, 'agent',?, 'run-prev-control', 'run-control', 'take over', 'human', '', ?)`,
+		goalID, prevAgent, agentID, "2026-08-17T11:00:00Z"); err != nil {
+		t.Fatalf("insert handoff event: %v", err)
+	}
+
+	q := &service.ClaimedRow{RunID: "run-control", GoalID: goalID, AgentID: agentID, Attempt: 1}
+	prompt := d.assemblePrompt(ctx, q, promptInputs{
+		runRole: "owner", goalTitle: "g", handoff: "take over",
+	})
+	for _, want := range []string{
+		"## Handoff snapshot (previous owner)",
+		"  - ?? line\\nbreak.txt\n",
+		"  - M tab\\tname.txt\n",
+		"  - M cr\\rname.txt\n",
+		"  - dir/line\\nbreak.txt (+1/-1)\n",
+		"  - normal.go (+2/-3)\n",
+		"  - esc\\x1b[31mred.txt (+4/-5)\n",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("sanitized handoff prompt must carry %q, got:\n%s", want, prompt)
+		}
+	}
+	// A raw newline before "break.txt" would mean the filename forged an
+	// independent prompt line.
+	if strings.Contains(prompt, "\nbreak.txt") {
+		t.Fatalf("a path newline leaked into the prompt as a line break:\n%s", prompt)
+	}
+	for _, line := range strings.Split(prompt, "\n") {
+		if !strings.HasPrefix(line, "  - ") {
+			continue
+		}
+		for _, r := range line {
+			if r < 0x20 || r == 0x7f {
+				t.Fatalf("handoff bullet contains a raw control character %U: %q", r, line)
+			}
+		}
+	}
+}
+
 // TestIngestRunFinishedRecordsSnapshotOnHandoffCutRun mirrors the session
 // pointer regression: onGoalAssigned may already have stamped the run
 // 'cancelled' (+ handoff) in the claim→register window, but the snapshot from
