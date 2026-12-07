@@ -54,6 +54,10 @@ type Conn struct {
 	W      io.Writer
 	Close  func() error
 	Stderr io.Reader // nil for non-stdio transports
+	// Wait reaps the child and returns its exit error (stdio only). Close
+	// already calls it; exposing it lets readiness checks read the exit code
+	// and stderr after a failed handshake.
+	Wait func() error
 }
 
 // ExecuteSpec is what a Backend needs to run one turn.

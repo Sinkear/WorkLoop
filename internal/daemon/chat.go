@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Sinkear/workloop/internal/link"
 	"github.com/Sinkear/workloop/internal/logging"
 	"github.com/Sinkear/workloop/internal/service"
@@ -26,9 +28,25 @@ import (
 
 // chatRelay keeps one entry per open web chat socket.
 type chatRelay struct {
-	mu    sync.Mutex
-	chats map[string]*chatEntry // chatID → the channel
+	mu            sync.Mutex
+	chats         map[string]*chatEntry // chatID → the channel
+	pendingClosed map[string]pendingChatClose
 }
+
+// pendingChatClose remembers a chat.closed that arrived before chat.open's
+// response was registered. The machine starts its stdout pump before the
+// response is written, so a fast-failing CLI can legitimately close the chat
+// during that window. Without this cache the notification is lost and open
+// returns success for a chat that no longer exists.
+type pendingChatClose struct {
+	reason string
+	at     time.Time
+}
+
+const (
+	pendingChatCloseTTL = 30 * time.Second
+	maxPendingChatClose = 1024
+)
 
 type chatEntry struct {
 	machineID string
@@ -44,7 +62,12 @@ type chatEntry struct {
 	pump      chan queuedFrame
 	done      chan struct{}
 	closeOnce sync.Once
-	close     func() // → the web socket
+	close     func(string) // → the web socket; the argument is the close reason
+	// closed marks a chat.closed that arrived after registration but before
+	// BindChatSink attached the web socket (e.close == nil). BindChatSink
+	// consumes the flag and closes the socket as soon as it is bound.
+	closed       bool
+	closedReason string
 }
 
 // queuedFrame is one machine→web frame plus its ordering stamp.
@@ -52,6 +75,12 @@ type queuedFrame struct {
 	seq  int64
 	data []byte
 }
+
+// chatOpenTimeout bounds the readiness handshake of one chat.open. The
+// machine performs an ACP initialize before returning, so this is a "can
+// the CLI answer at all" deadline, not a cap on the user's turns. It must be
+// short enough to sit inside the web client's initialize budget (20s).
+var chatOpenTimeout = 10 * time.Second
 
 // OpenChatForAgent validates the agent's machine and spawns the
 // machine-side chat (the CLI process + ACP connection). Returns the chat id.
@@ -94,13 +123,16 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	if agentType == "steward" {
 		chatBrief = service.StewardSystemPrompt + "\n\n" + chatBrief + stewardChatBriefAppendix()
 	}
-	// No artificial deadline — the spawn takes as long as it takes (the
-	// request context still bounds it by the connection's lifetime). A
-	// timeout here only orphans the machine-side process: the CLI keeps
-	// spawning while the daemon has already given up and can never learn
-	// the chat id to clean it up.
+	// The chat id is minted HERE, before the call: a timeout must be able to
+	// name the machine-side process even though chat.open has not returned
+	// yet. The machine uses this id verbatim and registers it for cancellation
+	// before spawning.
+	chatID := "chat-" + uuid.NewString()
+	callCtx, cancel := context.WithTimeout(ctx, chatOpenTimeout)
+	defer cancel()
 	var res link.ChatOpenResult
-	if err := peer.Call(ctx, link.MethodChatOpen, link.ChatOpenParams{
+	if err := peer.Call(callCtx, link.MethodChatOpen, link.ChatOpenParams{
+		ChatID:     chatID,
 		AgentID:    agentID,
 		ACPSpawn:   args,
 		Env:        rtEnv,
@@ -109,9 +141,29 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 		// Cwd is omitted — the MACHINE resolves its own chat directory
 		// (~/.workloop/chat/<agentID>/); the path is machine-local.
 	}, &res); err != nil {
+		// A deadline is not just a client-side failure: the machine may still
+		// be spawning/handshaking. Abort by the id we minted before the call.
+		// A link failure needs no abort — the machine's link teardown kills
+		// every chat — but a live link can hold the half-open chat forever.
+		if callCtx.Err() != nil {
+			_ = peer.Notify(context.Background(), link.MethodChatClose, link.ChatCloseParams{ChatID: chatID})
+		}
 		return "", fmt.Errorf("chat.open: %w", err)
 	}
+	if res.ChatID == "" {
+		res.ChatID = chatID
+	}
+	if res.ChatID != chatID {
+		// New machines echo the daemon id. A different id means the machine
+		// ignored it (protocol drift) and a timeout can no longer clean it up.
+		_ = peer.Notify(context.Background(), link.MethodChatClose, link.ChatCloseParams{ChatID: res.ChatID})
+		return "", fmt.Errorf("chat.open: machine returned chat id %q, want %q", res.ChatID, chatID)
+	}
 	d.chat.mu.Lock()
+	if pc, ok := d.chat.takeClosedLocked(res.ChatID); ok {
+		d.chat.mu.Unlock()
+		return "", fmt.Errorf("chat.open: machine closed the chat before registration: %s", pc.reason)
+	}
 	if d.chat.chats == nil {
 		d.chat.chats = map[string]*chatEntry{}
 	}
@@ -135,8 +187,9 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 // Returns the bound chatEntry so the caller can pass it to CloseChat for
 // identity-checked cleanup — the machine's chatID counter resets on
 // reconnect, so a stale handler's defer CloseChat must not delete a newer
-// entry that reused the same chatID.
-func (d *Daemon) BindChatSink(chatID string, write func([]byte) error, closeFn func()) *chatEntry {
+// entry that reused the same chatID. Returns nil when the chat died before
+// the sink was attached; the entry is consumed and closeFn has already run.
+func (d *Daemon) BindChatSink(chatID string, write func([]byte) error, closeFn func(string)) *chatEntry {
 	d.chat.mu.Lock()
 	e, ok := d.chat.chats[chatID]
 	if !ok {
@@ -144,7 +197,22 @@ func (d *Daemon) BindChatSink(chatID string, write func([]byte) error, closeFn f
 		return nil
 	}
 	e.close = closeFn
+	closed := e.closed
+	reason := e.closedReason
+	if closed {
+		// The chat is already gone; consume the entry so the server's
+		// entry==nil path terminates instead of entering a read loop whose
+		// every frame answers "unknown chat".
+		delete(d.chat.chats, chatID)
+	}
 	d.chat.mu.Unlock()
+	if closed {
+		// The CLI exited after registration but before the web socket was
+		// attached. Close it now, with the machine's reason, instead of
+		// leaving the handler reading a dead chat.
+		closeFn(reason)
+		return nil
+	}
 	go func() {
 		// Re-order buffer: frames arrive in ANY order (the /connect read
 		// loop spawns one goroutine per frame); the machine's seq restores
@@ -170,7 +238,7 @@ func (d *Daemon) BindChatSink(chatID string, write func([]byte) error, closeFn f
 		emit := func(b []byte) bool {
 			if err := write(b); err != nil {
 				logging.Infof("chat: %s web write: %v — closing the chat socket", chatID, err)
-				closeFn()
+				closeFn("web socket write failed: " + err.Error())
 				return false
 			}
 			return true
@@ -411,16 +479,71 @@ func (d *Daemon) MachineChatFrame(p link.ChatFrameParams) {
 func (d *Daemon) MachineChatClosed(p link.ChatClosedParams) {
 	d.chat.mu.Lock()
 	e := d.chat.chats[p.ChatID]
+	if e == nil {
+		d.chat.rememberClosedLocked(p.ChatID, p.Reason)
+		d.chat.mu.Unlock()
+		logging.Infof("chat: %s closed (machine-side) before registration: %s — cached for the pending open", p.ChatID, p.Reason)
+		return
+	}
+	if e.close == nil {
+		// Registered, but the server has not attached the web socket yet.
+		// Keep the entry so BindChatSink can close the socket with this
+		// reason; deleting it here would make BindChatSink return nil and
+		// leave the browser socket open.
+		e.closed = true
+		e.closedReason = p.Reason
+		e.closeOnce.Do(func() { close(e.done) })
+		d.chat.mu.Unlock()
+		logging.Infof("chat: %s closed (machine-side) before sink bind: %s", p.ChatID, p.Reason)
+		return
+	}
 	delete(d.chat.chats, p.ChatID)
 	d.chat.mu.Unlock()
 	logging.Infof("chat: %s closed (machine-side): %s", p.ChatID, p.Reason)
-	if e == nil {
-		return
-	}
 	e.closeOnce.Do(func() { close(e.done) })
-	if e.close != nil {
-		e.close()
+	e.close(p.Reason)
+}
+
+// rememberClosedLocked bounds and stores a pre-registration chat.closed.
+// Caller holds d.chat.mu.
+func (r *chatRelay) rememberClosedLocked(chatID, reason string) {
+	now := time.Now()
+	if r.pendingClosed == nil {
+		r.pendingClosed = map[string]pendingChatClose{}
 	}
+	for id, pc := range r.pendingClosed {
+		if now.Sub(pc.at) > pendingChatCloseTTL {
+			delete(r.pendingClosed, id)
+		}
+	}
+	if len(r.pendingClosed) >= maxPendingChatClose {
+		// A machine repeatedly closing unknown ids must not grow this map
+		// without bound. Drop the oldest entry rather than the new one: the
+		// newest close is the one most likely to race a live open.
+		var oldestID string
+		var oldest time.Time
+		for id, pc := range r.pendingClosed {
+			if oldestID == "" || pc.at.Before(oldest) {
+				oldestID, oldest = id, pc.at
+			}
+		}
+		delete(r.pendingClosed, oldestID)
+	}
+	r.pendingClosed[chatID] = pendingChatClose{reason: reason, at: now}
+}
+
+// takeClosedLocked consumes a cached pre-registration close. Caller holds
+// d.chat.mu.
+func (r *chatRelay) takeClosedLocked(chatID string) (pendingChatClose, bool) {
+	pc, ok := r.pendingClosed[chatID]
+	if !ok {
+		return pendingChatClose{}, false
+	}
+	delete(r.pendingClosed, chatID)
+	if time.Since(pc.at) > pendingChatCloseTTL {
+		return pendingChatClose{}, false
+	}
+	return pc, true
 }
 
 // CloseChat tears the machine chat down (the web socket disconnected).

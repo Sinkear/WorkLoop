@@ -32,10 +32,42 @@ type executor struct {
 	mu       sync.Mutex
 	cancels  map[string]context.CancelFunc // runID → turn cancel
 	sessions map[string]string             // sessionID → the in-flight runID holding it (resume mutual exclusion)
+	// runSlots is the machine-wide run budget. Unlike agent.max_concurrent
+	// (per-agent, daemon-side), this caps the TOTAL number of concurrent runs
+	// on this machine.
+	runSlots chan struct{}
+	// spawnSlots caps simultaneous spawn+session-open handshakes. A run holds
+	// its run slot for the whole turn, but only a spawn slot during startup —
+	// a spawn storm cannot exhaust memory before the long-lived sessions settle.
+	spawnSlots chan struct{}
+	cgroupFD   int
 }
 
-func newExecutor(peer *link.Peer, serverURL string) *executor {
-	return &executor{peer: peer, serverURL: serverURL, cancels: map[string]context.CancelFunc{}, sessions: map[string]string{}}
+type executorConfig struct {
+	MaxRuns   int
+	MaxSpawns int
+	CgroupFD  int
+}
+
+func newExecutor(peer *link.Peer, serverURL string, cfgs ...executorConfig) *executor {
+	var cfg executorConfig
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	e := &executor{
+		peer:      peer,
+		serverURL: serverURL,
+		cancels:   map[string]context.CancelFunc{},
+		sessions:  map[string]string{},
+		cgroupFD:  cfg.CgroupFD,
+	}
+	if cfg.MaxRuns > 0 {
+		e.runSlots = make(chan struct{}, cfg.MaxRuns)
+	}
+	if cfg.MaxSpawns > 0 {
+		e.spawnSlots = make(chan struct{}, cfg.MaxSpawns)
+	}
+	return e
 }
 
 // reprobeAfterSpawnFailure re-probes the machine and pushes a fresh probe
@@ -132,6 +164,23 @@ func (e *executor) execute(p link.RunDispatchParams) {
 		e.mu.Unlock()
 		cancel()
 	}()
+
+	// Machine-wide run budget. This is deliberately acquired AFTER the cancel
+	// function is registered: a run.cancel that arrives while this run is
+	// queued behind the budget must unblock it and produce a terminal report.
+	if e.runSlots != nil {
+		waitStart := time.Now()
+		select {
+		case e.runSlots <- struct{}{}:
+			defer func() { <-e.runSlots }()
+			if waited := time.Since(waitStart); waited > time.Second {
+				cliLogf("exec: run %s waited %s for a machine run slot", p.RunID, waited.Round(time.Millisecond))
+			}
+		case <-ctx.Done():
+			e.finish(p, "", "", "cancelled", "cancelled while waiting for a machine run slot")
+			return
+		}
+	}
 
 	// Workdir: processor runs get the proc dir (intake: a plain scratch
 	// directory); scratch domains derive the local directory layout
@@ -232,6 +281,18 @@ func (e *executor) execute(p link.RunDispatchParams) {
 	openSession := func(stage string) (proto.Session, error) {
 		spawnStart := time.Now()
 		rssBefore := selfRSS()
+		if e.spawnSlots != nil {
+			waitStart := time.Now()
+			select {
+			case e.spawnSlots <- struct{}{}:
+				defer func() { <-e.spawnSlots }()
+				if waited := time.Since(waitStart); waited > time.Second {
+					cliLogf("exec: run %s spawn[%s] waited %s for a machine spawn slot", p.RunID, stage, waited.Round(time.Millisecond))
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		cliLogf("exec: run %s spawn[%s] starting: %s (%d arg(s), cwd=%s, rss=%s)",
 			p.RunID, stage, p.ACPSpawn[0], len(p.ACPSpawn)-1, workdir, rssBefore)
 		conn, err := runtime.Open(ctx, runtime.Spec{
@@ -240,6 +301,7 @@ func (e *executor) execute(p link.RunDispatchParams) {
 			Args:       p.ACPSpawn[1:],
 			Env:        p.Env,
 			Cwd:        workdir,
+			CgroupFD:   e.cgroupFD,
 		}, e.buildEnv(p, workdir))
 		if err != nil {
 			cliLogf("exec: run %s spawn[%s] FAILED after %s (rss=%s): %v",
@@ -271,6 +333,10 @@ func (e *executor) execute(p link.RunDispatchParams) {
 
 	sess, err := openSession("initial")
 	if err != nil {
+		if ctx.Err() != nil {
+			e.finish(p, "", "", "cancelled", "cancelled while waiting for a machine spawn slot or opening the session")
+			return
+		}
 		// The spawn failed — likely an uninstalled CLI. Re-probe and push
 		// a fresh report so the platform marks the runtime absent and
 		// stops dispatching to it (multica's runtime_not_found recovery,
