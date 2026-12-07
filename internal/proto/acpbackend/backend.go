@@ -108,10 +108,11 @@ func (b *Backend) Execute(ctx context.Context, spec proto.ExecuteSpec) (*proto.R
 		// fallback — see applyModel).
 		applyModel(ctx, sess, string(newResp.SessionID), spec.Model, newResp.ConfigOptions)
 
-		if _, err := sess.Prompt(ctx, acp.PromptRequest{
+		resp, err := sess.Prompt(ctx, acp.PromptRequest{
 			SessionID: newResp.SessionID,
 			Prompt:    []acp.ContentBlock{{Type: "text", Text: spec.Prompt}},
-		}); err != nil {
+		})
+		if err != nil {
 			// ctx cancellation → treat as cancelled rather than failed so the
 			// daemon/idle-watchdog can distinguish "we stopped it" from "it broke".
 			status := proto.StatusFailed
@@ -149,11 +150,37 @@ func (b *Backend) Execute(ctx context.Context, spec proto.ExecuteSpec) (*proto.R
 			}
 			return
 		}
+		// End-turn token accounting (ACP draft RFD): enqueue it before the result
+		// so the daemon persists it on the run row during the same turn.
+		if resp != nil && resp.Usage != nil {
+			fwd.push(tokenEvent(resp.Usage))
+		}
 		results <- proto.Result{Status: proto.StatusCompleted, Output: "", SessionID: string(newResp.SessionID)}
 		fwd.close()
 	}()
 
 	return &proto.Run{Events: events, Result: results}, nil
+}
+
+// tokenEvent converts ACP end-turn usage into the daemon-persisted event.
+// TotalTokens is normalized: an agent that only reports in/out still yields
+// a usable total (sum), and thought/cached counters are informational.
+func tokenEvent(u *acp.Usage) proto.Event {
+	if u == nil {
+		return proto.Event{Type: proto.EventTokens}
+	}
+	total := u.TotalTokens
+	if total <= 0 {
+		total = u.InputTokens + u.OutputTokens + u.ThoughtTokens
+	}
+	return proto.Event{
+		Type:          proto.EventTokens,
+		TokensIn:      u.InputTokens,
+		TokensOut:     u.OutputTokens,
+		TokensThought: u.ThoughtTokens,
+		TokensCached:  u.CachedReadTokens + u.CachedWriteTokens,
+		TokensTotal:   total,
+	}
 }
 
 // eventForwarder adapts acp.EventHandler → proto.Event channel. It forwards
@@ -211,9 +238,9 @@ func (f *eventForwarder) push(e proto.Event) {
 		return
 	}
 	f.queue = append(f.queue, e)
-	// Usage snapshots must not satisfy the zero-event guard: a turn that only
-	// reported usage did no work.
-	if e.Type != proto.EventUsage {
+	// Usage/token snapshots must not satisfy the zero-event guard: a turn
+	// that only reported usage did no work.
+	if e.Type != proto.EventUsage && e.Type != proto.EventTokens {
 		f.eventCount++
 	}
 	f.mu.Unlock()

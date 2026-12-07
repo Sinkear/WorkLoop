@@ -498,6 +498,9 @@ loop:
 				Tool: ev.Tool, CallID: ev.CallID, Input: ev.Input, Output: ev.Output,
 				ContextUsed: ev.ContextUsed, ContextSize: ev.ContextSize,
 				CostUSD: ev.CostUSD, Currency: ev.Currency,
+				TokensIn: ev.TokensIn, TokensOut: ev.TokensOut,
+				TokensThought: ev.TokensThought, TokensCached: ev.TokensCached,
+				TokensTotal: ev.TokensTotal,
 			})
 			if len(buf) >= 64 {
 				flush()

@@ -45,6 +45,9 @@ type fakeAgent struct {
 	modelCalls    []acp.SetSessionModelRequest
 	configErr     error
 	modelErr      error
+	// usage, when set, is returned on PromptResponse as end-turn token
+	// accounting (ACP draft RFD).
+	usage *acp.Usage
 }
 
 func (f *fakeAgent) OnInitialize(ctx context.Context, req acp.InitializeRequest) (*acp.InitializeResponse, error) {
@@ -105,7 +108,7 @@ func (f *fakeAgent) OnPrompt(ctx context.Context, req acp.PromptRequest, s acp.S
 	if err := s.SendAgentMessage("answer: " + textOf(req.Prompt)); err != nil {
 		return nil, err
 	}
-	return &acp.PromptResponse{StopReason: "end_turn"}, nil
+	return &acp.PromptResponse{StopReason: "end_turn", Usage: f.usage}, nil
 }
 func (f *fakeAgent) OnLogout(ctx context.Context, req acp.LogoutRequest) (*acp.LogoutResponse, error) {
 	return &acp.LogoutResponse{}, nil
@@ -191,6 +194,40 @@ func TestSessionBackendMultiPrompt(t *testing.T) {
 	f.mu.Unlock()
 	if n != 2 {
 		t.Fatalf("the fake agent must see BOTH prompts on one session, got %d", n)
+	}
+}
+
+// TestSessionBackendReportsTokenUsage: when the agent attaches end-turn
+// usage to PromptResponse, the backend must forward it as an EventTokens
+// snapshot so the daemon can persist per-run token totals. The event is
+// usage data, not a chat message, and must not affect the zero-event guard.
+func TestSessionBackendReportsTokenUsage(t *testing.T) {
+	f := &fakeAgent{usage: &acp.Usage{
+		InputTokens: 1200, OutputTokens: 300, ThoughtTokens: 100,
+		CachedReadTokens: 800, TotalTokens: 1600,
+	}}
+	s := openTestSession(t, f)
+	run, err := s.Prompt(context.Background(), "count my tokens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := <-run.Result
+	if res.Status != proto.StatusCompleted {
+		t.Fatalf("status = %v (err %v)", res.Status, res.Err)
+	}
+	var got *proto.Event
+	for ev := range run.Events {
+		if ev.Type == proto.EventTokens {
+			e := ev
+			got = &e
+		}
+	}
+	if got == nil {
+		t.Fatal("no EventTokens forwarded for PromptResponse.usage")
+	}
+	if got.TokensIn != 1200 || got.TokensOut != 300 || got.TokensThought != 100 ||
+		got.TokensCached != 800 || got.TokensTotal != 1600 {
+		t.Fatalf("token event = %+v", *got)
 	}
 }
 

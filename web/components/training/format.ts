@@ -51,6 +51,14 @@ export function fmtUsd(v: number | null): string {
   return `$${v.toFixed(2)}`;
 }
 
+/** Token 数量：1.2K / 3.4M。0/缺失都显示「—」，避免把未采集伪装成 0。 */
+export function fmtTokens(v: number | null): string {
+  if (v === null || v <= 0) return DASH;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
 export function fmtMs(v: number | null): string {
   if (v === null) return DASH;
   if (v < 0) return DASH;

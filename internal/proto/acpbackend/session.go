@@ -155,10 +155,11 @@ func (s *session) Prompt(ctx context.Context, prompt string) (*proto.Run, error)
 		// turn, not a hang: the ACP SDK's read pump closes the session on EOF,
 		// and Prompt returns an error — status derives from ctx.Err() exactly
 		// like the per-run Execute path.
-		if _, err := s.sess.Prompt(ctx, acp.PromptRequest{
+		resp, err := s.sess.Prompt(ctx, acp.PromptRequest{
 			SessionID: s.sessionID,
 			Prompt:    []acp.ContentBlock{{Type: "text", Text: prompt}},
-		}); err != nil {
+		})
+		if err != nil {
 			status := proto.StatusFailed
 			if ctx.Err() != nil {
 				status = proto.StatusCancelled
@@ -190,6 +191,11 @@ func (s *session) Prompt(ctx context.Context, prompt string) (*proto.Run, error)
 				SessionID: s.sessionID,
 			}
 			return
+		}
+		// End-turn token accounting (ACP draft RFD): report it before the
+		// result so the daemon persists it on the run row in the same turn.
+		if resp != nil && resp.Usage != nil {
+			fwd.push(tokenEvent(resp.Usage))
 		}
 		// Result.Output is empty — the run's output stream is internal
 		// (chat_message); the agent communicates results via goal comment.

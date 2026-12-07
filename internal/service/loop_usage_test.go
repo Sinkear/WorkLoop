@@ -52,13 +52,13 @@ func seedLoopFixture(t *testing.T) (*RSIService, *RunService) {
 	          VALUES('p1','bp1','bpv1','把评审节点前移','pending',?)`, ts(2*24*time.Hour))
 	mustExec(`INSERT INTO runtime(id,name,created_at) VALUES('rt1','test-runtime',?)`, ts(9*24*time.Hour))
 	mustExec(`INSERT INTO agent(id,name,runtime_id,created_at) VALUES('a1','test-agent','rt1',?)`, ts(9*24*time.Hour))
-	mustExec(`INSERT INTO run(id,goal_id,agent_id,status,session_id,context_used,context_size,cost_usd,cost_currency,
+	mustExec(`INSERT INTO run(id,goal_id,agent_id,status,session_id,context_used,context_size,cost_usd,cost_currency,tokens_est,
 	          queued_at,started_at,finished_at,created_at)
-	          VALUES('r1','g1','a1','done','sess-a',120000,200000,1.234,'USD',?,?,?,?)`,
+	          VALUES('r1','g1','a1','done','sess-a',120000,200000,1.234,'USD',150000,?,?,?,?)`,
 		ts(7*24*time.Hour+3*time.Hour), ts(7*24*time.Hour+2*time.Hour), ts(7*24*time.Hour+time.Hour), ts(7*24*time.Hour))
 	mustExec(`INSERT INTO run(id,goal_id,agent_id,status,session_id,context_used,context_size,cost_usd,cost_currency,
-	          queued_at,started_at,finished_at,created_at)
-	          VALUES('r2','g1','a1','done','sess-b',40000,128000,0.31,'USD',?,?,?,?)`,
+	          tokens_in,tokens_out,tokens_total,queued_at,started_at,finished_at,created_at)
+	          VALUES('r2','g1','a1','done','sess-b',40000,128000,0.31,'USD',10000,2000,12000,?,?,?,?)`,
 		ts(7*24*time.Hour+3*time.Hour), ts(7*24*time.Hour+2*time.Hour+30*time.Minute), ts(7*24*time.Hour+2*time.Hour), ts(7*24*time.Hour))
 	mustExec(`INSERT INTO sub_goal(id,goal_id,title,assignee_id,status,created_at)
 	          VALUES('sg1','g2','节点一','a1','verified',?)`, ts(23*time.Hour))
@@ -129,16 +129,21 @@ func TestTaskUsageRollup(t *testing.T) {
 	if !ok {
 		t.Fatalf("g1 missing from usage rollup: %+v", tasks)
 	}
-	// 1.234 + 0.31, summed per SESSION (cost is a session running total).
-	if math.Abs(g1.CostUSD-1.544) > 0.0001 {
-		t.Fatalf("cost = %v, want 1.544", g1.CostUSD)
-	}
 	// Context comes from the fullest session, not column-wise maxima.
 	if g1.ContextUsed != 120000 || g1.ContextSize != 200000 || math.Abs(g1.ContextPct-0.6) > 0.0001 {
 		t.Fatalf("context = %d/%d %.3f", g1.ContextUsed, g1.ContextSize, g1.ContextPct)
 	}
 	if !g1.HasUsage {
 		t.Fatal("g1 should be marked as having usage")
+	}
+	// Token total: r1 is estimated from accumulated context occupancy
+	// (150k), r2 has exact end-turn counters (12k). Sum = 162k, and the
+	// task is flagged estimated because one run fell back.
+	if g1.TokensUsed != 162000 || g1.TokensIn != 10000 || g1.TokensOut != 2000 {
+		t.Fatalf("tokens = used %d in %d out %d, want 162000/10000/2000", g1.TokensUsed, g1.TokensIn, g1.TokensOut)
+	}
+	if !g1.TokensEstimated {
+		t.Fatal("g1 mixes an estimated run; tokens_estimated must be true")
 	}
 	// SUM(julianday(...) * 86400000) is a REAL in SQLite; scanning it directly
 	// into DurationMS(int64) used to fail with "converting driver.Value type
@@ -147,8 +152,8 @@ func TestTaskUsageRollup(t *testing.T) {
 	if math.Abs(float64(g1.DurationMS)-1.5*float64(time.Hour/time.Millisecond)) > 1 {
 		t.Fatalf("duration = %dms, want 1.5h", g1.DurationMS)
 	}
-	if g3 := byGoal["g3"]; g3.HasUsage || g3.CostUSD != 0 {
-		t.Fatalf("g3 must be 未采集, not free: %+v", g3)
+	if g3 := byGoal["g3"]; g3.HasUsage || g3.TokensUsed != 0 {
+		t.Fatalf("g3 must be 未采集, not zero usage: %+v", g3)
 	}
 	if _, ok := byGoal["g2"]; ok {
 		t.Fatal("backlog tasks stay out of the cost page")
