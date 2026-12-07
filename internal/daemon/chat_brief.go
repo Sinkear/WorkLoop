@@ -24,20 +24,52 @@ import (
 // The platform text is English (per the shared language policy); the
 // agentName material is preserved as-is.
 
+// chatSkill is one skill selected for the chat's agent, rendered into the
+// brief so the model can route on it even when the runtime does not surface
+// skill descriptions in its own prompt.
+type chatSkill struct {
+	Name        string
+	Title       string
+	Description string
+}
+
 // buildChatBrief renders the chat-surface platform brief appended to the
 // agent's AGENTS.md in the chat cwd. agentName is the agent's display name
 // (may be empty — the brief stays valid without it). isSteward omits the
 // "do not assign/handoff/cancel" restriction (the steward exercises platform
-// operations via CLI — 决策7-5).
-func buildChatBrief(agentName string, isSteward bool) string {
+// operations via CLI — 决策7-5). skills are the agent's selected skills and
+// skillsDir is the runtime's PROJECT-level skills directory (relative to the
+// chat cwd, e.g. ".agents/skills" for hwcloud); both may be empty (no skills,
+// or the probe did not report a dir).
+func buildChatBrief(agentName string, isSteward bool, skills []chatSkill, skillsDir string) string {
 	var b strings.Builder
 	b.WriteString("# Chat Context\n")
 	b.WriteString("You are chatting with the user in workloop's chat surface (not executing a goal).\n")
-	b.WriteString("- Your identity and skills are loaded from this AGENTS.md and the .claude/skills/ (or runtime-native) directory.\n")
+	b.WriteString("- Your identity comes from this AGENTS.md; the skills selected for you are listed under \"Skills\" below.\n")
 	b.WriteString("- You have done work before: run `workloop agent history` to see your past goals/runs (use --limit and --status to filter).\n")
 	b.WriteString("- This is an open conversation — coordinate freely; no goal/verification lifecycle applies here.\n")
 	if !isSteward {
 		b.WriteString("- Use the `workloop` CLI only for reading your own history; do not assign/handoff/cancel from chat (those are goal-run side effects).\n")
+	}
+	if len(skills) > 0 {
+		b.WriteString("\n# Skills (check these BEFORE acting)\n")
+		b.WriteString("A matching skill is the required procedure, not a suggestion. Before answering or running a command, check the list below: when the user's request matches a skill's trigger/description, read that skill's SKILL.md first and follow it. Do not reconstruct its steps from memory or from any CLI reference in this file.\n")
+		if skillsDir != "" {
+			b.WriteString("Skills are staged in `" + strings.TrimSuffix(skillsDir, "/") + "/` in this directory.\n")
+		}
+		for _, s := range skills {
+			line := "- `" + s.Name + "`"
+			if s.Title != "" {
+				line += "（" + s.Title + "）"
+			}
+			if s.Description != "" {
+				line += ": " + s.Description
+			}
+			b.WriteString(line + "\n")
+			if skillsDir != "" {
+				b.WriteString("  - read first: `" + strings.TrimSuffix(skillsDir, "/") + "/" + s.Name + "/SKILL.md`\n")
+			}
+		}
 	}
 	if agentName != "" {
 		b.WriteString("\nAgent: " + agentName + "\n")
@@ -57,6 +89,12 @@ func stewardChatBriefAppendix() string {
 	var b strings.Builder
 	b.WriteString("\n# Steward Platform Capabilities\n")
 	b.WriteString("You are the steward agent — in addition to normal chat, you can perform platform operations for the user by calling the `workloop` CLI (output is JSON on stdout).\n\n")
+
+	b.WriteString("## Skill routing (do this first)\n")
+	b.WriteString("The skills listed in \"Skills\" above are the source of truth for their intents. When a user request matches one, read its SKILL.md and follow that procedure BEFORE running a raw command. The CLI reference below is only for commands no skill covers.\n")
+	b.WriteString("- 创建任务 / 项目（domain）/ 小队 / 智能体 / 工作流（blueprint）/ 定时任务（schedule）/ 团队 → `workloop-chat-create` skill.\n")
+	b.WriteString("- 用户说「提个 Issue / 提个需求 / 反馈问题 / 记录缺陷 / 把问题整理成 Issue / 在 Issue 里呈现」 → `workloop-vod` skill (三段式 问题 / 背景 / 诉求). This chat has no goal source, so `workloop issue comment` cannot post from here: produce the complete draft, tell the user to submit it at https://gitcode.com/AiToolsTeam/workloop (the Issues list; use the deployed repo instead if it differs), and never claim it was posted. Issue/PR-sourced task runs can post it directly.\n")
+	b.WriteString("- 技能安装 / 绑定仓库 / 检查更新 / 拉取 / 提 PR → `workloop-skill-sync` skill.\n\n")
 
 	b.WriteString("Create (returns {\"status\":\"created\",\"entity\":{\"id\":...},\"message\":\"...\"} on success, or {\"status\":\"need_fields\",\"missing\":[...],\"message\":\"...\",\"platform_hint\":\"<system-reminder>...</system-reminder>\"} when fields are missing):\n")
 	b.WriteString("- `workloop create goal --title \"...\" --assignee <id-or-name> --domain <id-or-name> [--assignee_type agent|squad]`\n")

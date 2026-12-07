@@ -31,8 +31,8 @@ type Skill struct {
 	CreatedAt   string `json:"created_at"`
 	// Builtin marks a skill the platform ships with the daemon binary: it is
 	// re-seeded on every boot (files refreshed, row updated), cannot be
-	// deleted by hand, and may be auto-attached to the steward (chat-create
-	// is; workloop-vod is not, since it only works in issue-sourced runs).
+	// deleted by hand, and is auto-attached to the steward (all builtins are;
+	// see stewardBuiltinSkillIDs).
 	Builtin bool `json:"builtin,omitempty"`
 	// Source is the optional remote git repository binding (feature: remote
 	// skill source). nil = the skill is local-only. The repo token lives on
@@ -227,7 +227,9 @@ const (
 	// BuiltinVODID is the stable skill id of the Voice-of-Developer skill:
 	// it turns a problem found while working into a three-section report
 	// (问题 / 背景 / 诉求) and comments it on the run's source Issue/PR.
-	// Not auto-attached to the steward: commenting requires a goal source.
+	// It is auto-attached like every builtin; a chat has no goal source, so
+	// the steward brief routes 「提 Issue」 here but tells the skill to hand
+	// over a draft instead of posting.
 	BuiltinVODID    = "a02b5e7cefb1ae197f199ae919523b33"
 	BuiltinVODName  = "workloop-vod"
 	BuiltinVODTitle = "开发者声音"

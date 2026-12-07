@@ -420,7 +420,7 @@ type ChatOpenParams struct {
 	ACPSpawn  []string          `json:"acp_spawn"` // how to start the CLI (acp_spawn)
 	Env       map[string]string `json:"env"`
 	Cwd       string            `json:"cwd"`
-	SkillsDir string            `json:"skills_dir,omitempty"` // project skills dir inside cwd ('' = .claude/skills)
+	SkillsDir string            `json:"skills_dir,omitempty"` // project skills dir inside cwd ('' = the machine's CLI fallback)
 	// ChatBrief is the chat-surface platform brief appended to the chat cwd's
 	// AGENTS.md alongside the agent's persona. The chat path has no prompt
 	// builder (the daemon is an ACP relay, not a prompt assembler like the run
