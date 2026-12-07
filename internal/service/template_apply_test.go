@@ -268,6 +268,31 @@ func (c *templateTestCluster) putTemplate(t *testing.T, kind, id, raw string) {
 	}
 }
 
+// addTemplate appends one more template to the cache putTemplate seeded, so a
+// test can exercise a project template that references a workflow template.
+func (c *templateTestCluster) addTemplate(t *testing.T, kind, id, raw string) {
+	t.Helper()
+	settings := NewSettingsService(c.st)
+	stored, err := settings.Get(context.Background(), templateCacheKey)
+	if err != nil {
+		t.Fatalf("read template cache: %v", err)
+	}
+	var cache map[string]any
+	if err := json.Unmarshal([]byte(stored), &cache); err != nil {
+		t.Fatalf("decode template cache: %v", err)
+	}
+	entries, _ := cache["templates"].([]any)
+	cache["templates"] = append(entries, map[string]any{
+		"api_version": "workloop/v1", "kind": kind, "id": id,
+		"name": id, "version": "1.0.0", "path": kind + "/" + id + ".yaml",
+		"spec_yaml": raw,
+	})
+	b, _ := json.Marshal(cache)
+	if err := settings.Set(context.Background(), templateCacheKey, string(b)); err != nil {
+		t.Fatalf("seed template cache: %v", err)
+	}
+}
+
 // ── parse tests ──
 
 func TestParseTemplateStrictFields(t *testing.T) {
@@ -1484,5 +1509,145 @@ spec:
 	cfg, err := c.templates.RepoConfig(ctx)
 	if err != nil || cfg.GitURL != "https://example.com/templates.git" || cfg.Branch != "main" {
 		t.Fatalf("repo config round-trip: %+v, %v", cfg, err)
+	}
+}
+
+// A case package is project + squad + workflow. The project template names the
+// case workflow; applying it must publish that graph and make it the squad's
+// default, replacing the two-node platform placeholder created with the squad.
+// Otherwise the first goal pins the placeholder and "项目实践" runs the wrong
+// graph.
+const caseProjectYAML = `api_version: workloop/v1
+kind: project-template
+metadata:
+  id: case-project
+  name: 案例项目
+  description: 带声明工作流的案例项目
+  version: 1.0.0
+spec:
+  domain:
+    type: scratch
+  workflow: wf-demo
+  team:
+    strategy: upsert
+    agents:
+      - name: wf-lead
+        description: 负责人
+        system_prompt: 你是负责人。
+        runtime: test-rt
+      - name: wf-worker
+        description: 成员
+        system_prompt: 你是成员。
+        runtime: test-rt
+    squad:
+      name: case-squad
+      leader: wf-lead
+      instructions: 拆解。
+      members:
+        - name: wf-worker
+          role: member
+  goals:
+    - title: 跑一条案例
+      assignee: case-squad
+      assignee_type: squad
+      start: false
+`
+
+func TestApplyProjectAppliesDeclaredWorkflowAsDefault(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	bpSvc := NewBlueprintService(c.st, events.NewBus())
+	c.apply.SetBlueprintService(bpSvc)
+	c.putTemplate(t, TemplateKindProject, "case-project", caseProjectYAML)
+	c.addTemplate(t, TemplateKindWorkflow, "wf-demo", wfTemplateYAML)
+
+	res, err := c.apply.ApplyProject(ctx, "case-project", ApplyProjectOverrides{Name: "小红书案例"})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if res.Squad == nil || res.Workflow == nil {
+		t.Fatalf("squad/workflow missing: %+v", res)
+	}
+	if res.Squad.DefaultWorkflowID != res.Workflow.ID {
+		t.Fatalf("declared workflow must become the squad default: default=%q workflow=%q",
+			res.Squad.DefaultWorkflowID, res.Workflow.ID)
+	}
+	bps, err := bpSvc.ListBySquad(ctx, res.Squad.ID)
+	if err != nil {
+		t.Fatalf("list workflows: %v", err)
+	}
+	if len(bps) != 1 || bps[0].ID != res.Workflow.ID {
+		t.Fatalf("the two-node placeholder must be replaced, got %+v", bps)
+	}
+	if len(res.Goals) != 1 || res.Goals[0].BlueprintVersionID == "" {
+		t.Fatalf("squad goal must pin the case workflow, got %+v", res.Goals)
+	}
+	var pinnedBP string
+	if err := c.st.DB().QueryRowContext(ctx,
+		`SELECT blueprint_id FROM blueprint_version WHERE id=?`, res.Goals[0].BlueprintVersionID).Scan(&pinnedBP); err != nil {
+		t.Fatalf("load pinned version: %v", err)
+	}
+	if pinnedBP != res.Workflow.ID {
+		t.Fatalf("goal pinned %q, expected %q", pinnedBP, res.Workflow.ID)
+	}
+}
+
+// Applying a workflow template alone must adopt it as the default while the
+// squad's default is still the pristine platform placeholder; a human-chosen
+// default must be left alone.
+func TestApplyWorkflowTemplateAdoptsPristineDefault(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	bpSvc := NewBlueprintService(c.st, events.NewBus())
+	c.apply.SetBlueprintService(bpSvc)
+	c.putTemplate(t, TemplateKindWorkflow, "wf-demo", wfTemplateYAML)
+	lead, owner := seedWorkflowSquad(t, c)
+	placeholder, _, _, err := bpSvc.EnsureDefaultWorkflow(ctx, owner.ID)
+	if err != nil || placeholder == nil {
+		t.Fatalf("seed placeholder default: %v", err)
+	}
+	svc := NewPracticeImportService(c.apply, bpSvc)
+	res, err := svc.ApplyWorkflowTemplate(ctx, "wf-demo", ApplyWorkflowOverrides{})
+	if err != nil {
+		t.Fatalf("apply workflow: %v", err)
+	}
+	sq, err := c.squadSvc.Get(ctx, owner.ID)
+	if err != nil {
+		t.Fatalf("reload squad: %v", err)
+	}
+	if sq.DefaultWorkflowID != res.Blueprint.ID {
+		t.Fatalf("workflow not adopted as default: default=%q workflow=%q", sq.DefaultWorkflowID, res.Blueprint.ID)
+	}
+	if _, _, err := bpSvc.Get(ctx, placeholder.ID); err == nil {
+		t.Fatalf("pristine placeholder %q should be removed", placeholder.ID)
+	}
+
+	// A human-chosen default (a second, non-placeholder workflow) is not
+	// overwritten by the next apply.
+	human, err := bpSvc.CreateForSquad(ctx, owner.ID, "人工工作流", "",
+		`{"name":"human","nodes":[{"id":"t","type":"task","title":"做","task":{"assignee":"agent:`+lead.ID+`","brief":"做"}},{"id":"e","type":"end","title":"完成"}],"edges":[{"source":"t","source_handle":"done","target":"e"}]}`,
+		"human", "")
+	if err != nil {
+		t.Fatalf("create human workflow: %v", err)
+	}
+	versions, _ := bpSvc.ListVersions(ctx, human.ID)
+	if len(versions) != 1 {
+		t.Fatalf("expected one human draft, got %d", len(versions))
+	}
+	if _, err := bpSvc.Publish(ctx, versions[0].ID, "人工发布"); err != nil {
+		t.Fatalf("publish human workflow: %v", err)
+	}
+	// The human picks their workflow on the squad page (a direct default
+	// write); adoption must then leave it alone.
+	if _, err := c.st.DB().ExecContext(ctx,
+		`UPDATE squad SET default_workflow_id=? WHERE id=?`, human.ID, owner.ID); err != nil {
+		t.Fatalf("set human default: %v", err)
+	}
+	if err := bpSvc.AdoptDefaultWorkflow(ctx, owner.ID, res.Blueprint.ID); err != nil {
+		t.Fatalf("re-adopt case workflow: %v", err)
+	}
+	sq, _ = c.squadSvc.Get(ctx, owner.ID)
+	if sq.DefaultWorkflowID != human.ID {
+		t.Fatalf("a human-chosen default must win, got %q", sq.DefaultWorkflowID)
 	}
 }

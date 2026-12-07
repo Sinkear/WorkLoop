@@ -1990,6 +1990,16 @@ func (s *PracticeImportService) ApplyWorkflowTemplate(ctx context.Context, templ
 	if !out.Published {
 		out.Warnings = append(out.Warnings, "工作流已落成草稿 v1；发布后才能绑定任务执行。")
 	}
+	// A squad's first real workflow should become its default; otherwise the
+	// squad keeps running the two-node placeholder generated at creation.
+	// Adopt only when no default exists or the current one is still that
+	// pristine placeholder — a human-chosen default is not overwritten here
+	// (the workflow page exposes the explicit switch for that).
+	if out.Published && out.Blueprint != nil {
+		if aerr := s.blueprints.AdoptDefaultWorkflow(ctx, owner.ID, out.Blueprint.ID); aerr != nil {
+			logging.Warnf("template-apply: adopt workflow %s as squad %s default: %v", out.Blueprint.ID, owner.ID, aerr)
+		}
+	}
 	s.apply.MarkApplied(ctx, TemplateKindWorkflow, templateID, bp.ID, bp.Name)
 	return out, nil
 }

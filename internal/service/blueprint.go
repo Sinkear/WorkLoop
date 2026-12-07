@@ -1588,6 +1588,144 @@ func latestPublished(versions []BlueprintVersion) *BlueprintVersion {
 	return nil
 }
 
+// AdoptDefaultWorkflow points a squad's default at blueprintID when the squad
+// has no default yet, or when its current default is still the untouched
+// platform placeholder generated with the squad. A placeholder is one
+// platform-created version with no proposal and no live goal/schedule/eval
+// reference; it is deleted in the same transaction so the workflow list does
+// not keep a dead "默认工作流" beside the real graph. A default a human chose
+// or edited is never overwritten. A blueprint without a published version is
+// a no-op: a default must resolve to published content.
+func (s *BlueprintService) AdoptDefaultWorkflow(ctx context.Context, squadID, blueprintID string) error {
+	squadID = strings.TrimSpace(squadID)
+	blueprintID = strings.TrimSpace(blueprintID)
+	if squadID == "" {
+		return NewFieldRequiredError("squad id")
+	}
+	if blueprintID == "" {
+		return NewFieldRequiredError("blueprint id")
+	}
+	var currentDefault string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(default_workflow_id,'') FROM squad WHERE id=?`, squadID).Scan(&currentDefault)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load squad default workflow: %w", err)
+	}
+	if currentDefault == blueprintID {
+		return nil
+	}
+	var ownerSquadID string
+	err = s.st.DB().QueryRowContext(ctx,
+		`SELECT squad_id FROM blueprint WHERE id=?`, blueprintID).Scan(&ownerSquadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load workflow owner: %w", err)
+	}
+	if ownerSquadID != squadID {
+		return NewValidationError("工作流不属于该小队，不能设为默认")
+	}
+	var published int
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM blueprint_version WHERE blueprint_id=? AND status='published'`,
+		blueprintID).Scan(&published); err != nil {
+		return fmt.Errorf("check workflow published version: %w", err)
+	}
+	if published == 0 {
+		return nil
+	}
+	oldPlaceholder := ""
+	if currentDefault != "" {
+		pristine, err := s.pristinePlatformDefault(ctx, squadID, currentDefault)
+		if err != nil {
+			return err
+		}
+		if !pristine {
+			return nil // a human-chosen default wins
+		}
+		oldPlaceholder = currentDefault
+	}
+
+	tx, err := s.st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("adopt default workflow: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE squad SET default_workflow_id=? WHERE id=?`, blueprintID, squadID); err != nil {
+		return fmt.Errorf("set squad default workflow: %w", err)
+	}
+	if oldPlaceholder != "" {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM blueprint_version WHERE blueprint_id=?`, oldPlaceholder); err != nil {
+			return fmt.Errorf("delete placeholder versions: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM blueprint WHERE id=?`, oldPlaceholder); err != nil {
+			return fmt.Errorf("delete placeholder workflow: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// pristinePlatformDefault reports whether blueprintID is still exactly the
+// placeholder EnsureDefaultWorkflow creates: platform-created, one version,
+// no proposal, and no non-terminal goal / schedule / eval suite referencing
+// it. Anything else means a human has used it and it must stay.
+func (s *BlueprintService) pristinePlatformDefault(ctx context.Context, squadID, blueprintID string) (bool, error) {
+	var owner, createdBy string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT squad_id, created_by_type FROM blueprint WHERE id=?`, blueprintID).Scan(&owner, &createdBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load placeholder workflow: %w", err)
+	}
+	if owner != squadID || createdBy != "platform" {
+		return false, nil
+	}
+	var versions, proposals int
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM blueprint_version WHERE blueprint_id=?`, blueprintID).Scan(&versions); err != nil {
+		return false, fmt.Errorf("count placeholder versions: %w", err)
+	}
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM blueprint_proposal WHERE blueprint_id=?`, blueprintID).Scan(&proposals); err != nil {
+		return false, fmt.Errorf("count placeholder proposals: %w", err)
+	}
+	if versions != 1 || proposals != 0 {
+		return false, nil
+	}
+	checks := []struct {
+		label string
+		query string
+		args  []any
+	}{
+		{"non-terminal goals", `SELECT COUNT(*) FROM goal g JOIN blueprint_version v ON g.blueprint_version_id=v.id
+		 WHERE v.blueprint_id=? AND g.status IN ('backlog','active','review')`, []any{blueprintID}},
+		{"schedules", `SELECT COUNT(*) FROM schedule s JOIN blueprint_version v ON s.blueprint_version_id=v.id
+		 WHERE v.blueprint_id=?`, []any{blueprintID}},
+		{"eval suites", `SELECT COUNT(*) FROM eval_suite es
+		 WHERE es.blueprint_id=? OR es.blueprint_version_id IN
+		   (SELECT id FROM blueprint_version WHERE blueprint_id=?)`, []any{blueprintID, blueprintID}},
+	}
+	for _, check := range checks {
+		var refs int
+		if err := s.st.DB().QueryRowContext(ctx, check.query, check.args...).Scan(&refs); err != nil {
+			return false, fmt.Errorf("check placeholder %s: %w", check.label, err)
+		}
+		if refs > 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // Delete removes a blueprint with its versions and proposals. It refuses
 // while a non-terminal goal still pins a version of the blueprint (an active
 // blueprint-driven goal must not lose its authority). Terminal goals keep
