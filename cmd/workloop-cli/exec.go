@@ -440,14 +440,19 @@ loop:
 			flush()
 		case <-ctx.Done():
 			_ = sess.Cancel(context.Background())
-			e.finish(p, workdir, sessionID, "cancelled", "cancelled by platform")
+			// Forced handoff/stop: capture the still-uncommitted WIP BEFORE
+			// the terminal report — the successor gets a different worktree,
+			// and this list is its only view of what was in flight.
+			snapshot := captureWorktreeSnapshot(ctx, workdir, branch, p)
+			e.finishWithSnapshot(p, workdir, sessionID, "cancelled", "cancelled by platform", snapshot)
 			return
 		}
 	}
 
 	result, ok := <-run.Result
 	if !ok {
-		e.finish(p, workdir, sessionID, "failed", "backend closed result channel")
+		snapshot := captureWorktreeSnapshot(ctx, workdir, branch, p)
+		e.finishWithSnapshot(p, workdir, sessionID, "failed", "backend closed result channel", snapshot)
 		return
 	}
 	status := "completed"
@@ -457,12 +462,24 @@ loop:
 	case proto.StatusCancelled:
 		status = "cancelled"
 	}
+	// A non-completed run never reached commitAndPush: capture its WIP so a
+	// handoff successor (or a retry) can see what was left behind. Completed
+	// runs skip this — their state is already published on the branch.
+	if status != "completed" {
+		snapshot := captureWorktreeSnapshot(ctx, workdir, branch, p)
+		e.finishWithSnapshot(p, workdir, sessionID, status, result.Output, snapshot)
+		return
+	}
 	headSHA := ""
-	if status == "completed" && !p.Scratch && !p.Proc {
+	if !p.Scratch && !p.Proc {
 		sha, err := commitAndPush(context.Background(), p, workdir, repo, branch, p.RunID, pushedProfile)
 		if err != nil {
 			cliLogf("exec: run %s commit/push failed: %v", p.RunID, err)
-			e.finish(p, workdir, sessionID, "failed", "commit/push: "+err.Error())
+			// The "completed" result could not be published, so this is now a
+			// failed terminal: its staged/WIP state is exactly the handoff
+			// forensics the next owner needs.
+			snapshot := captureWorktreeSnapshot(ctx, workdir, branch, p)
+			e.finishWithSnapshot(p, workdir, sessionID, "failed", "commit/push: "+err.Error(), snapshot)
 			return
 		}
 		if sha != "" {
@@ -505,7 +522,14 @@ loop:
 // (an exec killed before a daemon restart must not cancel the attempt the
 // daemon re-dispatched after recovery).
 func (e *executor) finish(p link.RunDispatchParams, workdir, sessionID, status, summary string) {
-	report := link.RunFinishedParams{RunID: p.RunID, Status: status, Summary: summary, Token: p.Token, SessionID: sessionID, WorkDir: workdir}
+	e.finishWithSnapshot(p, workdir, sessionID, status, summary, "")
+}
+
+// finishWithSnapshot is finish plus the handoff forensics bundle captured on
+// the machine. The bundle rides RunFinishedParams (and therefore the
+// stashed-pending-report path) unchanged.
+func (e *executor) finishWithSnapshot(p link.RunDispatchParams, workdir, sessionID, status, summary, snapshot string) {
+	report := link.RunFinishedParams{RunID: p.RunID, Status: status, Summary: summary, Token: p.Token, SessionID: sessionID, WorkDir: workdir, WorktreeSnapshot: snapshot}
 	err := callRPC(e.peer, link.MethodRunFinished, report, nil, 30*time.Second)
 	if err == nil {
 		cliLogf("exec: run %s → %s", p.RunID, status)

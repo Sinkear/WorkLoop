@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Sinkear/workloop/internal/events"
+	"github.com/Sinkear/workloop/internal/link"
 	"github.com/Sinkear/workloop/internal/logging"
 	"github.com/Sinkear/workloop/internal/store"
 )
@@ -1006,6 +1008,24 @@ func (s *RunService) ExpireStaleScheduledRuns(ctx context.Context, before time.T
 func (s *RunService) MarkSession(ctx context.Context, runID, sessionID, workdir string) error {
 	_, err := s.st.DB().ExecContext(ctx,
 		`UPDATE run SET session_id=?, workdir=? WHERE id=?`, sessionID, workdir, runID)
+	return err
+}
+
+// MarkWorktreeSnapshot records the handoff forensics bundle the machine
+// captured when a writable run was cut or failed before commit (A-alternative
+// + B, 决策 6-6 延伸). It is a separate column from result_summary/evidence:
+// the successor's prompt reads path names + diff stats only, never raw agent
+// output. Validation mirrors the transport cap so a malformed/huge report
+// cannot poison the handoff prompt.
+func (s *RunService) MarkWorktreeSnapshot(ctx context.Context, runID, snapshot string) error {
+	if snapshot == "" || !json.Valid([]byte(snapshot)) {
+		return fmt.Errorf("worktree snapshot: invalid JSON")
+	}
+	if len(snapshot) > link.WorktreeSnapshotMaxBytes {
+		return fmt.Errorf("worktree snapshot: %d bytes exceeds %d", len(snapshot), link.WorktreeSnapshotMaxBytes)
+	}
+	_, err := s.st.DB().ExecContext(ctx,
+		`UPDATE run SET worktree_snapshot=? WHERE id=?`, snapshot, runID)
 	return err
 }
 

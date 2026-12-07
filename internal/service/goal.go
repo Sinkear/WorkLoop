@@ -975,7 +975,7 @@ func (s *GoalService) Assign(ctx context.Context, goalID, assigneeType, assignee
 	// moment it commits; the caller-side CompleteHandoff is gone).
 	var fromRunID string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM run WHERE goal_id=? AND status='running' ORDER BY started_at DESC LIMIT 1`,
+		`SELECT id FROM run WHERE goal_id=? AND status='running' AND role='owner' ORDER BY started_at DESC LIMIT 1`,
 		goalID).Scan(&fromRunID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("find from_run for handoff: %w", err)
 	}
