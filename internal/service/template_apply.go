@@ -101,11 +101,18 @@ type tplMember struct {
 // ── project-template spec ──
 
 type projectSpec struct {
-	Repo      *tplRepoCreate `yaml:"repo,omitempty"` // nil = user supplies git_url
-	Domain    tplDomain      `yaml:"domain"`
-	Team      *squadSpec     `yaml:"team,omitempty"` // optional agents+squad riding the project
-	Goals     []tplGoal      `yaml:"goals"`
-	Schedules []tplSchedule  `yaml:"schedules"`
+	Repo   *tplRepoCreate `yaml:"repo,omitempty"` // nil = user supplies git_url
+	Domain tplDomain      `yaml:"domain"`
+	Team   *squadSpec     `yaml:"team,omitempty"` // optional agents+squad riding the project
+	// Workflow optionally names a workflow-template applied to the project's
+	// squad and published as its default. Without it a project only gets the
+	// minimal platform default (one "执行任务" task + end), which is a
+	// placeholder, not the case's real graph. A case package declares its
+	// case workflow here, so applying the project yields the intended chain
+	// and the first goal pins it instead of the two-node placeholder.
+	Workflow  string        `yaml:"workflow,omitempty"`
+	Goals     []tplGoal     `yaml:"goals"`
+	Schedules []tplSchedule `yaml:"schedules"`
 }
 
 type tplRepoCreate struct {
@@ -197,6 +204,7 @@ type ApplyProjectResult struct {
 	RepoURL   string      `json:"repo_url,omitempty"` // set when the repo was created
 	Agents    []*Agent    `json:"agents,omitempty"`
 	Squad     *Squad      `json:"squad,omitempty"`
+	Workflow  *Blueprint  `json:"workflow,omitempty"` // spec.workflow applied as the squad's published default
 	Goals     []*Goal     `json:"goals,omitempty"`
 	Schedules []*Schedule `json:"schedules,omitempty"`
 	Items     []ApplyItem `json:"items"`
@@ -1023,6 +1031,9 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 	if !ok {
 		return nil, NewCodedErrorDetail(CodeTemplateInvalid, "模板不是 project-template", map[string]any{"id": templateID})
 	}
+	if strings.TrimSpace(spec.Workflow) != "" && spec.Team == nil {
+		return nil, NewValidationError("项目模板声明了 spec.workflow，但没有 spec.team：工作流必须归属一支小队")
+	}
 	res := &ApplyProjectResult{}
 	if strings.TrimSpace(ov.Name) == "" {
 		return nil, NewFieldRequiredError("name")
@@ -1099,6 +1110,37 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 		res.Agents = sqRes.Agents
 		res.Squad = sqRes.Squad
 		res.Items = append(res.Items, sqRes.Items...)
+	}
+	// 5b. Declared case workflow. The squad section above already created the
+	// platform's minimal default (one task + end); a case package names its
+	// real graph here so the project does not ship a two-node placeholder.
+	// ApplyWorkflowTemplate publishes the graph, and adopts it as the squad
+	// default when the current default is still that pristine placeholder.
+	// Runs before the goals below so their default-workflow pin resolves to
+	// the case graph.
+	if wfID := strings.TrimSpace(spec.Workflow); wfID != "" {
+		if s.blueprints == nil {
+			res.Items = append(res.Items, ApplyItem{Kind: "workflow", Name: wfID, Action: "failed", Error: "工作流服务未配置"})
+		} else {
+			svc := NewPracticeImportService(s, s.blueprints)
+			publish := true
+			wfRes, werr := svc.ApplyWorkflowTemplate(ctx, wfID, ApplyWorkflowOverrides{
+				SquadID: res.Squad.ID,
+				Publish: &publish,
+			})
+			if werr != nil {
+				res.Items = append(res.Items, ApplyItem{Kind: "workflow", Name: wfID, Action: "failed", Error: werr.Error()})
+			} else if wfRes != nil {
+				res.Workflow = wfRes.Blueprint
+				res.Items = append(res.Items, wfRes.Items...)
+				for _, warning := range wfRes.Warnings {
+					res.Items = append(res.Items, ApplyItem{Kind: "workflow", Name: wfID, Action: "warning", Error: warning})
+				}
+				if sq, gerr := s.squadSvc.Get(ctx, res.Squad.ID); gerr == nil {
+					res.Squad = sq // refresh the adopted default
+				}
+			}
+		}
 	}
 	// Issue assignee: resolve the template's agent/squad NAME to an id now
 	// (after the team section). Routing is owned by SetAssignees (not the
