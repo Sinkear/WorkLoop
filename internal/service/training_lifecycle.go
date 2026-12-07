@@ -259,25 +259,26 @@ func (s *RSIService) Lifecycle(ctx context.Context, domainID string, days int) (
 	suiteByVersion := map[string]*LoopSuite{}
 	suiteBySquadVersion := map[string]*LoopSuite{}
 	suiteBySquadBlueprint := map[string]*LoopSuite{}
-	suiteRows, err := s.st.DB().QueryContext(ctx, `SELECT id, squad_id, blueprint_id, version, status, case_count, blueprint_version_id, frozen_at
+	suiteRows, err := s.st.DB().QueryContext(ctx, `SELECT id, domain_id, squad_id, blueprint_id, version, status, case_count, blueprint_version_id, frozen_at
 	    FROM eval_suite ORDER BY version ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("query eval suites: %w", err)
 	}
 	for suiteRows.Next() {
 		var su LoopSuite
-		if err := suiteRows.Scan(&su.ID, &su.SquadID, &su.BlueprintID, &su.Version, &su.Status, &su.CaseCount, &su.BlueprintVersionID, &su.FrozenAt); err != nil {
+		domainID := ""
+		if err := suiteRows.Scan(&su.ID, &domainID, &su.SquadID, &su.BlueprintID, &su.Version, &su.Status, &su.CaseCount, &su.BlueprintVersionID, &su.FrozenAt); err != nil {
 			suiteRows.Close()
 			return nil, err
 		}
 		cp := su
 		if su.SquadID != "" {
-			suiteBySquadVersion[su.SquadID+"|"+su.BlueprintVersionID] = &cp
-			suiteBySquadBlueprint[su.SquadID+"|"+su.BlueprintID] = &cp
+			suiteBySquadVersion[domainID+"|"+su.SquadID+"|"+su.BlueprintVersionID] = &cp
+			suiteBySquadBlueprint[domainID+"|"+su.SquadID+"|"+su.BlueprintID] = &cp
 		} else {
 			// Legacy rows (squad_id='') predate squad-owned suites. They may
 			// still answer an old round, but must never stand in for a squad.
-			suiteByVersion[su.BlueprintVersionID] = &cp
+			suiteByVersion[domainID+"|"+su.BlueprintVersionID] = &cp
 		}
 	}
 	suiteRows.Close()
@@ -325,17 +326,17 @@ func (s *RSIService) Lifecycle(ctx context.Context, domainID string, days int) (
 	// chronological copy to assign round numbers, then attach the next goal.
 	byBlueprint := map[string][]int{}
 	for i := range out {
-		byBlueprint[out[i].BlueprintID] = append(byBlueprint[out[i].BlueprintID], i)
+		byBlueprint[out[i].DomainID+"|"+out[i].BlueprintID] = append(byBlueprint[out[i].DomainID+"|"+out[i].BlueprintID], i)
 	}
 	lastRound := map[string]int{}
-	for bp, idxs := range byBlueprint {
-		if bp == "" {
+	for domainBlueprint, idxs := range byBlueprint {
+		if domainBlueprint == "|" || domainBlueprint == "" {
 			continue
 		}
 		sort.Slice(idxs, func(a, b int) bool { return out[idxs[a]].CreatedAt < out[idxs[b]].CreatedAt })
 		for n, i := range idxs {
 			out[i].RoundNo = n + 1
-			lastRound[bp] = i
+			lastRound[domainBlueprint] = i
 			if n+1 < len(idxs) {
 				next := out[idxs[n+1]]
 				out[i].NextGoal = &LoopGoalRef{ID: next.GoalID, Title: next.GoalTitle, Status: next.GoalStatus}
@@ -347,13 +348,13 @@ func (s *RSIService) Lifecycle(ctx context.Context, domainID string, days int) (
 		t := &out[i]
 		var su *LoopSuite
 		if t.SquadID != "" && t.WorkflowVersionID != "" {
-			su = suiteBySquadVersion[t.SquadID+"|"+t.WorkflowVersionID]
+			su = suiteBySquadVersion[t.DomainID+"|"+t.SquadID+"|"+t.WorkflowVersionID]
 		}
 		if su == nil && t.WorkflowVersionID != "" {
-			su = suiteByVersion[t.WorkflowVersionID]
+			su = suiteByVersion[t.DomainID+"|"+t.WorkflowVersionID]
 		}
 		if su == nil && t.SquadID != "" && t.BlueprintID != "" {
-			su = suiteBySquadBlueprint[t.SquadID+"|"+t.BlueprintID]
+			su = suiteBySquadBlueprint[t.DomainID+"|"+t.SquadID+"|"+t.BlueprintID]
 		}
 		if su != nil {
 			t.Suite = su
@@ -363,7 +364,7 @@ func (s *RSIService) Lifecycle(ctx context.Context, domainID string, days int) (
 		// round — not the already-decided earlier rounds. Attach it only to
 		// the latest round so adoption for older rounds comes from its
 		// eval_round verdict instead of showing the same pending proposal.
-		if lastRound[t.BlueprintID] == i {
+		if lastRound[t.DomainID+"|"+t.BlueprintID] == i {
 			t.Proposal = propByBP[t.BlueprintID]
 		}
 	}

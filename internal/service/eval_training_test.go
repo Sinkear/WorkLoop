@@ -153,25 +153,25 @@ func TestRoundAdmitsSignificantPairedWin(t *testing.T) {
 	}
 }
 
-func TestRoundRefusesInsufficientPairs(t *testing.T) {
-	es, su, _, candidate := trainingCluster(t, 3, 1) // only 2 non-smoke cases
+func TestSmokeSelectionReservesMinPairs(t *testing.T) {
+	es, dom := evalCluster(t)
 	ctx := context.Background()
-	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": {}}}
-	round, res, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
-		Executor: ex, Judge: ex,
-	})
+	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
+	cases := addValidatedCases(t, es, su.ID, 8)
+	smoke, err := es.selectSmokeCases(ctx, su.ID, cases, 10, 5)
 	if err != nil {
-		t.Fatalf("run round: %v", err)
+		t.Fatal(err)
 	}
-	if res.Accepted || round.PatchStatus != "rejected" {
-		t.Fatalf("round must be rejected for <5 pairs, got %s", round.PatchStatus)
+	if len(smoke) != 3 {
+		t.Fatalf("smoke count = %d, want 3 to preserve 5 pairs", len(smoke))
 	}
-	if !strings.Contains(strings.Join(res.Reasons, " "), "at least 5") {
-		t.Fatalf("reason must name the pair minimum: %v", res.Reasons)
+	fourCases := cases[:4]
+	smoke, err = es.selectSmokeCases(ctx, su.ID, fourCases, 2, 5)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := countRuns(t, es, su.ID, PhaseFull); n != 0 {
-		t.Fatalf("insufficient pairs produced %d full row(s)", n)
+	if len(smoke) != 0 {
+		t.Fatalf("4-case suite smoke count = %d, want 0", len(smoke))
 	}
 }
 

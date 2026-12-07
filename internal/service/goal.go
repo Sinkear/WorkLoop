@@ -320,6 +320,9 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 	if g.ExecutionContext != "" && g.ExecutionContext != GoalExecutionContextHuman && g.ExecutionContext != GoalExecutionContextProbe && g.ExecutionContext != GoalExecutionContextTrain {
 		return nil, NewValidationError("invalid execution context")
 	}
+	if g.ExecutionContext == "" && (strings.HasPrefix(g.SourceRef, "rsi:training:") || g.SourceRef == "rsi:training" || strings.HasPrefix(g.SourceRef, "rsi:judge:")) {
+		return nil, NewValidationError("rsi source_ref values are reserved for internal probe/judge goals")
+	}
 	allowDraft := g.ExecutionContext == GoalExecutionContextProbe || g.ExecutionContext == GoalExecutionContextTrain
 	if g.AssigneeType == "" {
 		if g.AssigneeID == "" {

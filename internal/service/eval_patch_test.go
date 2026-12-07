@@ -16,7 +16,7 @@ import (
 // arrives ready to stage.
 func patchCluster(t *testing.T, level string) (*EvalService, *BlueprintService, *store.Store, *EvalSuite, *BlueprintVersion) {
 	t.Helper()
-	return patchClusterN(t, level, 1)
+	return patchClusterN(t, level, 5)
 }
 
 func patchClusterN(t *testing.T, level string, nCases int) (*EvalService, *BlueprintService, *store.Store, *EvalSuite, *BlueprintVersion) {
@@ -140,13 +140,15 @@ func TestStageRejectsGatePatchOnHootlProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}
-	c, err := es.AddCase(ctx, su.ID, sampleCase("c1", true))
-	if err != nil {
-		t.Fatalf("case: %v", err)
-	}
 	ex := &scriptedExecutor{}
-	if _, fails, err := es.ValidateCase(ctx, c.ID, ex, ex); err != nil || len(fails) > 0 {
-		t.Fatalf("validate: %v %v", err, fails)
+	for i := 0; i < 5; i++ {
+		c, err := es.AddCase(ctx, su.ID, sampleCase("c"+string(rune('a'+i)), true))
+		if err != nil {
+			t.Fatalf("case: %v", err)
+		}
+		if _, fails, err := es.ValidateCase(ctx, c.ID, ex, ex); err != nil || len(fails) > 0 {
+			t.Fatalf("validate: %v %v", err, fails)
+		}
 	}
 	frozen, err := es.FreezeSuite(ctx, su.ID)
 	if err != nil {
