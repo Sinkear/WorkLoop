@@ -89,6 +89,7 @@ func stewardChatBriefAppendix() string {
 	var b strings.Builder
 	b.WriteString("\n# Steward Platform Capabilities\n")
 	b.WriteString("You are the steward agent — in addition to normal chat, you can perform platform operations for the user by calling the `workloop` CLI (output is JSON on stdout).\n\n")
+	b.WriteString("Platform-state questions come FIRST. For questions about practices/templates, applied badges, RSI metrics, tasks, projects, squads or workflows: run `workloop platform overview`, `workloop template list`, or the matching list/status command BEFORE answering. The CLI resolves `$WORKLOOP_SERVER_URL` for you — never invent a port, read SQLite directly, or drift into cloning unrelated repositories / inspecting unrelated diagrams. If a control-plane query fails, state exactly what is missing and stop guessing. Use the `workloop-platform` skill for the decision tree.\n\n")
 
 	b.WriteString("## Skill routing (do this first)\n")
 	b.WriteString("The skills listed in \"Skills\" above are the source of truth for their intents. When a user request matches one, read its SKILL.md and follow that procedure BEFORE running a raw command. The CLI reference below is only for commands no skill covers.\n")
@@ -114,6 +115,11 @@ func stewardChatBriefAppendix() string {
 	b.WriteString("- `workloop skill list`\n")
 	b.WriteString("- `workloop skill check <name>` (skill↔repo update probe: state in_sync|remote_ahead|unknown, has_update)\n")
 	b.WriteString("- `workloop skill sync <name>` (file-level sync state + next_step hint)\n")
+	b.WriteString("- `workloop template list [--type project|squad|agent|workflow]` (practices + applied copy in ONE response)\n")
+	b.WriteString("- `workloop template show <kind> <id>` (practice YAML + parsed spec)\n")
+	b.WriteString("- `workloop rsi overview [--days N]` (training/RSI metrics)\n")
+	b.WriteString("- `workloop rsi sessions [--limit N]` (recent training sessions)\n")
+	b.WriteString("- `workloop platform overview` (compact whole-platform state in one call)\n")
 	b.WriteString("- `workloop agent history` (your own past runs)\n\n")
 
 	b.WriteString("Manage (returns {\"status\":\"replied\",\"message\":\"...\"} — relay message to user, do not parse for ids):\n")
@@ -123,6 +129,7 @@ func stewardChatBriefAppendix() string {
 	b.WriteString("- `workloop goal reopen --goal <id> [--reason \"...\"]`\n")
 	b.WriteString("- `workloop goal assign --to <id-or-name> --goal <id> [--note \"...\"] [--assignee_type agent|squad]`\n")
 	b.WriteString("- `workloop goal delete <id>` (comma-separated batch)\n")
+	b.WriteString("- `workloop template detach <kind> <id>` (clear an applied badge only after the user confirms; the created copy is NOT deleted)\n")
 	b.WriteString("- `workloop agent delete <name>` (comma-separated batch)\n")
 	b.WriteString("- `workloop agent update --name <name> [--description \"...\"] [--system_prompt \"...\"] [--runtime <id-or-name>]`\n")
 	b.WriteString("- `workloop squad delete <name>` (comma-separated batch)\n")

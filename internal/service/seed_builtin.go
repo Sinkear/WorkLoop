@@ -15,7 +15,7 @@ import (
 // under the repository's skills/ directory for local use, and a test keeps the
 // two byte-identical.
 //
-//go:embed assets/workloop-chat-create assets/workloop-vod assets/workloop-skill-sync
+//go:embed assets/workloop-chat-create assets/workloop-vod assets/workloop-skill-sync assets/workloop-platform
 var builtinSkillsFS embed.FS
 
 // builtinSkill is one shipped skill: its stable identity (the constants in
@@ -47,6 +47,12 @@ var builtinSkills = []builtinSkill{
 		Name:  BuiltinSkillSyncName,
 		Title: BuiltinSkillSyncTitle,
 		Asset: "assets/workloop-skill-sync",
+	},
+	{
+		ID:    BuiltinPlatformID,
+		Name:  BuiltinPlatformName,
+		Title: BuiltinPlatformTitle,
+		Asset: "assets/workloop-platform",
 	},
 }
 

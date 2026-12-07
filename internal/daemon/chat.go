@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Sinkear/workloop/internal/authscope"
 	"github.com/Sinkear/workloop/internal/link"
 	"github.com/Sinkear/workloop/internal/logging"
 	"github.com/Sinkear/workloop/internal/service"
@@ -141,33 +142,50 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	// unlike the run path they can't ride RunDispatchParams.McpServers).
 	mcpServers := d.extraMcpServers(ctx, agentID)
 	// Chat brief: every agent gets the regular chat-history brief. The steward
-	// additionally gets the platform-fixed persona (StewardSystemPrompt) + a
-	// capabilities appendix pointing it at the `workloop` CLI (决策7-5). The
-	// steward's persona is platform-owned — it does NOT depend on what the DB's
-	// system_prompt field holds (a manually-created steward may have an empty
-	// persona). The DB system_prompt (if the user filled it) is still staged
-	// by the machine as the AGENTS.md persona and appears BEFORE this brief —
-	// it acts as a user-supplied addendum, not a replacement.
+	// additionally gets a platform-owned persona prefix (code default +
+	// WORKLOOP_STEWARD_PROMPT/_FILE preset) and a capabilities appendix
+	// pointing it at the `workloop` CLI. The machine stages the user's DB
+	// system_prompt after the prefix, so DB edits remain an addendum rather
+	// than the platform identity.
 	chatBrief := buildChatBrief(agentName, agentType == "steward", d.chatSkills(ctx, skillsJSON), skillsDir)
+	personaPrefix := stewardPersonaPrefix(agentType)
 	if agentType == "steward" {
-		chatBrief = service.StewardSystemPrompt + "\n\n" + chatBrief + stewardChatBriefAppendix()
+		chatBrief += stewardChatBriefAppendix()
 	}
 	// The chat id is minted HERE, before the call: a timeout must be able to
 	// name the machine-side process even though chat.open has not returned
 	// yet. The machine uses this id verbatim and registers it for cancellation
 	// before spawning.
 	chatID := "chat-" + uuid.NewString()
+	var workerToken string
+	_ = d.st.DB().QueryRowContext(ctx,
+		`SELECT value FROM app_settings WHERE key='platform.worker_token'`).Scan(&workerToken)
+	apiToken := ""
+	if strings.TrimSpace(workerToken) != "" {
+		scope := authscope.ScopeChat
+		if agentType == "steward" {
+			scope = authscope.ScopeSteward
+		}
+		token, err := authscope.Mint(workerToken, agentID, chatID, scope, time.Now())
+		if err != nil {
+			logging.Warnf("chat: %s scoped token: %v (CLI will use the unauthenticated path)", chatID, err)
+		} else {
+			apiToken = token
+		}
+	}
 	callCtx, cancel := context.WithTimeout(ctx, chatOpenTimeout)
 	defer cancel()
 	var res link.ChatOpenResult
 	if err := peer.Call(callCtx, link.MethodChatOpen, link.ChatOpenParams{
-		ChatID:     chatID,
-		AgentID:    agentID,
-		ACPSpawn:   args,
-		Env:        rtEnv,
-		McpServers: mcpServers,
-		ChatBrief:  chatBrief,
-		SkillsDir:  skillsDir,
+		ChatID:        chatID,
+		AgentID:       agentID,
+		ACPSpawn:      args,
+		Env:           rtEnv,
+		McpServers:    mcpServers,
+		ChatBrief:     chatBrief,
+		PersonaPrefix: personaPrefix,
+		APIToken:      apiToken,
+		SkillsDir:     skillsDir,
 		// Cwd is omitted — the MACHINE resolves its own chat directory
 		// (~/.workloop/chat/<agentID>/); the path is machine-local.
 	}, &res); err != nil {
@@ -456,6 +474,17 @@ func logChatFrame(dir string, frame []byte) {
 	if probe.Method == "" && len(probe.ID) > 0 && bytes.Contains(probe.Result, []byte("outcome")) {
 		logging.Infof("chat: %s permission outcome: %s", dir, probe.Result)
 	}
+}
+
+// stewardPersonaPrefix returns the platform-owned steward identity (current
+// code default + the deployment preset) for every surface that executes a
+// steward: chat, goal runs, digest, and processor runs. An empty string for
+// non-steward agents keeps their DB persona authoritative.
+func stewardPersonaPrefix(agentType string) string {
+	if agentType != "steward" {
+		return ""
+	}
+	return service.StewardPromptPrefix()
 }
 
 // maxDroppedChatTracking bounds the dead-chat-id counter map (the daemon's

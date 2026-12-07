@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Boxes, Check, ChevronDown, Loader2, ShieldCheck, Users, Workflow } from "lucide-react";
-import { Button } from "@/components/ui";
-import { useTemplate } from "@/lib/queries";
+import { Button, Dialog } from "@/components/ui";
+import { useDetachTemplate, useTemplate } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import type {
   ProjectTemplateSpec,
@@ -59,6 +60,8 @@ export function PracticePackageCard({
   ctaLabel?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [detaching, setDetaching] = useState(false);
+  const detach = useDetachTemplate();
   const isSquad = template.kind === "squad-template";
   const isWorkflow = template.kind === "workflow-template";
   const applied = template.applied;
@@ -76,26 +79,29 @@ export function PracticePackageCard({
     () => (detail.data ? summarizeSpec(template.kind, detail.data.spec) : []),
     [detail.data, template.kind]
   );
+  const appliedHref = applied
+    ? template.kind === "workflow-template"
+      ? `/workflows/${applied.entity_id}`
+      : template.kind === "squad-template"
+        ? `/squads/${applied.entity_id}`
+        : template.kind === "project-template"
+          ? `/projects/${applied.entity_id}`
+          : `/agents`
+    : null;
+  const detachError = detach.error instanceof Error ? detach.error.message : "";
 
   return (
-    // 整卡可点（2026-12）：列表页里「点这条实践」就是把它的副本加到上方列表，
-    // 不需要先找右下角那颗按钮。内部还有「包含内容」折叠，点它时不触发应用。
-    <article
-      role="button"
-      tabIndex={0}
-      onClick={() => {
-        if (applied) return;
-        onApply();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
+    <>
+      {/* 整卡可点（2026-12）：列表页里「点这条实践」就是把它的副本加到上方列表，
+          不需要先找右下角那颗按钮。键盘用户走卡内「应用」按钮；卡内已有
+          Link/Button，所以文章本身不再伪装成按钮（避免嵌套交互控件的 ARIA 冲突）。 */}
+      <article
+        onClick={() => {
           if (applied) return;
           onApply();
-        }
-      }}
-      className="flex cursor-pointer flex-col rounded-xl border border-line bg-surface-1 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/30 hover:shadow-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-accent/25"
-    >
+        }}
+        className="flex cursor-pointer flex-col rounded-xl border border-line bg-surface-1 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/30 hover:shadow-md"
+      >
       <div className="flex items-start gap-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface-2 text-ink-3">
           <Icon className="h-4 w-4" />
@@ -234,19 +240,82 @@ export function PracticePackageCard({
         <span className="text-[11px] text-ink-3">
           {applied ? `已加入：${applied.name}` : "应用后是你自己的副本"}
         </span>
-        <Button
-          variant="outline"
-          className="h-7 shrink-0 px-2.5 text-xs"
-          onClick={(e) => {
-            e.stopPropagation();
-            onApply();
-          }}
-          title={applied ? "已在对应列表里存在副本" : "打开应用弹窗；弹窗里可预览将创建的内容"}
-          disabled={!!applied}
-        >
-          {applied ? "已加入" : ctaLabel}
-        </Button>
+        {appliedHref ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            <Link
+              href={appliedHref}
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex h-7 items-center rounded-lg border border-line-strong bg-surface-1 px-2.5 text-xs font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-ink"
+            >
+              打开副本
+            </Link>
+            <Button
+              variant="outline"
+              className="h-7 px-2.5 text-xs text-ink-3 hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-300"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDetaching(true);
+              }}
+              title="只移除“已加入”徽标，不删除副本"
+            >
+              解除加入
+            </Button>
+          </span>
+        ) : (
+          <Button
+            variant="outline"
+            className="h-7 shrink-0 px-2.5 text-xs"
+            onClick={(e) => {
+              e.stopPropagation();
+              onApply();
+            }}
+            title="打开应用弹窗；弹窗里可预览将创建的内容"
+          >
+            {ctaLabel}
+          </Button>
+        )}
       </div>
-    </article>
+      </article>
+      {detaching && (
+      <Dialog
+        title="解除加入"
+        onClose={() => {
+          if (!detach.isPending) setDetaching(false);
+        }}
+        size="narrow"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDetaching(false)} disabled={detach.isPending}>
+              取消
+            </Button>
+            <Button
+              variant="outline"
+              className="border-red-500/40 text-red-300 hover:bg-red-500/10"
+              disabled={detach.isPending}
+              onClick={() => {
+                detach.mutate(
+                  { kind: template.kind, id: template.id },
+                  { onSuccess: () => setDetaching(false) }
+                );
+              }}
+            >
+              {detach.isPending ? "解除中…" : "确认解除"}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm leading-relaxed text-ink-2">
+          这会移除实践卡片上的「已加入」徽标，并允许再次应用。
+          <strong className="font-medium text-ink">不会删除已经创建的副本</strong>
+          {applied?.name ? `「${applied.name}」` : ""}；你仍可在上方列表或「打开副本」中继续使用它。
+        </p>
+        {detachError && (
+          <p className="mt-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-red-300">
+            解除失败：{detachError}
+          </p>
+        )}
+      </Dialog>
+      )}
+    </>
   );
 }

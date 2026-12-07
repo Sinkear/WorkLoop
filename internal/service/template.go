@@ -31,6 +31,11 @@ const (
 	// templateAppliedKey keeps the "which entity did this template produce"
 	// bookkeeping behind the practice list's “已加入” badge.
 	templateAppliedKey = "platform.template_applied"
+	// templateDetachedKey records explicit "解除加入" choices. It is needed
+	// because the badge also has a legacy fallback (deriveApplied): deleting
+	// the positive record alone would let a same-named entity re-add the
+	// badge on the very next List.
+	templateDetachedKey = "platform.template_detached"
 	// DefaultTemplateRepoURL is the practice source seeded on first boot.
 	// The workloop-case repo carries both standalone templates and case
 	// packages; a user-set platform.template_repo always wins (seeding is
@@ -253,19 +258,22 @@ func (s *TemplateService) appliedRecords(ctx context.Context) map[string]Templat
 	return out
 }
 
-// MarkApplied records the entity a template produced (squad/agent/domain/
-// blueprint) so the practice list can badge it as joined. Best-effort: the
-// caller never fails an otherwise successful apply because bookkeeping died.
-func (s *TemplateService) MarkApplied(ctx context.Context, kind, templateID, entityID, name string) error {
-	if strings.TrimSpace(kind) == "" || strings.TrimSpace(templateID) == "" || strings.TrimSpace(entityID) == "" {
-		return nil
+// detachedRecords is the explicit “not joined” set keyed by kind/id. A
+// tombstone here suppresses deriveApplied for templates whose copy still
+// exists (the user detached the badge without deleting the entity).
+func (s *TemplateService) detachedRecords(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	raw, err := s.settings.Get(ctx, templateDetachedKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return out
 	}
-	records := s.appliedRecords(ctx)
-	records[appliedRecordKey(kind, templateID)] = TemplateApplication{
-		EntityID:  entityID,
-		Name:      name,
-		AppliedAt: now(),
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return map[string]string{}
 	}
+	return out
+}
+
+func (s *TemplateService) saveAppliedRecords(ctx context.Context, records map[string]TemplateApplication) error {
 	raw, err := json.Marshal(records)
 	if err != nil {
 		return err
@@ -273,67 +281,236 @@ func (s *TemplateService) MarkApplied(ctx context.Context, kind, templateID, ent
 	return s.settings.Set(ctx, templateAppliedKey, string(raw))
 }
 
-// deriveApplied is the fallback for applies that predate platform.
-// template_applied: match the entity the default apply would have created.
-// A renamed copy only resolves through the record above.
-func (s *TemplateService) deriveApplied(ctx context.Context, c *templateCache, sum TemplateSummary) *TemplateApplication {
-	var specYAML, name string
-	for _, t := range c.Templates {
-		if t.ID == sum.ID && t.Kind == sum.Kind {
-			specYAML = t.SpecYAML
-			break
-		}
+func (s *TemplateService) saveDetachedRecords(ctx context.Context, records map[string]string) error {
+	raw, err := json.Marshal(records)
+	if err != nil {
+		return err
 	}
-	switch sum.Kind {
-	case TemplateKindSquad:
-		var doc struct {
-			Spec struct {
-				Squad struct {
-					Name string `yaml:"name"`
-				} `yaml:"squad"`
-			} `yaml:"spec"`
-		}
-		_ = yaml.Unmarshal([]byte(specYAML), &doc)
-		name = strings.TrimSpace(doc.Spec.Squad.Name)
-		if name == "" {
-			name = sum.Name
-		}
-		var id string
-		if err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM squad WHERE name=?`, name).Scan(&id); err == nil {
-			return &TemplateApplication{EntityID: id, Name: name}
-		}
-	case TemplateKindAgent:
-		var doc struct {
-			Spec struct {
-				Agent struct {
-					Name string `yaml:"name"`
-				} `yaml:"agent"`
-			} `yaml:"spec"`
-		}
-		_ = yaml.Unmarshal([]byte(specYAML), &doc)
-		name = strings.TrimSpace(doc.Spec.Agent.Name)
-		if name == "" {
-			name = sum.Name
-		}
-		var id string
-		if err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM agent WHERE name=?`, name).Scan(&id); err == nil {
-			return &TemplateApplication{EntityID: id, Name: name}
-		}
-	case TemplateKindProject:
-		name = sum.Name
-		var id string
-		if err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM domain WHERE name=?`, name).Scan(&id); err == nil {
-			return &TemplateApplication{EntityID: id, Name: name}
-		}
-	case TemplateKindWorkflow:
-		var id, bpName string
-		if err := s.st.DB().QueryRowContext(ctx,
-			`SELECT id,name FROM blueprint WHERE created_by_type='template' AND created_by_id=? LIMIT 1`, sum.ID).
-			Scan(&id, &bpName); err == nil {
-			return &TemplateApplication{EntityID: id, Name: bpName}
-		}
+	return s.settings.Set(ctx, templateDetachedKey, string(raw))
+}
+
+// MarkApplied records the entity a template produced (squad/agent/domain/
+// blueprint) so the practice list can badge it as joined. Best-effort: the
+// caller never fails an otherwise successful apply because bookkeeping died.
+func (s *TemplateService) MarkApplied(ctx context.Context, kind, templateID, entityID, name string) error {
+	kind = normalizeKindFilter(kind)
+	templateID = strings.TrimSpace(templateID)
+	entityID = strings.TrimSpace(entityID)
+	if kind == "" || templateID == "" || entityID == "" {
+		return nil
+	}
+	records := s.appliedRecords(ctx)
+	key := appliedRecordKey(kind, templateID)
+	records[key] = TemplateApplication{
+		EntityID:  entityID,
+		Name:      name,
+		AppliedAt: now(),
+	}
+	if err := s.saveAppliedRecords(ctx, records); err != nil {
+		return err
+	}
+	// Re-applying clears an old detach tombstone: the positive record is the
+	// user's latest choice.
+	detached := s.detachedRecords(ctx)
+	if _, ok := detached[key]; ok {
+		delete(detached, key)
+		return s.saveDetachedRecords(ctx, detached)
 	}
 	return nil
+}
+
+// ClearApplied is the “解除加入” operation: it removes the positive record
+// and writes a tombstone so a legacy/derived badge cannot reappear. It never
+// deletes the produced entity — the caller may still open that copy.
+func (s *TemplateService) ClearApplied(ctx context.Context, kind, templateID string) error {
+	kind = normalizeKindFilter(kind)
+	templateID = strings.TrimSpace(templateID)
+	if kind == "" || templateID == "" {
+		return NewFieldRequiredError("kind and id")
+	}
+	// Validate the template exists in the cached snapshot before writing a
+	// tombstone: a typo must not leave permanent bookkeeping behind.
+	if _, err := s.LoadRaw(ctx, kind, templateID); err != nil {
+		return err
+	}
+	key := appliedRecordKey(kind, templateID)
+	records := s.appliedRecords(ctx)
+	if _, ok := records[key]; ok {
+		delete(records, key)
+		if err := s.saveAppliedRecords(ctx, records); err != nil {
+			return err
+		}
+	}
+	detached := s.detachedRecords(ctx)
+	detached[key] = now()
+	return s.saveDetachedRecords(ctx, detached)
+}
+
+// entityTable maps a template kind to the table its copy lives in. Empty =
+// the kind has no materialized entity (never a live applied record).
+func entityTable(kind string) string {
+	switch kind {
+	case TemplateKindSquad:
+		return "squad"
+	case TemplateKindAgent:
+		return "agent"
+	case TemplateKindProject:
+		return "domain"
+	case TemplateKindWorkflow:
+		return "blueprint"
+	default:
+		return ""
+	}
+}
+
+// entitiesExist resolves positive applied records in ONE query per kind.
+// Checking per template made GET /templates do an extra round-trip per item.
+// An error is returned to the caller so it can keep unverifiable badges
+// instead of dropping state on a transient DB failure.
+func (s *TemplateService) entitiesExist(ctx context.Context, kind string, ids []string) (map[string]bool, error) {
+	exists := map[string]bool{}
+	table := entityTable(kind)
+	if table == "" || len(ids) == 0 {
+		return exists, nil
+	}
+	seen := make(map[string]bool, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return exists, nil
+	}
+	placeholders, args := inPlaceholders(unique)
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT id FROM `+table+` WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		exists[id] = true
+	}
+	return exists, rows.Err()
+}
+
+// deriveApplied is the fallback for applies that predate platform.
+// template_applied: match the entity the default apply would have created.
+// A renamed copy only resolves through the record above. The lookup is
+// batched per kind (one query instead of one per template).
+func (s *TemplateService) deriveApplied(ctx context.Context, c *templateCache, sums []TemplateSummary) map[int]*TemplateApplication {
+	out := map[int]*TemplateApplication{}
+	squadNames := map[string][]int{}
+	agentNames := map[string][]int{}
+	projectNames := map[string][]int{}
+	workflowIDs := map[string][]int{}
+	specByKey := make(map[string]string, len(c.Templates))
+	for _, t := range c.Templates {
+		specByKey[t.Kind+"/"+t.ID] = t.SpecYAML
+	}
+	for i, sum := range sums {
+		specYAML := specByKey[sum.Kind+"/"+sum.ID]
+		switch sum.Kind {
+		case TemplateKindSquad:
+			var doc struct {
+				Spec struct {
+					Squad struct {
+						Name string `yaml:"name"`
+					} `yaml:"squad"`
+				} `yaml:"spec"`
+			}
+			_ = yaml.Unmarshal([]byte(specYAML), &doc)
+			name := strings.TrimSpace(doc.Spec.Squad.Name)
+			if name == "" {
+				name = sum.Name
+			}
+			squadNames[name] = append(squadNames[name], i)
+		case TemplateKindAgent:
+			var doc struct {
+				Spec struct {
+					Agent struct {
+						Name string `yaml:"name"`
+					} `yaml:"agent"`
+				} `yaml:"spec"`
+			}
+			_ = yaml.Unmarshal([]byte(specYAML), &doc)
+			name := strings.TrimSpace(doc.Spec.Agent.Name)
+			if name == "" {
+				name = sum.Name
+			}
+			agentNames[name] = append(agentNames[name], i)
+		case TemplateKindProject:
+			projectNames[sum.Name] = append(projectNames[sum.Name], i)
+		case TemplateKindWorkflow:
+			workflowIDs[sum.ID] = append(workflowIDs[sum.ID], i)
+		}
+	}
+	s.assignNamedEntities(ctx, "squad", squadNames, out)
+	s.assignNamedEntities(ctx, "agent", agentNames, out)
+	s.assignNamedEntities(ctx, "domain", projectNames, out)
+	if len(workflowIDs) > 0 {
+		ids := make([]string, 0, len(workflowIDs))
+		for id := range workflowIDs {
+			ids = append(ids, id)
+		}
+		placeholders, args := inPlaceholders(ids)
+		rows, err := s.st.DB().QueryContext(ctx,
+			`SELECT id,name,created_by_id FROM blueprint WHERE created_by_type='template' AND created_by_id IN (`+placeholders+`)`,
+			args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, name, templateID string
+				if rows.Scan(&id, &name, &templateID) != nil {
+					break
+				}
+				idxs := workflowIDs[templateID]
+				for _, i := range idxs {
+					if out[i] == nil {
+						out[i] = &TemplateApplication{EntityID: id, Name: name}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// assignNamedEntities fills the derived badge for squad/agent/project copies
+// by matching the default-apply name, one query for all candidate names.
+func (s *TemplateService) assignNamedEntities(ctx context.Context, table string, names map[string][]int, out map[int]*TemplateApplication) {
+	if len(names) == 0 {
+		return
+	}
+	candidates := make([]string, 0, len(names))
+	for name := range names {
+		candidates = append(candidates, name)
+	}
+	placeholders, args := inPlaceholders(candidates)
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT id,name FROM `+table+` WHERE name IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if rows.Scan(&id, &name) != nil {
+			return
+		}
+		for _, i := range names[name] {
+			out[i] = &TemplateApplication{EntityID: id, Name: name}
+		}
+	}
 }
 
 // Refresh re-fetches the template repository: shallow-clone to a temp dir,
@@ -638,12 +815,59 @@ func (s *TemplateService) List(ctx context.Context, kind string) ([]TemplateSumm
 		out = append(out, TemplateSummary{TemplateMeta: t.TemplateMeta, Path: t.Path})
 	}
 	records := s.appliedRecords(ctx)
+	detached := s.detachedRecords(ctx)
+	idsByKind := map[string][]string{}
 	for i := range out {
 		if a, ok := records[appliedRecordKey(out[i].Kind, out[i].ID)]; ok {
-			out[i].Applied = &a
+			idsByKind[out[i].Kind] = append(idsByKind[out[i].Kind], a.EntityID)
+		}
+	}
+	existing := map[string]map[string]bool{}
+	verifyFailed := map[string]bool{}
+	for kind, ids := range idsByKind {
+		found, err := s.entitiesExist(ctx, kind, ids)
+		if err != nil {
+			// Transient DB error: keep the recorded badges for this kind
+			// rather than dropping state we cannot verify.
+			verifyFailed[kind] = true
 			continue
 		}
-		out[i].Applied = s.deriveApplied(ctx, c, out[i])
+		existing[kind] = found
+	}
+	cleaned := false
+	deriveSums := make([]TemplateSummary, 0, len(out))
+	deriveIdx := make([]int, 0, len(out))
+	for i := range out {
+		key := appliedRecordKey(out[i].Kind, out[i].ID)
+		if a, ok := records[key]; ok {
+			if verifyFailed[out[i].Kind] {
+				out[i].Applied = &a
+				continue
+			}
+			if !existing[out[i].Kind][a.EntityID] {
+				// The copy was deleted; the record is stale. Drop it and let
+				// the detached/derive branches decide afresh.
+				delete(records, key)
+				cleaned = true
+			} else {
+				out[i].Applied = &a
+				continue
+			}
+		}
+		if _, ok := detached[key]; ok {
+			continue // explicit 解除加入 suppresses the legacy derive fallback
+		}
+		deriveIdx = append(deriveIdx, i)
+		deriveSums = append(deriveSums, out[i])
+	}
+	derived := s.deriveApplied(ctx, c, deriveSums)
+	for j, i := range deriveIdx {
+		out[i].Applied = derived[j]
+	}
+	if cleaned {
+		// Best-effort: a failed cleanup must not fail the list request; the
+		// stale record is simply retried on the next call.
+		_ = s.saveAppliedRecords(ctx, records)
 	}
 	return out, nil
 }

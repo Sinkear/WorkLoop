@@ -538,3 +538,85 @@ func TestEnsureStewardRuntime_NoMigrationToNonHwcloud(t *testing.T) {
 			stewardAfter.RuntimeID, rtClaude.ID)
 	}
 }
+
+// TestStewardPromptMigration: the platform persona now lives in the chat
+// prefix, not in the agent row. A fresh steward must store an empty prompt; an
+// old row that carries only the historical default must be cleared on boot; a
+// user-authored addendum must survive untouched.
+func TestStewardPromptMigration(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	agentSvc := NewAgentService(st, events.NewBus())
+
+	if err := NewMachineService(st).Register(ctx, Machine{ID: "m1", Name: "laptop", Hostname: "h"}, "[]"); err != nil {
+		t.Fatalf("seed machine: %v", err)
+	}
+	if _, err := NewRuntimeService(st).Create(ctx, Runtime{Name: "hwcloud@laptop", MachineID: "m1"}); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	if err := agentSvc.SeedStewardForRuntime(ctx, "hwcloud@laptop"); err != nil {
+		t.Fatalf("seed steward: %v", err)
+	}
+	steward, err := agentSvc.GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("get steward: %v", err)
+	}
+	if steward.SystemPrompt != "" {
+		t.Fatalf("new steward DB prompt = %q, want empty (platform prefix owns the persona)", steward.SystemPrompt)
+	}
+
+	setPrompt := func(value string) {
+		t.Helper()
+		if _, err := st.DB().ExecContext(ctx,
+			`UPDATE agent SET system_prompt=? WHERE id=?`, value, steward.ID); err != nil {
+			t.Fatalf("set prompt: %v", err)
+		}
+	}
+	getPrompt := func() string {
+		t.Helper()
+		got, err := agentSvc.GetSteward(ctx)
+		if err != nil {
+			t.Fatalf("get steward: %v", err)
+		}
+		return got.SystemPrompt
+	}
+
+	setPrompt(legacyStewardSystemPrompt)
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE agent SET description=? WHERE id=?`, legacyStewardDescription, steward.ID); err != nil {
+		t.Fatalf("set legacy description: %v", err)
+	}
+	if err := agentSvc.SeedSteward(ctx); err != nil {
+		t.Fatalf("migrate legacy prompt: %v", err)
+	}
+	if got := getPrompt(); got != "" {
+		t.Fatalf("legacy default prompt survived migration: %q", got)
+	}
+	reloaded, err := agentSvc.GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("get steward after description migration: %v", err)
+	}
+	if reloaded.Description != stewardDescription {
+		t.Fatalf("legacy description = %q, want %q", reloaded.Description, stewardDescription)
+	}
+
+	const custom = "用户自定义补充：回答前先列证据。"
+	setPrompt(custom)
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE agent SET description=? WHERE id=?`, "用户自定义管家描述", steward.ID); err != nil {
+		t.Fatalf("set custom description: %v", err)
+	}
+	if err := agentSvc.SeedSteward(ctx); err != nil {
+		t.Fatalf("reseed with custom prompt: %v", err)
+	}
+	if got := getPrompt(); got != custom {
+		t.Fatalf("custom prompt = %q, want %q", got, custom)
+	}
+	reloaded, err = agentSvc.GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("get steward after custom reseed: %v", err)
+	}
+	if reloaded.Description != "用户自定义管家描述" {
+		t.Fatalf("custom description = %q, want preserved", reloaded.Description)
+	}
+}

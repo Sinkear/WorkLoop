@@ -296,7 +296,7 @@ func runLink(ctx context.Context, wsURL string, st cliState, name, hostname stri
 	defer exec.shutdown()
 	// Chat relay (Phase 6): transport-only ACP bridge for the web chat —
 	// frames flow unparsed in both directions.
-	chat := newChatBridge(chatBridgeConfig{MaxChats: limits.MaxChats, CgroupFD: limits.CgroupFD})
+	chat := newChatBridge(chatBridgeConfig{MaxChats: limits.MaxChats, CgroupFD: limits.CgroupFD, ServerURL: st.Server})
 	defer chat.shutdown() // kill all chat CLI processes when the link drops
 	peer.Handle(link.MethodChatOpen, func(ctx context.Context, raw json.RawMessage) (any, *link.RPCError) {
 		return chat.handleChatOpen(ctx, raw, peer)

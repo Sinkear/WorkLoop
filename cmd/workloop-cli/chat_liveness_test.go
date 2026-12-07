@@ -157,6 +157,58 @@ func TestExecutorBudgetsAreIndependent(t *testing.T) {
 	}
 }
 
+func TestChatProcessEnvPinsConfiguredControlPlane(t *testing.T) {
+	base := []string{
+		"WORKLOOP_SERVER_URL=http://127.0.0.1:47813",
+		"WORKLOOP_AGENT_ID=old",
+		"WORKLOOP_API_TOKEN=stale",
+		"PATH=/usr/bin",
+	}
+	env := chatProcessEnv(base, "agent-1", "http://127.0.0.1:17450", "wls1.token")
+	got := map[string]string{}
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			got[key] = value
+		}
+	}
+	if got["WORKLOOP_SERVER_URL"] != "http://127.0.0.1:17450" {
+		t.Fatalf("server URL = %q", got["WORKLOOP_SERVER_URL"])
+	}
+	if got["WORKLOOP_AGENT_ID"] != "agent-1" {
+		t.Fatalf("agent id = %q", got["WORKLOOP_AGENT_ID"])
+	}
+	if got["WORKLOOP_API_TOKEN"] != "wls1.token" {
+		t.Fatalf("api token = %q", got["WORKLOOP_API_TOKEN"])
+	}
+	if got["PATH"] != "/usr/bin" {
+		t.Fatalf("unexpected env mutation: %v", env)
+	}
+
+	// An empty scoped token must remove a stale inherited one, not leave the
+	// full worker credential reachable through the chat process.
+	env = chatProcessEnv(base, "agent-1", "http://127.0.0.1:17450", "")
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "WORKLOOP_API_TOKEN=") {
+			t.Fatalf("stale API token survived: %v", env)
+		}
+	}
+}
+
+func TestComposeChatContextOrder(t *testing.T) {
+	got := composeChatContext("platform persona", "user addendum", "chat brief")
+	parts := strings.Split(got, "\n\n")
+	want := []string{"platform persona", "user addendum", "chat brief"}
+	if len(parts) != len(want) {
+		t.Fatalf("parts = %#v", parts)
+	}
+	for i := range want {
+		if parts[i] != want[i] {
+			t.Fatalf("order = %#v, want %#v", parts, want)
+		}
+	}
+}
+
 func TestDuplicateChatOpenDoesNotLeakSlot(t *testing.T) {
 	b := newChatBridge(chatBridgeConfig{MaxChats: 2})
 	release, ok := b.acquireChatSlot()

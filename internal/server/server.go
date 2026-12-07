@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Sinkear/workloop/internal/authscope"
 	"github.com/Sinkear/workloop/internal/daemon"
 	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/issue"
@@ -1427,11 +1428,23 @@ func authMiddleware(settingsSvc *service.SettingsService, next http.Handler) htt
 				got = strings.TrimPrefix(h, "Bearer ")
 			}
 		}
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		// Chat tokens are signed with the worker token but limited to the
+		// platform surface the `workloop` CLI exposes. This lets remote chat
+		// agents query/operate the control plane without handing them the
+		// full worker credential.
+		if claims, err := authscope.Verify(want, got, time.Now()); err == nil {
+			if authscope.Allows(claims.Scope, claims.AgentID, r.Method, r.URL.Path) {
+				next.ServeHTTP(w, r.WithContext(authscope.WithClaims(r.Context(), claims)))
+				return
+			}
+			http.Error(w, "forbidden: chat token is not allowed to access this route", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
 }
 

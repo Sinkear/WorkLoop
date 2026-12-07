@@ -1492,6 +1492,18 @@ spec:
   squad:
     name: xhs-creator-squad
 `)
+	// The applied record must point at a live entity: List drops records whose
+	// copy was deleted (the stale-badge cleanup). Seed the renamed copy.
+	if _, err := c.st.DB().Exec(
+		`INSERT INTO agent (id,name,type,runtime_id,created_at) VALUES ('leader-1','leader','standard','rt-1','2026-01-01T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("seed leader: %v", err)
+	}
+	if _, err := c.st.DB().Exec(
+		`INSERT INTO squad (id,name,leader_id,created_at) VALUES ('sq-1','重命名后的小队','leader-1','2026-01-01T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
 	if err := c.templates.MarkApplied(ctx, TemplateKindSquad, "xhs-creator-squad", "sq-1", "重命名后的小队"); err != nil {
 		t.Fatalf("mark applied: %v", err)
 	}
@@ -1649,5 +1661,117 @@ func TestApplyWorkflowTemplateAdoptsPristineDefault(t *testing.T) {
 	sq, _ = c.squadSvc.Get(ctx, owner.ID)
 	if sq.DefaultWorkflowID != human.ID {
 		t.Fatalf("a human-chosen default must win, got %q", sq.DefaultWorkflowID)
+	}
+}
+
+// TestClearAppliedSuppressesDerivedBadge covers the legacy case: the badge
+// comes from a same-named entity (no platform.template_applied record), and
+// deleting that record alone would let deriveApplied re-add the badge on the
+// very next List. The detach tombstone must suppress the fallback until the
+// user applies again.
+func TestClearAppliedSuppressesDerivedBadge(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	if err := c.templates.SetRepoConfig(ctx, TemplateRepoConfig{
+		GitURL: "https://example.com/templates.git", Branch: "main",
+	}); err != nil {
+		t.Fatalf("set repo config: %v", err)
+	}
+	c.putTemplate(t, TemplateKindAgent, "demo-agent", `api_version: workloop/v1
+kind: agent-template
+metadata:
+  id: demo-agent
+spec:
+  agent:
+    name: demo-agent
+`)
+	if _, err := c.st.DB().Exec(
+		`INSERT INTO agent (id,name,type,runtime_id,created_at) VALUES ('ag-1','demo-agent','standard','rt-1','2026-01-01T00:00:00Z')`,
+	); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+
+	// No positive record: deriveApplied badges the same-named agent.
+	list, err := c.templates.List(ctx, "agent")
+	if err != nil || len(list) != 1 || list[0].Applied == nil {
+		t.Fatalf("derived badge expected, got %+v (%v)", list, err)
+	}
+
+	if err := c.templates.ClearApplied(ctx, TemplateKindAgent, "demo-agent"); err != nil {
+		t.Fatalf("clear applied: %v", err)
+	}
+	list, err = c.templates.List(ctx, "agent")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list after clear: %+v (%v)", list, err)
+	}
+	if list[0].Applied != nil {
+		t.Fatalf("detach tombstone must suppress deriveApplied, got %+v", list[0].Applied)
+	}
+
+	// Applying again replaces the user's earlier detach choice.
+	if err := c.templates.MarkApplied(ctx, TemplateKindAgent, "demo-agent", "ag-1", "demo-agent"); err != nil {
+		t.Fatalf("mark applied again: %v", err)
+	}
+	list, err = c.templates.List(ctx, "agent")
+	if err != nil || len(list) != 1 || list[0].Applied == nil {
+		t.Fatalf("re-apply must clear the tombstone, got %+v (%v)", list, err)
+	}
+}
+
+// TestStaleAppliedRecordIsDropped: when the recorded copy was deleted, the
+// badge must disappear and the stale record must be cleaned up, otherwise the
+// UI keeps the apply button disabled forever ("删除后没法再次加入").
+func TestStaleAppliedRecordIsDropped(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	if err := c.templates.SetRepoConfig(ctx, TemplateRepoConfig{
+		GitURL: "https://example.com/templates.git", Branch: "main",
+	}); err != nil {
+		t.Fatalf("set repo config: %v", err)
+	}
+	c.putTemplate(t, TemplateKindAgent, "ghost-agent", `api_version: workloop/v1
+kind: agent-template
+metadata:
+  id: ghost-agent
+spec:
+  agent:
+    name: ghost-agent
+`)
+	if err := c.templates.MarkApplied(ctx, TemplateKindAgent, "ghost-agent", "deleted-agent", "ghost-agent"); err != nil {
+		t.Fatalf("mark applied: %v", err)
+	}
+	list, err := c.templates.List(ctx, "agent")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %+v (%v)", list, err)
+	}
+	if list[0].Applied != nil {
+		t.Fatalf("stale record must not badge a deleted copy, got %+v", list[0].Applied)
+	}
+	records := c.templates.appliedRecords(ctx)
+	if _, ok := records[appliedRecordKey(TemplateKindAgent, "ghost-agent")]; ok {
+		t.Fatalf("stale record was not cleaned up: %+v", records)
+	}
+}
+
+func TestClearAppliedRejectsUnknownTemplate(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	if err := c.templates.SetRepoConfig(ctx, TemplateRepoConfig{
+		GitURL: "https://example.com/templates.git", Branch: "main",
+	}); err != nil {
+		t.Fatalf("set repo config: %v", err)
+	}
+	c.putTemplate(t, TemplateKindAgent, "known-agent", `api_version: workloop/v1
+kind: agent-template
+metadata:
+  id: known-agent
+spec:
+  agent:
+    name: known-agent
+`)
+	err := c.templates.ClearApplied(ctx, TemplateKindAgent, "missing-agent")
+	var ce CodedError
+	if !errors.As(err, &ce) || ce.Code() != CodeTemplateNotFound {
+		t.Fatalf("unknown template: got %v, want %s", err, CodeTemplateNotFound)
 	}
 }

@@ -36,8 +36,8 @@ var httpClient = &http.Client{Timeout: httpTimeout}
 // the dispatch chain (the agent CLI and the human debugging CLI share one
 // binary and one resolution path).
 func serverURL() string {
-	if u := os.Getenv("WORKLOOP_SERVER_URL"); u != "" {
-		return u
+	if u := strings.TrimSpace(os.Getenv("WORKLOOP_SERVER_URL")); u != "" {
+		return strings.TrimRight(u, "/")
 	}
 	return defaultServerURL
 }
@@ -72,6 +72,12 @@ func main() {
 		skillCmd(os.Args[2:])
 	case "blueprint":
 		blueprintCmd(os.Args[2:])
+	case "template":
+		templateCmd(os.Args[2:])
+	case "rsi":
+		rsiCmd(os.Args[2:])
+	case "platform":
+		platformCmd(os.Args[2:])
 	case "stats":
 		statsCmd(os.Args[2:])
 	case "subgoal":
@@ -125,7 +131,14 @@ func issueCmd(goalID string, args []string) {
 	if err != nil {
 		fail(err.Error())
 	}
-	resp, err := http.Post(serverURL()+"/issue-comments", "application/json", strings.NewReader(string(body)))
+	req, err := apiRequest(http.MethodPost, serverURL()+"/issue-comments", strings.NewReader(string(body)))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err != nil {
+		fail("issue comment: " + err.Error())
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		fail("issue comment: " + err.Error())
 	}
@@ -218,6 +231,14 @@ Subcommands:
   change integrate <id>                      merge a change into THIS worktree locally;
                                              conflict → the assignee is woken to rework
   env-change record|list                     scratch 环境变更账本（版本/快照/结果）
+  template list [--type squad|project|agent|workflow]
+                                             platform practices + their “已加入” state (JSON)
+  template show <kind> <id>                  one practice's full YAML + parsed spec
+  template detach <kind> <id>                clear the “已加入” badge; the created copy stays
+  rsi overview [--days N]                    training/RSI aggregate metrics (JSON)
+  rsi sessions [--limit N]                   recent training sessions (JSON)
+  rsi session <id>                           one training session + findings + graph
+  platform overview [--days N]               compact platform state in ONE call (JSON)
   stats                                      goal/run status statistics (JSON): goal totals
                                              + counts per status (backlog/active/blocked/done/
                                              failed/cancelled) and run totals + counts per status
@@ -234,6 +255,8 @@ Subcommands:
 Environment (injected by daemon):
   WORKLOOP_HOME         data root (default ~/.workloop) — all durable state
   WORKLOOP_SERVER_URL   server base URL (default http://127.0.0.1:47813)
+  WORKLOOP_API_TOKEN    scoped chat credential for control-plane HTTP calls
+                        (remote deployments; never the full worker token)
   WORKLOOP_GOAL_ID      current goal id (product plane)
   WORKLOOP_RUN_ID       current run id (execution plane)
   WORKLOOP_AGENT_ID     current agent id`)
@@ -1038,7 +1061,11 @@ func statsCmd(args []string) {
 // ── HTTP helpers ──
 
 func get(url string) {
-	resp, err := httpClient.Get(url)
+	req, err := apiRequest(http.MethodGet, url, nil)
+	if err != nil {
+		fail("GET %s: %v", url, err)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		fail("GET %s: %v", url, err)
 	}
@@ -1054,7 +1081,11 @@ func get(url string) {
 // failure mode: transport errors and non-2xx responses are returned as
 // errors (the caller decides how to surface them).
 func getJSON(url string, v any) error {
-	resp, err := httpClient.Get(url)
+	req, err := apiRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("GET %s: %v", url, err)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("GET %s: %v", url, err)
 	}
@@ -1074,7 +1105,12 @@ func post(url string, body any) {
 	if err != nil {
 		fail("marshal: %v", err)
 	}
-	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(b))
+	req, err := apiRequest(http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		fail("POST %s: %v", url, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		fail("POST %s: %v", url, err)
 	}
@@ -1091,7 +1127,12 @@ func postNoBody(url string, body any) {
 	if err != nil {
 		fail("marshal: %v", err)
 	}
-	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(b))
+	req, err := apiRequest(http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		fail("POST %s: %v", url, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		fail("POST %s: %v", url, err)
 	}
@@ -1100,6 +1141,21 @@ func postNoBody(url string, body any) {
 		rb, _ := io.ReadAll(resp.Body)
 		fail("POST %s: HTTP %d: %s", url, resp.StatusCode, rb)
 	}
+}
+
+// apiRequest builds a control-plane request with the chat's scoped token when
+// the daemon issued one. WORKLOOP_API_TOKEN is separate from WORKLOOP_TOKEN:
+// the latter remains the per-run /rpc credential and must not leak into the
+// HTTP auth layer.
+func apiRequest(method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if token := strings.TrimSpace(os.Getenv("WORKLOOP_API_TOKEN")); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
 }
 
 // createCmd implements `workloop create <kind> [flags]` — the chat-as-tool

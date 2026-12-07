@@ -111,6 +111,9 @@ Web 只通过 `WORKLOOP_SERVER_URL` / Next rewrite 访问 daemon，不在本地�
 | `WORKLOOP_DB` | 单独覆盖 SQLite 路径 | `$WORKLOOP_HOME/workloop.db` |
 | `WORKLOOP_SERVER_URL` | CLI/机器端访问 daemon 的地址 | `http://127.0.0.1:47813` |
 | `WORKLOOP_GOAL_ID` / `WORKLOOP_RUN_ID` / `WORKLOOP_AGENT_ID` | 当前 run 上下文，由 daemon 注入 | 无 |
+| `WORKLOOP_API_TOKEN` | chat 子进程的 scoped 控制面凭据，由 daemon 注入；steward 可执行平台操作，普通 chat 只能读自己的 run 历史 | 无（loopback 无认证部署可不签发） |
+| `WORKLOOP_STEWARD_PROMPT` | 部署预置的管家 prompt 追加段，在 chat 打开时读取，不写 DB | 无 |
+| `WORKLOOP_STEWARD_PROMPT_FILE` | 同上，从文件读取；与 `WORKLOOP_STEWARD_PROMPT` 同时存在时两段按文件→环境变量顺序拼接 | 无 |
 | `WORKLOOP_TOKEN` | 机器端上报/回调令牌 | 无 |
 | `WORKLOOP_GIT_URL` / `WORKLOOP_GIT_CREDENTIALS` / `WORKLOOP_DEFAULT_BRANCH` | 机器端 git 上下文 | 无 |
 | `WORKLOOP_ISSUE_REPO` / `WORKLOOP_ISSUE_NUMBER` / `WORKLOOP_SOURCE_KIND` | issue / PR 触发上下文 | 无 |

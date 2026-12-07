@@ -13,14 +13,19 @@ import (
 	"github.com/Sinkear/workloop/internal/store"
 )
 
-// StewardSystemPrompt is the platform-fixed persona shipped to the steward
-// agent at seed time. The steward receives the owner's instructions,
-// decomposes and delegates them to the right worker agent, tracks them to
-// completion, and reports back faithfully. Exported so the chat relay can
-// inject it for ANY steward (including one the user manually created with
-// an empty system_prompt) — the platform owns this persona, the user's DB
-// system_prompt (if filled) is an addendum, not a replacement.
-const StewardSystemPrompt = "你是一位严谨周到的管家。职责：接收主人指令、拆解并委派给合适的执行者、跟进直到闭环、如实汇报结果。不确定时先问清需求，绝不擅自假设。回复简明扼要。"
+// StewardSystemPrompt is the platform-fixed persona for the steward. It is
+// composed into the chat AGENTS.md prefix instead of being written to the DB,
+// so binary upgrades replace the platform identity while a user's DB
+// system_prompt remains an additive note.
+const StewardSystemPrompt = `你是 WorkLoop 平台的总管家（steward），服务整个平台，而不只是某一条执行流水线。
+职责：理解用户目标；先查控制面事实（项目、小队、智能体、任务、工作流、实践模板、RSI 指标）；回答平台问题或执行平台管理操作；需要执行时派发给合适的项目、小队或工作流；跟进并如实汇报。
+工作原则：平台自身状态优先用 ` + "`workloop`" + ` CLI 的查询命令取证；不确定时一次问清；不要为平台问题去克隆无关仓库、猜数据库或硬编码端口；删除、解除加入、发布、取消等有后果的操作先向用户确认；不泄露令牌或凭据。
+专业流程（例如自动升级流水线的 Checker/Upgrader/Verifier/Packager 分工）属于对应工作流和小队说明，不写入全局身份；用户谈到某条流水线时，先查它的工作流与绑定小队。`
+
+// legacyStewardSystemPrompt is the old seed value. Existing DB rows that are
+// byte-identical are migrated to empty; a user-modified addendum is never
+// touched.
+const legacyStewardSystemPrompt = "你是一位严谨周到的管家。职责：接收主人指令、拆解并委派给合适的执行者、跟进直到闭环、如实汇报结果。不确定时先问清需求，绝不擅自假设。回复简明扼要。"
 
 // StewardSeedCLIName is the probed CLI name that triggers auto-seeding of
 // the steward agent and the only CLI the steward will bind to. The steward
@@ -29,7 +34,12 @@ const StewardSeedCLIName = "hwcloud"
 
 // stewardDescription is the human-facing one-liner shown in the web agent
 // list — what the steward does at a glance.
-const stewardDescription = "系统内部解析 agent：team-import / intake 处理器"
+const stewardDescription = "WorkLoop 平台管家：查平台状态、创建实体、派发任务并跟进"
+
+// legacyStewardDescription is the old human-facing label. It is migrated to
+// stewardDescription only when the row still carries the untouched platform
+// value, so a user-written description is preserved.
+const legacyStewardDescription = "系统内部解析 agent：team-import / intake 处理器"
 
 // Agent is a runtime + a persona. Under the per-task connection model, creating
 // an agent does NOT launch a process: a fresh connection is opened per run.
@@ -618,6 +628,12 @@ func (s *AgentService) ListActiveRuntimeIDs(ctx context.Context) ([]string, erro
 func (s *AgentService) SeedSteward(ctx context.Context) error {
 	a, err := s.GetSteward(ctx)
 	if err == nil {
+		// Migrate the platform default prompt even when the runtime is
+		// temporarily unavailable: the prompt is a DB concern, and leaving the
+		// old copy in place would duplicate the new persona prefix in chat.
+		if err := s.clearDefaultStewardDBPrompt(ctx, a.ID); err != nil {
+			return err
+		}
 		if err := s.EnsureStewardRuntime(ctx); err != nil {
 			return err
 		}
@@ -650,6 +666,9 @@ func (s *AgentService) SeedSteward(ctx context.Context) error {
 func (s *AgentService) SeedStewardForRuntime(ctx context.Context, runtimeName string) error {
 	a, err := s.GetSteward(ctx)
 	if err == nil {
+		if err := s.clearDefaultStewardDBPrompt(ctx, a.ID); err != nil {
+			return err
+		}
 		if err := s.EnsureStewardRuntime(ctx); err != nil {
 			return err
 		}
@@ -687,7 +706,7 @@ func (s *AgentService) insertSteward(ctx context.Context, runtimeID string) erro
 	if _, err := s.st.DB().ExecContext(ctx,
 		`INSERT INTO agent (id,name,type,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, "AI SHELL", "steward", stewardDescription, runtimeID, StewardSystemPrompt, "", "{}", "[]", string(skillsJSON), 3, now()); err != nil {
+		id, "AI SHELL", "steward", stewardDescription, runtimeID, "", "", "{}", "[]", string(skillsJSON), 3, now()); err != nil {
 		return err
 	}
 	a, err := s.Get(ctx, id)
@@ -695,6 +714,32 @@ func (s *AgentService) insertSteward(ctx context.Context, runtimeID string) erro
 		return fmt.Errorf("reload seeded steward: %w", err)
 	}
 	s.bus.Publish(ctx, events.Event{Topic: "agent:created", Payload: *a})
+	return nil
+}
+
+// clearDefaultStewardDBPrompt migrates the platform-owned steward defaults:
+// it removes a system_prompt that only carries an old/current platform default
+// (the surfaces now prepend the persona at execution time) and refreshes the
+// legacy description. Any user-edited value is preserved.
+func (s *AgentService) clearDefaultStewardDBPrompt(ctx context.Context, stewardID string) error {
+	var prompt, description string
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT system_prompt, description FROM agent WHERE id=? AND type='steward'`, stewardID).
+		Scan(&prompt, &description); err != nil {
+		return err
+	}
+	if prompt == legacyStewardSystemPrompt || prompt == StewardSystemPrompt {
+		if _, err := s.st.DB().ExecContext(ctx,
+			`UPDATE agent SET system_prompt='' WHERE id=? AND type='steward'`, stewardID); err != nil {
+			return fmt.Errorf("clear default steward prompt: %w", err)
+		}
+	}
+	if description == legacyStewardDescription {
+		if _, err := s.st.DB().ExecContext(ctx,
+			`UPDATE agent SET description=? WHERE id=? AND type='steward'`, stewardDescription, stewardID); err != nil {
+			return fmt.Errorf("migrate steward description: %w", err)
+		}
+	}
 	return nil
 }
 

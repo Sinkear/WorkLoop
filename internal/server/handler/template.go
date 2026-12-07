@@ -79,6 +79,24 @@ func (h *Handlers) refreshTemplates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out, err)
 }
 
+// clearTemplateApplied removes a template's “已加入” badge without deleting
+// the copy the apply created. It is the supported “revert the badge” path:
+// the frontend disables apply while a badge exists, so without this the user
+// is stuck when a legacy/derived badge points at a still-existing project.
+func (h *Handlers) clearTemplateApplied(w http.ResponseWriter, r *http.Request) {
+	if h.Templates == nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("template service not configured"))
+		return
+	}
+	kind := r.PathValue("kind")
+	id := r.PathValue("id")
+	if err := h.Templates.ClearApplied(r.Context(), kind, id); err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "kind": kind, "id": id}, nil)
+}
+
 // applySquadTemplate applies a squad template: agents → squad → members.
 func (h *Handlers) applySquadTemplate(w http.ResponseWriter, r *http.Request) {
 	if h.TemplateApply == nil {

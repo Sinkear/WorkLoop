@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sinkear/workloop/internal/authscope"
 	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/service"
 	"github.com/Sinkear/workloop/internal/store"
@@ -221,5 +222,90 @@ func TestNormalizeAllowedOrigins(t *testing.T) {
 		if got, err := normalizeAllowedOrigins(in); err == nil {
 			t.Errorf("normalizeAllowedOrigins(%q) = %q, want error", in, got)
 		}
+	}
+}
+
+// TestScopedTokenRedactsPlatformSecrets: a chat-scoped credential may read
+// platform state, but responses must not leak agent env/system prompts or
+// repository credentials. The full worker credential still sees them.
+func TestScopedTokenRedactsPlatformSecrets(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+
+	rt, err := service.NewRuntimeService(st).Create(ctx, service.Runtime{Name: "rt-scoped", MachineID: "m1"})
+	if err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	agentSvc := service.NewAgentService(st, events.NewBus())
+	agent, err := agentSvc.Create(ctx, service.Agent{
+		Name:          "ops",
+		RuntimeID:     rt.ID,
+		SystemPrompt:  "PRIVATE PERSONA",
+		Env:           map[string]string{"SECRET_TOKEN": "super-secret"},
+		MaxConcurrent: 1,
+	})
+	if err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	domainSvc := service.NewDomainService(st, events.NewBus())
+	dom, err := domainSvc.Create(ctx, service.Domain{
+		Name:           "repo",
+		GitURL:         "https://example.com/repo.git",
+		GitCredentials: "ghp_private",
+		WebhookSecret:  "whsec_private",
+	})
+	if err != nil {
+		t.Fatalf("seed domain: %v", err)
+	}
+
+	h := &Handlers{Agent: agentSvc, Domain: domainSvc}
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	scoped := authscope.WithClaims(ctx, authscope.Claims{
+		AgentID: agent.ID, ChatID: "chat-1", Scope: authscope.ScopeSteward,
+	})
+
+	getScoped := func(path string, out any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(scoped)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d, body %s", path, rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+	}
+	var agents []service.Agent
+	getScoped("/agents", &agents)
+	if len(agents) != 1 || agents[0].SystemPrompt != "" || len(agents[0].Env) != 0 {
+		t.Fatalf("scoped agent list leaked secrets: %+v", agents)
+	}
+	var domains []service.Domain
+	getScoped("/domains", &domains)
+	if len(domains) != 1 || domains[0].GitCredentials != "" || domains[0].WebhookSecret != "" {
+		t.Fatalf("scoped domain list leaked credentials: %+v", domains)
+	}
+
+	// The full worker credential (no scoped claims) keeps the complete view.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unscoped GET /agents: status %d", rec.Code)
+	}
+	var full []service.Agent
+	if err := json.Unmarshal(rec.Body.Bytes(), &full); err != nil {
+		t.Fatalf("decode full agents: %v", err)
+	}
+	if len(full) != 1 || full[0].SystemPrompt != "PRIVATE PERSONA" || full[0].Env["SECRET_TOKEN"] != "super-secret" {
+		t.Fatalf("full-credential response must keep secrets: %+v", full)
+	}
+	if dom.GitCredentials == "" {
+		t.Fatal("seed domain lost credentials before the request")
 	}
 }

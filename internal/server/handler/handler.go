@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sinkear/workloop/internal/authscope"
 	"github.com/Sinkear/workloop/internal/daemon"
 	"github.com/Sinkear/workloop/internal/issue"
 	"github.com/Sinkear/workloop/internal/logging"
@@ -284,6 +285,10 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /templates/projects/{id}/apply", h.applyProjectTemplate)
 	mux.HandleFunc("POST /templates/agents/{id}/apply", h.applyAgentTemplate)
 	mux.HandleFunc("POST /templates/workflows/{id}/apply", h.applyWorkflowTemplate)
+	// 解除加入: clear the “已加入” badge without deleting the produced copy.
+	// The record + detach tombstone live in app_settings; the handler never
+	// touches the entity itself.
+	mux.HandleFunc("DELETE /templates/{kind}/{id}/applied", h.clearTemplateApplied)
 	mux.HandleFunc("POST /templates/import/preview", h.previewTemplateImport)
 	mux.HandleFunc("POST /templates/import", h.importTemplate)
 	mux.HandleFunc("POST /intake", h.sendIntake)
@@ -418,11 +423,45 @@ func (h *Handlers) createAgent(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handlers) listAgents(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Agent.List(r.Context())
+	if err == nil && scopedRequest(r) {
+		for i := range out {
+			redactAgentSecrets(&out[i])
+		}
+	}
 	writeJSON(w, out, err)
 }
 func (h *Handlers) getAgent(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Agent.Get(r.Context(), r.PathValue("id"))
+	if err == nil && scopedRequest(r) {
+		redactAgentSecrets(out)
+	}
 	writeJSON(w, out, err)
+}
+
+// scopedRequest reports whether the request authenticated with a chat-scoped
+// token instead of the full worker credential. Scoped tokens are for the
+// steward's platform CLI; they must not read agent env/system prompts or
+// repository credentials even though the route surface is read-only.
+func scopedRequest(r *http.Request) bool {
+	_, ok := authscope.ClaimsFromContext(r.Context())
+	return ok
+}
+
+func redactAgentSecrets(a *service.Agent) {
+	if a == nil {
+		return
+	}
+	a.SystemPrompt = ""
+	a.Env = map[string]string{}
+	a.McpServers = nil
+}
+
+func redactDomainSecrets(d *service.Domain) {
+	if d == nil {
+		return
+	}
+	d.GitCredentials = ""
+	d.WebhookSecret = ""
 }
 
 // agentHistory returns the agent's past runs joined to their goals — the
@@ -970,6 +1009,11 @@ func (h *Handlers) createDomain(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handlers) listDomains(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Domain.List(r.Context())
+	if err == nil && scopedRequest(r) {
+		for i := range out {
+			redactDomainSecrets(&out[i])
+		}
+	}
 	writeJSON(w, out, err)
 }
 
@@ -1269,6 +1313,9 @@ func (h *Handlers) getIntakeResult(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) getDomain(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Domain.Get(r.Context(), r.PathValue("id"))
+	if err == nil && scopedRequest(r) {
+		redactDomainSecrets(out)
+	}
 	writeJSON(w, out, err)
 }
 func (h *Handlers) deleteDomain(w http.ResponseWriter, r *http.Request) {

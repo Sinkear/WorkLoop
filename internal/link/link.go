@@ -372,6 +372,11 @@ type RunDispatchParams struct {
 	// Persona material: the executor merges it into the workdir's
 	// AGENTS.md at spawn. The Prompt is the TASK and nothing else.
 	RunProfile string `json:"run_profile,omitempty"`
+	// PersonaPrefix is the platform-owned identity prepended before the
+	// agent's DB persona (pushed by config.push) and RunProfile. The daemon
+	// sets it for stewards so every run — chat, digest, intake — carries the
+	// current platform persona even though the DB system_prompt is empty.
+	PersonaPrefix string `json:"persona_prefix,omitempty"`
 	// PriorSessionID/PriorWorkDir: the (session, workdir) a previous
 	// WRITABLE run of the same goal (or sub-goal) recorded — the
 	// multica-style resume pointer. The executor resumes the session only
@@ -427,6 +432,14 @@ type ChatOpenParams struct {
 	// path's buildRunProfile), so the brief rides the AGENTS.md file the
 	// runtime loads natively. Empty = no brief (persona only).
 	ChatBrief string `json:"chat_brief,omitempty"`
+	// PersonaPrefix is prepended to the agent's DB persona before the chat
+	// brief. The daemon uses it for platform-owned steward identity + the
+	// deployment preset, so those survive upgrades without rewriting the DB.
+	PersonaPrefix string `json:"persona_prefix,omitempty"`
+	// APIToken is a scoped credential for remote chat CLI calls. It is signed
+	// from the daemon's worker token and restricted to the CLI's platform
+	// routes; empty on a loopback/no-auth deployment.
+	APIToken string `json:"api_token,omitempty"`
 	// McpServers are the agent's configured EXTRA MCP servers — the SAME
 	// source as the run path's RunDispatchParams.McpServers (agent.mcp_servers
 	// JSON, read by daemon.extraMcpServers). The run path injects them at ACP

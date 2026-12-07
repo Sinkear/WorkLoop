@@ -241,6 +241,13 @@ const (
 	BuiltinSkillSyncID    = "6f3a8e2d91c4b7f0a5e1d3c8b9a2f647"
 	BuiltinSkillSyncName  = "workloop-skill-sync"
 	BuiltinSkillSyncTitle = "Skill 同步仓库"
+
+	// BuiltinPlatformID is the stable skill id of the platform-state skill:
+	// it teaches the steward to answer platform questions from the control
+	// plane (templates/applied badges/RSI/goals/squads) via the workloop CLI.
+	BuiltinPlatformID    = "5b8e2c7a4d1f9e6b3a0c8d5f2e7b1a94"
+	BuiltinPlatformName  = "workloop-platform"
+	BuiltinPlatformTitle = "平台状态与管家操作"
 )
 
 // EnsureBuiltin installs or refreshes one platform-shipped skill: the row is
