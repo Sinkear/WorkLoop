@@ -663,16 +663,30 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 				defer chatWriteMu.Unlock()
 				return conn.WriteMessage(websocket.TextMessage, b)
 			},
-			func() {
+			func(reason string) {
 				// The machine side ended the chat (CLI exited) or the machine
 				// link dropped. Send a real 1011 close frame with a reason the
 				// browser UI can show — conn.Close() alone is a bare TCP FIN,
 				// which surfaces as an unexplained 1005/1006.
+				if reason == "" {
+					reason = "machine closed the chat (CLI exited or machine offline)"
+				}
 				_ = conn.WriteControl(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "machine closed the chat (CLI exited or machine offline)"),
+					websocket.FormatCloseMessage(websocket.CloseInternalServerErr, chatCloseReason("", fmt.Errorf("%s", reason))),
 					time.Now().Add(chatWriteWait))
 				_ = conn.Close()
 			})
+		if entry == nil {
+			// The machine closed the chat between registration and sink
+			// binding; the entry was already consumed. Do not enter the read
+			// loop without a sink — that leaves the browser socket open with
+			// every frame answered "unknown chat".
+			logging.Infof("chat: %s closed before the web sink was bound", chatID)
+			_ = conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "chat closed before the web socket was bound"),
+				time.Now().Add(chatWriteWait))
+			return
+		}
 		defer s.d.CloseChat(chatID, entry)
 		// Web → machine: one ACP frame per text message.
 		for {

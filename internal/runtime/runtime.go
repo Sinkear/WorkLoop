@@ -42,6 +42,10 @@ type Spec struct {
 	// whose daemon was started from build/ would write files THERE instead
 	// of the goal's worktree).
 	Cwd string // stdio only
+	// CgroupFD places the child in a pre-created cgroup v2 (Linux, clone3
+	// CLONE_INTO_CGROUP). 0 = no cgroup. The caller owns the fd; the kernel
+	// duplicates it for the child.
+	CgroupFD int // stdio only
 }
 
 // Open opens a transport connection per the spec and returns a bare Conn.
@@ -80,6 +84,10 @@ func openStdio(ctx context.Context, spec Spec, taskEnv []string) (proto.Conn, er
 	// EOF and a cancelled run (idle watchdog / approval cut) sits 'running'
 	// forever (a live approval-cut hang). Same discipline as terminal.go.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if spec.CgroupFD > 0 {
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = spec.CgroupFD
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return proto.Conn{}, fmt.Errorf("runtime stdio: stdin pipe: %w", err)
@@ -92,6 +100,14 @@ func openStdio(ctx context.Context, spec Spec, taskEnv []string) (proto.Conn, er
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		return proto.Conn{}, fmt.Errorf("runtime stdio: start %q: %w", spec.Executable, err)
+	}
+	var waitOnce sync.Once
+	var waitErr error
+	wait := func() error {
+		waitOnce.Do(func() {
+			waitErr = cmd.Wait()
+		})
+		return waitErr
 	}
 	closeFn := func() error {
 		if wc, ok := stdin.(io.WriteCloser); ok {
@@ -111,7 +127,7 @@ func openStdio(ctx context.Context, spec Spec, taskEnv []string) (proto.Conn, er
 			// directly so Wait returns even if the group was re-parented.
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			_ = wait()
 		}
 		return nil
 	}
@@ -119,7 +135,7 @@ func openStdio(ctx context.Context, spec Spec, taskEnv []string) (proto.Conn, er
 	// lazily on failure for diagnostics; it's a bytes.Buffer so concurrent
 	// reads/writes on the buffer are NOT safe, but the run is single-writer
 	// (the subprocess) single-reader (the backend, post-turn) so it's fine.
-	return proto.Conn{R: stdout, W: stdin, Close: closeFn, Stderr: &stderrBuf}, nil
+	return proto.Conn{R: stdout, W: stdin, Close: closeFn, Stderr: &stderrBuf, Wait: wait}, nil
 }
 
 // wsRW adapts a gorilla/websocket.Conn to an io.Reader/io.Writer pair. A
