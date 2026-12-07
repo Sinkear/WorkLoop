@@ -8,13 +8,13 @@ WorkLoop 已经有完整的模板消费链路：从 Git 仓库读取 `registry.y
 
 | 能力 | 位置 |
 | --- | --- |
-| 模板仓库 | 默认 `https://gitcode.com/Wing-Jason/workloop-templates.git`，分支 `main` |
+| 模板仓库 | 默认 `https://gitcode.com/Sinkear/workloop-case.git`，分支 `main`（首次启动自动写入；已配置时以 `platform.template_repo` 为准） |
 | 覆盖仓库 | `app_settings` 的 `platform.template_repo`，值为 `{"git_url":"...","branch":"main"}` |
 | 缓存 | `app_settings` 的 `platform.template_cache` |
-| 模板类型 | `agent-template`、`squad-template`、`project-template` |
-| 仓库结构 | `registry.yaml`、`agents/*.yaml`、`squads/*.yaml`、`projects/*.yaml`、`skills/<name>/` |
-| Web | `/templates` 页面：列表、详情、刷新、apply |
-| API | `GET /templates`、`GET /templates/{kind}/{id}`、`POST /templates/refresh`、`POST /templates/{squads|projects|agents}/{id}/apply` |
+| 模板类型 | `agent-template`、`squad-template`、`project-template`、`workflow-template` |
+| 仓库结构 | `registry.yaml`、`agents/*.yaml`、`squads/*.yaml`、`projects/*.yaml`、`cases/<case>/workflow.yaml`、`skills/<name>/` |
+| Web | 项目 / 小队 / 工作流页的「实践」段：实践源、刷新、应用 |
+| API | `GET /templates`、`GET /templates/{kind}/{id}`、`PUT /templates/repo`、`POST /templates/refresh`、`POST /templates/{squads|projects|agents|workflows}/{id}/apply`、`POST /templates/import[/preview]` |
 
 模板只能表达**定义**，不能带走运行中的 goal 历史、run 记录、聊天记录。这是有意的：模板是可复用的起点，不是数据库快照。
 
@@ -150,9 +150,9 @@ curl -X POST http://127.0.0.1:${DAEMON_PORT:-47813}/templates/refresh \
   -d '{"token":"<私有仓库 token，公开仓库可省略>"}'
 ```
 
-之后 Web 的 `/templates` 页面就会列出你的模板。私有仓库的 token 只在 refresh 时使用，不会写进模板。
+之后项目 / 小队 / 工作流页的「实践」段就会列出你的模板。私有仓库的 token 只在 refresh 时使用，不会写进模板。
 
-> 目前没有专门的“模板仓库设置”UI；`platform.template_repo` 是 `app_settings` 里的 JSON。上面这段 SQL 是当前最直接的配置方式。
+> 也可以不写 SQL：在任一实践段点「实践源」填仓库地址与分支，保存后立即刷新。首次启动且未配置时会自动写入默认案例仓 `https://gitcode.com/Sinkear/workloop-case.git`（已配置时以你的 `platform.template_repo` 为准）。
 
 ## 5. 一个可复用的工作流模板长什么样
 
@@ -191,4 +191,4 @@ curl -X POST http://127.0.0.1:${DAEMON_PORT:-47813}/templates/projects/job-env-u
 
 ## 7. 一句话总结
 
-可以。先用 `workloop-daemon export-template` 把现有 squad/project 导出成 YAML，review 掉硬编码 ID 和密钥，提交到自己的模板仓库，把 `platform.template_repo` 指过去，之后就能在 `/templates` 里一键复用。
+可以。先用 `workloop-daemon export-template` 把现有 squad/project 导出成 YAML，review 掉硬编码 ID 和密钥，提交到自己的模板仓库，把 `platform.template_repo` 指过去，之后就能在项目 / 小队 / 工作流页的「实践」段一键复用。
