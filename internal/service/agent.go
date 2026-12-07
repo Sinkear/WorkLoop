@@ -718,9 +718,9 @@ func stewardBuiltinSkillIDs() []string {
 }
 
 // stewardBuiltinSkillExclusions lists builtin skills that are NOT
-// auto-attached to the steward. Empty today; the historical VOD exclusion
-// ("chat runs have no goal source") was lifted when the steward CLI
-// appendix taught report submission.
+// auto-attached to the steward. Empty today: every builtin is attached, and
+// intents that need a goal context (VOD) are handled by the steward brief,
+// which routes them to the skill and tells it to hand over a draft in chat.
 var stewardBuiltinSkillExclusions = map[string]bool{}
 
 // ensureStewardBuiltinSkills attaches the platform's built-in skills to a

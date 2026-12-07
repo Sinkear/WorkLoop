@@ -82,14 +82,36 @@ type queuedFrame struct {
 // short enough to sit inside the web client's initialize budget (45s).
 var chatOpenTimeout = 10 * time.Second
 
+// chatSkills resolves the agent's selected skill ids (agent.skills JSON) to the
+// names/titles/descriptions the chat brief routes on. Order is the
+// selection order; an id that no longer exists is skipped (the machine push
+// would have dropped it too). A malformed/empty skills JSON yields nil.
+func (d *Daemon) chatSkills(ctx context.Context, skillsJSON string) []chatSkill {
+	var ids []string
+	if err := json.Unmarshal([]byte(skillsJSON), &ids); err != nil {
+		return nil
+	}
+	out := make([]chatSkill, 0, len(ids))
+	for _, id := range ids {
+		var s chatSkill
+		err := d.st.DB().QueryRowContext(ctx,
+			`SELECT name, title, description FROM skill WHERE id=?`, id).
+			Scan(&s.Name, &s.Title, &s.Description)
+		if err == nil && s.Name != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // OpenChatForAgent validates the agent's machine and spawns the
 // machine-side chat (the CLI process + ACP connection). Returns the chat id.
 func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, error) {
-	var machineID, argsJSON, envJSON, agentName, agentType string
+	var machineID, argsJSON, envJSON, agentName, agentType, skillsJSON string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT r.machine_id, r.args, r.env, a.name, a.type
+		`SELECT r.machine_id, r.args, r.env, a.name, a.type, a.skills
 		 FROM agent a JOIN runtime r ON r.id = a.runtime_id WHERE a.id=?`,
-		agentID).Scan(&machineID, &argsJSON, &envJSON, &agentName, &agentType); err != nil {
+		agentID).Scan(&machineID, &argsJSON, &envJSON, &agentName, &agentType, &skillsJSON); err != nil {
 		return "", fmt.Errorf("unknown agent")
 	}
 	if machineID == "" {
@@ -106,6 +128,13 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	if rtEnv == nil {
 		rtEnv = map[string]string{}
 	}
+	// Skills directory: resolve the runtime's PROJECT-level skills dir from the
+	// machine's probe report (the CLI knowledge lives in the probe table, the
+	// daemon reads it back). The SAME value rides ChatOpenParams so the machine
+	// stages the skills where the runtime actually loads them, and the brief
+	// tells the model the real path instead of a hardcoded ".claude/skills".
+	// Empty = not probed; the machine falls back to its own mapping.
+	skillsDir := d.projectSkillsDirFor(ctx, machineID, args)
 	// MCP: reuse the run path's reader (extraMcpServers, daemon.go) so chat
 	// and run share one source of truth for agent.mcp_servers. The machine
 	// injects these into the ACP session/new frame (chat has no run token, so
@@ -119,7 +148,7 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	// persona). The DB system_prompt (if the user filled it) is still staged
 	// by the machine as the AGENTS.md persona and appears BEFORE this brief —
 	// it acts as a user-supplied addendum, not a replacement.
-	chatBrief := buildChatBrief(agentName, agentType == "steward")
+	chatBrief := buildChatBrief(agentName, agentType == "steward", d.chatSkills(ctx, skillsJSON), skillsDir)
 	if agentType == "steward" {
 		chatBrief = service.StewardSystemPrompt + "\n\n" + chatBrief + stewardChatBriefAppendix()
 	}
@@ -138,6 +167,7 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 		Env:        rtEnv,
 		McpServers: mcpServers,
 		ChatBrief:  chatBrief,
+		SkillsDir:  skillsDir,
 		// Cwd is omitted — the MACHINE resolves its own chat directory
 		// (~/.workloop/chat/<agentID>/); the path is machine-local.
 	}, &res); err != nil {
