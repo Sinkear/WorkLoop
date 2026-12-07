@@ -252,3 +252,43 @@ func TestPersistEventWSBroadcastTextStreams(t *testing.T) {
 		t.Fatalf("broadcast text must carry the chunk, got %q %q", b1.Text, b2.Text)
 	}
 }
+
+// TestPersistEventTokenAccounting: usage_update accumulates context
+// occupancy into tokens_est (the fallback for agents that never report
+// exact prompt totals), while EventTokens overwrites the exact end-turn
+// counters on the run. Both are run attributes, not chat messages.
+func TestPersistEventTokenAccounting(t *testing.T) {
+	d, st, goalID, agentID := seedCtx(t)
+	ctx := context.Background()
+	runID := insertTestRun(t, st, goalID, agentID)
+
+	d.persistEvent(ctx, runID, proto.Event{Type: proto.EventUsage, ContextUsed: 1000, ContextSize: 200000})
+	d.persistEvent(ctx, runID, proto.Event{Type: proto.EventUsage, ContextUsed: 1500, ContextSize: 200000})
+	if got := d.persistEvent(ctx, runID, proto.Event{Type: proto.EventTokens, TokensIn: 1200, TokensOut: 300, TokensTotal: 1500}); got.Type != "" {
+		t.Fatalf("token/usage events must not broadcast, got %q", got.Type)
+	}
+
+	var ctxUsed, ctxSize, est, tin, tout, total int
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT context_used,context_size,tokens_est,tokens_in,tokens_out,tokens_total FROM run WHERE id=?`, runID).
+		Scan(&ctxUsed, &ctxSize, &est, &tin, &tout, &total); err != nil {
+		t.Fatalf("query run usage: %v", err)
+	}
+	if ctxUsed != 1500 || ctxSize != 200000 {
+		t.Fatalf("latest context snapshot = %d/%d", ctxUsed, ctxSize)
+	}
+	if est != 2500 {
+		t.Fatalf("tokens_est = %d, want 1000+1500", est)
+	}
+	if tin != 1200 || tout != 300 || total != 1500 {
+		t.Fatalf("exact tokens = in %d out %d total %d", tin, tout, total)
+	}
+
+	var n int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_message WHERE run_id=?`, runID).Scan(&n); err != nil {
+		t.Fatalf("count chat_message: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("usage/token accounting must not create chat rows, got %d", n)
+	}
+}

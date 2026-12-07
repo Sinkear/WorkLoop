@@ -509,7 +509,7 @@ type RunClaimedParams struct {
 // Empty for non-tool events.
 type RunEvent struct {
 	Seq    int64  `json:"seq"`
-	Kind   string `json:"kind"` // message|thought|tool_use|tool_result
+	Kind   string `json:"kind"` // message|thought|tool_use|tool_result|usage|tokens
 	Text   string `json:"text,omitempty"`
 	Tool   string `json:"tool,omitempty"`
 	CallID string `json:"call_id,omitempty"`
@@ -520,6 +520,13 @@ type RunEvent struct {
 	ContextSize int     `json:"context_size,omitempty"`
 	CostUSD     float64 `json:"cost_usd,omitempty"`
 	Currency    string  `json:"currency,omitempty"`
+	// End-turn token accounting (kind="tokens"): the completed prompt's
+	// model-call totals. Absent means the agent did not report tokens.
+	TokensIn      int `json:"tokens_in,omitempty"`
+	TokensOut     int `json:"tokens_out,omitempty"`
+	TokensThought int `json:"tokens_thought,omitempty"`
+	TokensCached  int `json:"tokens_cached,omitempty"`
+	TokensTotal   int `json:"tokens_total,omitempty"`
 }
 
 // RunEventBatchParams is the run.event_batch notification (machine →

@@ -159,6 +159,14 @@ func Open(path string) (*Store, error) {
 		// repo-relative dirty/changed list captured when a writable run is cut
 		// or fails before commit. '' = old rows / no capture.
 		`ALTER TABLE run ADD COLUMN worktree_snapshot TEXT NOT NULL DEFAULT ''`,
+		// Token accounting for the Loop 工作台 cost page (2026-12): exact
+		// end-turn counters when the agent reports PromptResponse.usage, plus
+		// an accumulated context-occupancy estimate for agents that only
+		// emit usage_update.used. See schema.sql for the semantics.
+		`ALTER TABLE run ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run ADD COLUMN tokens_total INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run ADD COLUMN tokens_est INTEGER NOT NULL DEFAULT 0`,
 		// Workflow ownership (Phase B, WEB-IA-REDESIGN.md D1/D5): a squad's
 		// default workflow id. '' = none → tasks auto-decompose. New column
 		// only; the blueprint table rebuild above lives outside this loop.

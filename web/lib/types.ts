@@ -411,8 +411,10 @@ export interface Run {
   // Latest cumulative ACP usage snapshot (0 = runtime never reported usage).
   context_used: number;
   context_size: number;
-  cost_usd: number;
-  cost_currency: string;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_total: number;
+  tokens_est: number;
 }
 
 export interface Comment {
@@ -1510,9 +1512,10 @@ export interface TrainingLoop {
   created_at: string;
 }
 
-// 成本页一行 = 一个任务（goal）的用量归因。cost_usd 是各 session 最新累计
-// 成本之和；context_used/size 取填充率最高的那个 session；0/0 且
-// has_usage=false 表示运行时从未上报（不是免费）。
+// 成本页一行 = 一个任务（goal）的用量归因。tokens_used 是 token 总量（精确
+// 上报优先，缺省按模型调用上下文占用累加估算，tokens_estimated=true 表示含
+// 估算）；context_used/size 取填充率最高的那个 session；0/0 且
+// has_usage=false 表示运行时从未上报（不是 0 消耗）。
 export interface TaskUsage {
   goal_id: string;
   goal_title: string;
@@ -1521,8 +1524,10 @@ export interface TaskUsage {
   domain_id: string;
   run_count: number;
   sessions: number;
-  cost_usd: number;
-  cost_currency: string;
+  tokens_used: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_estimated: boolean;
   context_used: number;
   context_size: number;
   context_pct: number;

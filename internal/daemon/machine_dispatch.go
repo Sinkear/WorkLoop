@@ -443,7 +443,9 @@ func (d *Daemon) IngestRunEvents(ctx context.Context, mid string, p link.RunEven
 
 	for _, ev := range p.Events {
 		pev := proto.Event{Type: proto.EventType(ev.Kind), Text: ev.Text, Tool: ev.Tool, CallID: ev.CallID, Input: ev.Input, Output: ev.Output,
-			ContextUsed: ev.ContextUsed, ContextSize: ev.ContextSize, CostUSD: ev.CostUSD, Currency: ev.Currency}
+			ContextUsed: ev.ContextUsed, ContextSize: ev.ContextSize, CostUSD: ev.CostUSD, Currency: ev.Currency,
+			TokensIn: ev.TokensIn, TokensOut: ev.TokensOut, TokensThought: ev.TokensThought,
+			TokensCached: ev.TokensCached, TokensTotal: ev.TokensTotal}
 		broadcast := d.persistEvent(ctx, p.RunID, pev)
 		// persistEvent returns a zero event when the update was an
 		// aggregated tool-accumulation chunk (already broadcast on its first

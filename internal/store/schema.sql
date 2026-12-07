@@ -416,6 +416,15 @@ CREATE TABLE IF NOT EXISTS run (
     context_size       INTEGER NOT NULL DEFAULT 0,
     cost_usd           REAL NOT NULL DEFAULT 0,
     cost_currency      TEXT NOT NULL DEFAULT '',
+    -- Token accounting for the cost page. tokens_in/out are end-turn
+    -- counters an agent reports on PromptResponse.usage (ACP draft RFD);
+    -- tokens_est accumulates usage_update.used, i.e. each model call's
+    -- context occupancy, for agents (e.g. dsh) that never report exact
+    -- prompt totals. tokens_est is an estimate, never a bill.
+    tokens_in          INTEGER NOT NULL DEFAULT 0,
+    tokens_out         INTEGER NOT NULL DEFAULT 0,
+    tokens_total       INTEGER NOT NULL DEFAULT 0,
+    tokens_est         INTEGER NOT NULL DEFAULT 0,
     -- P0-1 (决策 6-11): stamped INSIDE the reconcile transaction when the
     -- run's terminal outcome was reconciled. '' = terminal-but-unreconciled
     -- (daemon crash between the terminal UPDATE and the reconcile tx) — the

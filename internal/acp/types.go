@@ -324,6 +324,26 @@ type PromptRequest struct {
 type PromptResponse struct {
 	Meta       map[string]any `json:"_meta,omitempty"`
 	StopReason StopReason     `json:"stopReason"`
+	// Usage is the end-turn token accounting an agent MAY attach (ACP
+	// "End-Turn Token Usage" RFD). It is optional and still a draft, so
+	// absent means "the agent did not report tokens", never zero tokens.
+	// Unlike usage_update.used (context occupancy), these counters describe
+	// the completed prompt's model calls.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage is end-turn token accounting (draft ACP RFD). Agents that send it
+// report the prompt turn's model-call totals; the exact per-turn vs
+// cumulative semantics are still under discussion in ACP, so callers must
+// treat it as "reported", not recomputed.
+type Usage struct {
+	Meta              map[string]any `json:"_meta,omitempty"`
+	InputTokens       int            `json:"inputTokens"`
+	OutputTokens      int            `json:"outputTokens"`
+	ThoughtTokens     int            `json:"thoughtTokens,omitempty"`
+	CachedReadTokens  int            `json:"cachedReadTokens,omitempty"`
+	CachedWriteTokens int            `json:"cachedWriteTokens,omitempty"`
+	TotalTokens       int            `json:"totalTokens"`
 }
 
 // StopReason indicates why a prompt turn ended.
