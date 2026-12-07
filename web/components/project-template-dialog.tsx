@@ -440,7 +440,10 @@ function PreviewBox({ spec }: { spec: ProjectTemplateSpec }) {
           <span>
             团队：{team.squad.name || "（未命名小队）"}
             （leader {team.squad.leader}
-            {team.squad.members?.length ? `，成员 ${team.squad.members.map((m) => m.name).join("、")}` : ""}）；会自动生成并发布一条默认工作流
+            {team.squad.members?.length ? `，成员 ${team.squad.members.map((m) => m.name).join("、")}` : ""}）；
+            {spec.workflow
+              ? `会应用并发布工作流「${spec.workflow}」，设为小队默认工作流`
+              : "会自动生成并发布一条默认工作流"}
           </span>
         </p>
       )}
@@ -458,6 +461,7 @@ const ACTION_LABELS: Record<string, string> = {
   created: "创建",
   updated: "更新",
   skipped: "跳过",
+  warning: "提醒",
   failed: "失败",
 };
 

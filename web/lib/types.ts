@@ -727,6 +727,7 @@ export interface ProjectTemplateSpec {
   repo?: TplRepoCreate; // absent = user supplies git_url
   domain: TplDomain;
   team?: SquadTemplateSpec; // optional agents+squad riding the project
+  workflow?: string; // workflow-template id applied to the team and published as its default
   goals?: TplGoal[];
   schedules?: TplSchedule[];
 }
