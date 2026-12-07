@@ -497,6 +497,15 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 			logging.Infof("machine: run %s: mark session: %v", p.RunID, err)
 		}
 	}
+	// Same handoff-cut rule as MarkSession (决策 6-6 延伸): onGoalAssigned may
+	// have already stamped the run 'cancelled' in the claim→register window,
+	// but the executor's snapshot is still the forensic record the successor
+	// needs — persist it BEFORE the status guard.
+	if kind != "processor" && p.WorktreeSnapshot != "" {
+		if err := d.runSvc.MarkWorktreeSnapshot(ctx, p.RunID, p.WorktreeSnapshot); err != nil {
+			logging.Infof("machine: run %s: mark worktree snapshot: %v", p.RunID, err)
+		}
+	}
 	if status != "running" {
 		logging.Infof("machine: run %s: late terminal report (%s) dropped — run is %s", p.RunID, p.Status, status)
 		return nil

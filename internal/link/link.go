@@ -601,11 +601,45 @@ type RunFinishedParams struct {
 	// resume pointer for the NEXT writable run of this goal/sub-goal.
 	SessionID string `json:"session_id,omitempty"`
 	WorkDir   string `json:"workdir,omitempty"`
+	// WorktreeSnapshot is the handoff forensics bundle (JSON, see
+	// WorktreeSnapshot) captured when a writable run is cut/fails before its
+	// changes are committed. Separate from Evidence: notify reads evidence
+	// for completed review cards, and WIP forensics has different semantics.
+	WorktreeSnapshot string `json:"worktree_snapshot,omitempty"`
 	// Artifacts: processor runs' FILE results (intake.json), uploaded
 	// from the machine — the platform reads structured side effects, never
 	// agent stdout (决策 5.3/§9).
 	Artifacts map[string]string `json:"artifacts,omitempty"`
 }
+
+// WorktreeSnapshot is the handoff snapshot payload shared by the execution
+// machine and the daemon (A-alternative + B, 决策 6-6 延伸 + 决策 4-4
+// revised). Paths are repo-RELATIVE — the previous owner's absolute workdir
+// stays on that machine and is never prompt material. The bundle records path
+// names + diff-stat numbers only; file contents are never read.
+type WorktreeSnapshot struct {
+	RunID        string                `json:"run_id"`
+	AgentID      string                `json:"agent_id"`
+	Branch       string                `json:"branch"`
+	HeadSHA      string                `json:"head_sha"`
+	DirtyFiles   []string              `json:"dirty_files"`
+	ChangedFiles []WorktreeChangedFile `json:"changed_files"`
+	Truncated    bool                  `json:"truncated"`
+	Error        string                `json:"error"`
+	CapturedAt   string                `json:"captured_at"`
+}
+
+// WorktreeChangedFile is one `git diff --numstat` entry: repo-relative path +
+// line counts. Binary files are recorded as 0/0.
+type WorktreeChangedFile struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Deleted int    `json:"deleted"`
+}
+
+// WorktreeSnapshotMaxBytes caps the serialized snapshot (transport + storage),
+// so a pathological path list cannot bloat the terminal report or the DB.
+const WorktreeSnapshotMaxBytes = 64 << 10
 
 // rpcMarshal marshals params, normalizing empty slices so they reach the
 // wire as [] rather than null (JSON-RPC consumers dislike null params).
