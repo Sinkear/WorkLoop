@@ -931,7 +931,7 @@ func (d *Daemon) onMachineOffline(_ context.Context, e events.Event) {
 	// machine — the next heartbeat restores DB status, but chat teardown
 	// is irreversible).
 	if machineID != "" && d.MachinePeer(machineID) == nil {
-		d.closeChatsForMachine(machineID)
+		d.closeChatsForMachine(machineID, "unregister")
 	}
 	if machineID == "" {
 		return
