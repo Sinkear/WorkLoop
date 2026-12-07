@@ -36,6 +36,7 @@ function NewGoalContent() {
 
   // 默认「项目」：第一次进来的人先建归属地，而不是先写一条任务（2026-12）。
   const [kind, setKind] = useState<CreateKind>("project");
+  const [kindTouched, setKindTouched] = useState(false);
   const [manual, setManual] = useState(false);
   const [initialProject, setInitialProject] = useState("");
   const [initialBlueprint, setInitialBlueprint] = useState("");
@@ -71,7 +72,7 @@ function NewGoalContent() {
       {
         key: "agent",
         label: "智能体",
-        desc: "公共执行者，绑定运行时和模型",
+        desc: "公共执行者，绑定运行时和模型；小队要先有它当负责人",
         done: (agents ?? []).length > 0,
         count: (agents ?? []).length,
         kind: "agent",
@@ -89,7 +90,7 @@ function NewGoalContent() {
       {
         key: "workflow",
         label: "工作流",
-        desc: "把流程沉淀成可发布版本，再给任务用",
+        desc: "把流程沉淀成可发布版本；新小队会自动带一条默认工作流",
         done: (blueprints ?? []).length > 0,
         count: (blueprints ?? []).length,
         kind: "workflow",
@@ -98,7 +99,7 @@ function NewGoalContent() {
       {
         key: "goal",
         label: "任务",
-        desc: "挂项目、选小队/工作流，开始干活",
+        desc: "挂项目、选小队/工作流，默认开自迭代",
         done: (goals ?? []).length > 0,
         count: (goals ?? []).length,
         kind: "goal",
@@ -106,6 +107,13 @@ function NewGoalContent() {
       },
     ],
     [domains, runtimes, agents, squads, blueprints, goals, machineUp, runtimeUp],
+  );
+
+  // 下一次默认类型：第一个还没就绪的创建步骤；全部就绪就落到「任务」。
+  // 这样创建完一个对象再回新建页时，不会永远弹回「项目」。
+  const nextKind = useMemo<CreateKind>(
+    () => steps.find((s) => !s.done && s.kind)?.kind ?? "goal",
+    [steps],
   );
 
   // 深链 + 再次点侧栏「新建」都靠 URL 说话：?kind= 决定类型，?squad= 给工作流
@@ -120,17 +128,17 @@ function NewGoalContent() {
     const normalized = raw === "domain" ? "project" : raw === "blueprint" ? "workflow" : raw;
     if (["goal", "project", "squad", "agent", "workflow", "schedule"].includes(normalized)) {
       setKind(normalized as CreateKind);
+      setKindTouched(true);
       if (normalized === "workflow") {
         const squad = q.get("squad") ?? "";
         if (squad) setSquadId(squad);
       }
     } else {
-      // 没有类型参数就是「从头新建」：回到默认的项目，并退出手动表单。
-      setKind("project");
+      // 没有类型参数就是「从头新建」：先退出手动表单，类型交给下面的
+      // nextKind 效应决定。这里不在 data 变化时重跑，避免把用户正在
+      // 填的表单关掉。
+      setKindTouched(false);
       setManual(false);
-      setText((prev) =>
-        Object.values(CREATE_TEMPLATES).includes(prev.trim()) ? CREATE_TEMPLATES.project : prev
-      );
     }
     // 从项目/工作流详情进来时，直接落到带上下文的手动表单：这两个上下文
     // 字段（项目、版本）在聊天里靠自然语言补齐不稳，表单是确定路径。
@@ -140,9 +148,23 @@ function NewGoalContent() {
     if (blueprint) setInitialBlueprint(blueprint);
     if (project || blueprint) {
       setKind("goal");
+      setKindTouched(true);
       setManual(true);
     }
   }, [query]);
+
+  // 没有显式类型时，等数据回来再把默认类型推到「下一步」。全部就绪时是
+  // 任务——不会因为用户已经建完项目就永远弹回项目表单。
+  useEffect(() => {
+    if (kindTouched || manual) return;
+    const q = new URLSearchParams(query);
+    if (q.get("kind") || q.get("project") || q.get("blueprint")) return;
+    if (kind === nextKind) return;
+    setKind(nextKind);
+    setText((prev) =>
+      Object.values(CREATE_TEMPLATES).includes(prev.trim()) ? CREATE_TEMPLATES[nextKind] : prev
+    );
+  }, [nextKind, kindTouched, manual, kind, query]);
 
   useEffect(() => {
     setMounted(true);
@@ -150,6 +172,7 @@ function NewGoalContent() {
 
   const changeKind = (k: CreateKind) => {
     setKind(k);
+    setKindTouched(true);
     setText((prev) => {
       const trimmed = prev.trim();
       const untouched = Object.values(CREATE_TEMPLATES).includes(trimmed);

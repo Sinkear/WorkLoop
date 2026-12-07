@@ -226,16 +226,20 @@ type ApplyAgentResult struct {
 // Failure policy: best-effort sequence with per-item results; the domain/repo
 // step (the apply's root) is terminal — failing it aborts the rest.
 type TemplateApplyService struct {
-	st         *store.Store
-	templates  *TemplateService
-	agentSvc   *AgentService
-	skillSvc   *SkillService
-	squadSvc   *SquadService
-	domainSvc  *DomainService
-	goalSvc    *GoalService
-	schedSvc   *ScheduleService
-	gitTester  GitTester
-	repoProv   gitcodeapi.RepoProvider
+	st        *store.Store
+	templates *TemplateService
+	agentSvc  *AgentService
+	skillSvc  *SkillService
+	squadSvc  *SquadService
+	domainSvc *DomainService
+	goalSvc   *GoalService
+	schedSvc  *ScheduleService
+	gitTester GitTester
+	repoProv  gitcodeapi.RepoProvider
+	// blueprints generates the squad's default workflow after a team/project
+	// apply. nil in tests unless explicitly wired — the apply still succeeds,
+	// the workflow is then created by the HTTP/intake create paths.
+	blueprints *BlueprintService
 	pushSkills func(agentID string) // ships persona+skills to the machine (the daemon's PushAgentSkills); nil in tests
 	// pushSkillUpdate re-pushes one skill's CURRENT archive to every agent
 	// that has it selected (the daemon's PushSkillUpdate). The stale-copy gap
@@ -300,6 +304,11 @@ func (s *TemplateApplyService) SetSkillPusher(p func(agentID string)) { s.pushSk
 // (detached + best-effort, like SetSkillPusher). nil (tests) = no re-push;
 // the next agent edit/connect back-fills.
 func (s *TemplateApplyService) SetSkillUpdatePusher(p func(skillID string)) { s.pushSkillUpdate = p }
+
+// SetBlueprintService lets a team/project apply generate the owning squad's
+// default workflow (the same one the intake/HTTP create paths generate), so a
+// project practice never leaves you with a squad that has no workflow to pin.
+func (s *TemplateApplyService) SetBlueprintService(b *BlueprintService) { s.blueprints = b }
 
 // ── parsing helpers ──
 
@@ -729,6 +738,28 @@ func (s *TemplateApplyService) applySquadSpec(ctx context.Context, spec *squadSp
 		}
 	}
 	res.Squad = sq
+	// Every applied team gets a default workflow. Without one the resulting
+	// squad task can only auto-decompose, and the project practice flow is
+	// left with "project + squad but no workflow". Best-effort: the squad
+	// itself is valid and the workflow can be generated later via the repair
+	// endpoint. Add it to the item list so the apply result says what exists.
+	if s.blueprints != nil {
+		if bp, ver, created, werr := s.blueprints.EnsureDefaultWorkflow(ctx, sq.ID); werr != nil {
+			res.Items = append(res.Items, ApplyItem{Kind: "workflow", Name: sq.Name + " 默认工作流", Action: "failed", Error: werr.Error()})
+			logging.Warnf("template-apply: squad %s default workflow: %v", sq.ID, werr)
+		} else if bp != nil {
+			action := "reused"
+			if created {
+				action = "created"
+			}
+			res.Items = append(res.Items, ApplyItem{Kind: "workflow", Name: bp.Name, ID: bp.ID, Action: action})
+			if ver != nil {
+				res.Items = append(res.Items, ApplyItem{Kind: "workflow_version", Name: bp.Name, ID: ver.ID, Action: ver.Status})
+			}
+			sq.DefaultWorkflowID = bp.ID
+			sq.DefaultWorkflowPublished = ver != nil && ver.Status == "published"
+		}
+	}
 	return res, nil
 }
 

@@ -119,6 +119,7 @@ func main() {
 		service.NewSquadService(st, bus), service.NewDomainService(st, bus),
 		service.NewGoalService(st, bus), service.NewScheduleService(st, bus),
 		localTester{})
+	apply.SetBlueprintService(service.NewBlueprintService(st, bus))
 	ctx := context.Background()
 
 	// 1. squad apply with rename

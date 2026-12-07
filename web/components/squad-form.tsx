@@ -131,6 +131,10 @@ export function NewSquadForm({
             小队已创建，但以下成员加入失败：{memberFailures.join("、")}。可稍后在 Squad 详情页手动添加。
           </p>
         )}
+        <p className="text-[11px] leading-relaxed text-ink-3 md:col-span-2">
+          创建后会同时生成并发布一条「{name.trim() || "该队"} 默认工作流」，并设为小队默认；
+          这样新任务默认就带工作流、开启自迭代。
+        </p>
       </form>
     </Dialog>
   );

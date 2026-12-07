@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Dialog, Field, SectionCard, inputCls } from "@/components/ui";
 import {
@@ -11,6 +11,8 @@ import {
   useDomains,
   useEvalSuites,
   useHooks,
+  useProjectSquads,
+  useEnsureSquadDefaultWorkflow,
   useSquads,
 } from "@/lib/queries";
 import { bindGoalHook, getBlueprint, listBlueprints, type CreateGoalBody } from "@/lib/api";
@@ -39,7 +41,7 @@ export function NewGoalForm({
   loopMode = false,
 }: {
   agents?: { id: string; name: string }[];
-  squads?: { id: string; name: string; default_workflow_id?: string }[];
+  squads?: { id: string; name: string; default_workflow_id?: string; default_workflow_published?: boolean }[];
   domains?: { id: string; name: string; acceptance_level?: string }[];
   onClose?: () => void;
   onCreated?: (goal: Goal) => void;
@@ -68,6 +70,12 @@ export function NewGoalForm({
   const [assigneeId, setAssigneeId] = useState("");
   const [assigneeErr, setAssigneeErr] = useState("");
   const [workflowErr, setWorkflowErr] = useState("");
+  // 任务默认应该直接可迭代：进表单时自动选一支有默认工作流的小队，
+  // 用户手动改过（负责人/工作流）之后就尊重用户的选择，不再自动覆盖。
+  const [assigneeTouched, setAssigneeTouched] = useState(false);
+  const autoSquadRef = useRef("");
+  const autoDomainRef = useRef<string | null>(null);
+  const ensureDefaultWorkflow = useEnsureSquadDefaultWorkflow();
   const [iterationFocus, setIterationFocus] = useState<IterationFocus>("balanced");
   // 工作流钉版本：'' = 由小队默认解析，解析不到自动拆解。
   const [blueprintVersionId, setBlueprintVersionId] = useState("");
@@ -103,6 +111,8 @@ export function NewGoalForm({
   // 没选小队时传一个不可能命中的 id，避免顺带拉全量列表（全局工作流不能钉）。
   const scopedSquadId = assigneeType === "squad" && assigneeId ? assigneeId : "__none__";
   const { data: squadBlueprints, isPending: squadWorkflowsPending } = useBlueprints(scopedSquadId, domainId);
+  // 任务挂项目时优先选这个项目里的小队；项目还没挂小队就退回全量列表。
+  const { data: projectSquads, isPending: projectSquadsPending } = useProjectSquads(domainId);
   const squadWorkflows = (squadBlueprints ?? []).filter((b) => b.latest_version_id);
   const loopSquadId = loopMode && assigneeType === "squad" && assigneeId ? assigneeId : "";
   const {
@@ -195,6 +205,7 @@ export function NewGoalForm({
     if (squad) {
       setAssigneeType("squad");
       setAssigneeId(squad);
+      setAssigneeTouched(true);
     }
   }, [initialSquadId]);
 
@@ -271,6 +282,53 @@ export function NewGoalForm({
     if (project && domains?.some((d) => d.id === project)) setDomainId(project);
   }, [domains, initialProjectId]);
 
+  // 默认负责人：任务要能“自迭代”，前提是选到小队+已发布工作流。进入表单
+  // 时自动挑一支小队（优先本项目的小队、优先已有默认工作流的队），并把
+  // 小队默认工作流带进生效状态；用户手动改过负责人后不再自动覆盖。
+  useEffect(() => {
+    // 深链带入的小队优先于任何自动选择；同一提交里本效应可能先于上面的
+    // 深链效应执行（此时 assigneeTouched 还是旧值），所以这里直接读一次
+    // 显式来源，避免把用户链接指定的小队覆盖掉。
+    const explicitSquad =
+      initialSquadId ??
+      (typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("squad")
+        : "");
+    if (explicitSquad) return;
+    if (assigneeTouched || loopMode) return;
+    // The project's squad pool must be known before choosing/locking, or a
+    // deep-linked project resolves later and the already-locked global squad
+    // would never be re-evaluated against the project's own squads.
+    if (domainId && projectSquadsPending) return;
+    // 只在「还没选」或「项目真的变了」时自动选；工作流/小队列表 refetch
+    // 不能悄悄把用户已经填表单时的负责人换掉。
+    if (assigneeId && autoSquadRef.current === assigneeId && autoDomainRef.current === domainId) {
+      return;
+    }
+    const list = squads ?? [];
+    if (!list.length) return;
+    const inProject = new Set((projectSquads ?? []).map((p) => p.squad_id));
+    const candidates =
+      domainId && inProject.size > 0 ? list.filter((s) => inProject.has(s.id)) : list;
+    const pool = candidates.length ? candidates : list;
+    // 只优先「默认工作流确实已发布」的小队：ID 非空但只有草稿时，任务仍会
+    // 退化成自动拆解，选它等于让用户以为会自迭代却没迭代。
+    const preferred =
+      pool.find((s) => s.default_workflow_id && s.default_workflow_published) ??
+      list.find((s) => s.default_workflow_id && s.default_workflow_published) ??
+      pool[0] ??
+      list[0];
+    if (!preferred) return;
+    // 表单已经选了别人（例如用户手动选的 squad）就不动它。
+    if (assigneeId && assigneeId !== autoSquadRef.current) return;
+    autoSquadRef.current = preferred.id;
+    autoDomainRef.current = domainId;
+    if (assigneeId === preferred.id) return;
+    setAssigneeType("squad");
+    setAssigneeId(preferred.id);
+    setAssigneeErr("");
+  }, [squads, projectSquads, projectSquadsPending, domainId, assigneeTouched, assigneeId, loopMode, initialSquadId]);
+
   // 迭代默认：有工作流（显式钉或小队默认在生效）就开，自动拆解就关；
   // 用户手动勾过之后尊重用户选择，不再随字段变化来回跳。
   useEffect(() => {
@@ -296,6 +354,7 @@ export function NewGoalForm({
   const pickAssigneeType = (v: string) => {
     setAssigneeType(v);
     setAssigneeId("");
+    setAssigneeTouched(true);
     setBlueprintVersionId("");
     setDeepWorkflow(null);
     setSkipDefault(false);
@@ -305,6 +364,7 @@ export function NewGoalForm({
 
   const pickSquad = (id: string) => {
     setAssigneeId(id);
+    setAssigneeTouched(true);
     // 旧全局工作流的深链版本可以挂到任意小队，切小队时保留它；
     // 其它情况（普通钉版本/找归属失败）切小队就清掉，避免钉错小队。
     if (!(deepWorkflow?.legacy && deepWorkflow.versionId === blueprintVersionId)) {
@@ -379,7 +439,25 @@ export function NewGoalForm({
       body.require_eval_suite = true;
     }
     // 运行模式随 goal 一起落库：infer 只记基础指标，train 才建分析会话。
-    body.execution_mode = executionMode;
+    // 小队已选但默认工作流还没解析完时不要抢着写 infer——后端会在 Create
+    // 里解析默认工作流后把 omitted mode 升成 train；提前写 infer 会让这次
+    // 任务静默失去自迭代。只有用户显式关掉迭代/显式选自动拆解才写 infer。
+    const defaultUnresolved =
+      assigneeType === "squad" &&
+      !!assigneeId &&
+      !skipDefault &&
+      !defaultNotOwned;
+    if (loopMode) {
+      body.execution_mode = "train";
+    } else if (workflowInEffect && review) {
+      body.execution_mode = "train";
+    } else if (reviewTouched && !review) {
+      body.execution_mode = "infer";
+    } else if (defaultUnresolved) {
+      // 省略：交给后端解析小队默认工作流；有默认 → train，没有 → infer。
+    } else {
+      body.execution_mode = "infer";
+    }
     // 工作流钉版本：只允许钉当前小队自己的已发布工作流（深链老版本除外，
     // 服务端仍会做最终校验）。UI 不提供其它小队的选项。
     if (blueprintVersionId && !loopMode) {
@@ -661,6 +739,7 @@ export function NewGoalForm({
               value={assigneeId}
               onChange={(e) => {
                 setAssigneeId(e.target.value);
+                setAssigneeTouched(true);
                 setAssigneeErr("");
               }}
               className={inputCls}
@@ -759,11 +838,31 @@ export function NewGoalForm({
               </Field>
               {loopMode ? null : defaultBlock}
               {!squadWorkflowsPending && squadWorkflows.length === 0 && (
-                <p className="text-[11px] text-ink-3">
-                  {loopMode
-                    ? "该小队还没有已发布的工作流。Loop 训练必须先发布一个工作流版本。"
-                    : "该小队还没有已发布的工作流，本次按默认/自动拆解执行。"}
-                </p>
+                <div className="space-y-1.5 rounded-md border border-line bg-surface-1 px-3 py-2">
+                  <p className="text-[11px] leading-relaxed text-ink-3">
+                    {loopMode
+                      ? "该小队还没有已发布的工作流。Loop 训练必须先发布一个工作流版本。"
+                      : "该小队还没有已发布的工作流，本次会退化成自动拆解（也无法自迭代）。"}
+                  </p>
+                  {!loopMode && (
+                    <button
+                      type="button"
+                      disabled={ensureDefaultWorkflow.isPending}
+                      onClick={() => {
+                        setWorkflowErr("");
+                        ensureDefaultWorkflow.mutate(assigneeId, {
+                          onError: (err) => setWorkflowErr(String(err)),
+                        });
+                      }}
+                      className="text-[11px] font-medium text-accent transition-colors hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {ensureDefaultWorkflow.isPending ? "正在生成默认工作流…" : "立即生成默认工作流（推荐）"}
+                    </button>
+                  )}
+                  {ensureDefaultWorkflow.isError && (
+                    <p className="text-[11px] text-red-400">{String(ensureDefaultWorkflow.error)}</p>
+                  )}
+                </div>
               )}
             </>
           )

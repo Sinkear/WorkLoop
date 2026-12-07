@@ -101,6 +101,9 @@ type TeamImportService struct {
 	agentSvc  *AgentService
 	skillSvc  *SkillService
 	squadSvc  *SquadService
+	// blueprints generates the imported squad's default workflow (same path
+	// as Web/intake/template apply). nil in tests unless wired.
+	blueprints *BlueprintService
 	// pushSkillUpdate re-pushes one skill's CURRENT archive to every agent
 	// that has it selected (the daemon's PushSkillUpdate). The import path
 	// upserts skills by name — rewritten files only reached machines on the
@@ -115,6 +118,11 @@ func NewTeamImportService(st *store.Store, bus *events.Bus) *TeamImportService {
 // SetSkillUpdatePusher wires the daemon's PushSkillUpdate (detached +
 // best-effort at the call site). nil (tests) = no re-push.
 func (s *TeamImportService) SetSkillUpdatePusher(p func(skillID string)) { s.pushSkillUpdate = p }
+
+// SetBlueprintService wires the workflow layer so an imported squad gets its
+// platform default workflow immediately (a squad with no workflow can only
+// auto-decompose and can never self-iterate).
+func (s *TeamImportService) SetBlueprintService(b *BlueprintService) { s.blueprints = b }
 
 // SetDependencies wires the back-references (circular constructor order —
 // same pattern as DomainService.SetRunService). goalSvc + domainSvc are needed
@@ -579,8 +587,17 @@ func (s *TeamImportService) upsertSquad(ctx context.Context, ti *TeamImport, sq 
 		}
 		members = append(members, SquadMember{MemberType: "agent", MemberID: mid, Role: role})
 	}
-	if _, err := s.squadSvc.UpsertByName(ctx, sq.Name, sq.Description, leaderID, sq.Instructions, members); err != nil {
+	sqOut, err := s.squadSvc.UpsertByName(ctx, sq.Name, sq.Description, leaderID, sq.Instructions, members)
+	if err != nil {
 		return s.failImport(ctx, ti, fmt.Sprintf("upsert squad %q: %v", sq.Name, err))
+	}
+	if s.blueprints != nil {
+		if _, _, _, werr := s.blueprints.EnsureDefaultWorkflow(ctx, sqOut.ID); werr != nil {
+			// The import itself succeeded; a missing default workflow is a
+			// degraded (non-iterating) squad, not a failed import. The repair
+			// button on the squad page can fill it in later.
+			logging.Warnf("team-import: squad %s default workflow: %v", sqOut.ID, werr)
+		}
 	}
 	return nil
 }

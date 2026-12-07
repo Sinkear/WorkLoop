@@ -27,7 +27,12 @@ type Squad struct {
 	// form resolves its latest published version at creation time and pins it.
 	// '' = no default → the task auto-decomposes.
 	DefaultWorkflowID string `json:"default_workflow_id"`
-	CreatedAt         string `json:"created_at"`
+	// DefaultWorkflowPublished says whether that workflow currently has a
+	// published version. The ID alone is not enough: the squad edit form lets a
+	// default point at a draft, and a task form that auto-selects it would then
+	// silently degrade to auto-decompose instead of iterating.
+	DefaultWorkflowPublished bool   `json:"default_workflow_published"`
+	CreatedAt                string `json:"created_at"`
 }
 
 // SquadMember is one member of a squad. Polymorphic: member_type ∈ {agent,human}.
@@ -170,7 +175,13 @@ func (s *SquadService) UpsertByName(ctx context.Context, name, description, lead
 
 func (s *SquadService) List(ctx context.Context) ([]Squad, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,name,description,leader_id,instructions,default_workflow_id,created_at FROM squad ORDER BY created_at DESC`)
+		`SELECT id,name,description,leader_id,instructions,default_workflow_id,
+		   CASE WHEN EXISTS (
+		     SELECT 1 FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id
+		     WHERE b.id=squad.default_workflow_id AND bv.status='published'
+		   ) THEN 1 ELSE 0 END,
+		   created_at
+		 FROM squad ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +189,11 @@ func (s *SquadService) List(ctx context.Context) ([]Squad, error) {
 	out := []Squad{}
 	for rows.Next() {
 		var sq Squad
-		if err := rows.Scan(&sq.ID, &sq.Name, &sq.Description, &sq.LeaderID, &sq.Instructions, &sq.DefaultWorkflowID, &sq.CreatedAt); err != nil {
+		var published int
+		if err := rows.Scan(&sq.ID, &sq.Name, &sq.Description, &sq.LeaderID, &sq.Instructions, &sq.DefaultWorkflowID, &published, &sq.CreatedAt); err != nil {
 			return nil, err
 		}
+		sq.DefaultWorkflowPublished = published != 0
 		out = append(out, sq)
 	}
 	return out, rows.Err()
@@ -188,15 +201,23 @@ func (s *SquadService) List(ctx context.Context) ([]Squad, error) {
 
 func (s *SquadService) Get(ctx context.Context, id string) (*Squad, error) {
 	var sq Squad
+	var published int
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,name,description,leader_id,instructions,default_workflow_id,created_at FROM squad WHERE id=?`, id).
-		Scan(&sq.ID, &sq.Name, &sq.Description, &sq.LeaderID, &sq.Instructions, &sq.DefaultWorkflowID, &sq.CreatedAt)
+		`SELECT id,name,description,leader_id,instructions,default_workflow_id,
+		   CASE WHEN EXISTS (
+		     SELECT 1 FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id
+		     WHERE b.id=squad.default_workflow_id AND bv.status='published'
+		   ) THEN 1 ELSE 0 END,
+		   created_at
+		 FROM squad WHERE id=?`, id).
+		Scan(&sq.ID, &sq.Name, &sq.Description, &sq.LeaderID, &sq.Instructions, &sq.DefaultWorkflowID, &published, &sq.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	sq.DefaultWorkflowPublished = published != 0
 	return &sq, nil
 }
 
@@ -513,19 +534,91 @@ func (s *SquadService) Delete(ctx context.Context, id string) error {
 	// Workflow ownership guard (Phase B): a squad owning workflows cannot be
 	// deleted — delete or hand off its workflows first. Legacy workflows
 	// (squad_id='') are not owned by any squad and do not block this.
+	//
+	// The platform-generated DEFAULT workflow is the exception — but only a
+	// pristine one: exactly one version, no proposals, and either still the
+	// squad default or an orphan draft left by a failed auto-generation. A
+	// default the user edited/added versions to, or one pinned by a live goal
+	// / schedule / eval suite, blocks exactly like a human workflow.
+	var defaultIDs []string
+	rows, err := tx.QueryContext(ctx,
+		`SELECT b.id FROM blueprint b
+		 WHERE b.squad_id=? AND b.created_by_type='platform'
+		   AND (SELECT COUNT(*) FROM blueprint_version bv WHERE bv.blueprint_id=b.id)=1
+		   AND NOT EXISTS (SELECT 1 FROM blueprint_proposal p WHERE p.blueprint_id=b.id)
+		   AND (
+		     b.id=(SELECT COALESCE(default_workflow_id,'') FROM squad WHERE id=?)
+		     OR NOT EXISTS (SELECT 1 FROM blueprint_version bv WHERE bv.blueprint_id=b.id AND bv.status='published')
+		   )`, id, id)
+	if err != nil {
+		return fmt.Errorf("find pristine default workflows: %w", err)
+	}
+	for rows.Next() {
+		var bpID string
+		if err := rows.Scan(&bpID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan pristine default workflow: %w", err)
+		}
+		defaultIDs = append(defaultIDs, bpID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("list pristine default workflows: %w", err)
+	}
+	// Any other owned workflow still blocks.
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM blueprint WHERE squad_id=?`, id).Scan(&n); err != nil {
 		return fmt.Errorf("check workspace workflows: %w", err)
 	}
-	if n > 0 {
+	if n > len(defaultIDs) {
 		var name string
 		_ = tx.QueryRowContext(ctx, `SELECT name FROM squad WHERE id=?`, id).Scan(&name)
 		if name == "" {
 			name = id
 		}
 		return NewCodedErrorDetail(CodeSquadHasGoals,
-			fmt.Sprintf("squad %q owns %d workflow(s); delete or move them first", name, n),
-			map[string]any{"name": name, "count": n})
+			fmt.Sprintf("squad %q owns %d workflow(s); delete or move them first", name, n-len(defaultIDs)),
+			map[string]any{"name": name, "count": n - len(defaultIDs)})
+	}
+	// A pristine default is still undeletable while anything live references
+	// it (goal/schedule pins and eval suites are plain columns with no FK).
+	for _, bpID := range defaultIDs {
+		var refs int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM goal g JOIN blueprint_version v ON g.blueprint_version_id=v.id
+			 WHERE v.blueprint_id=? AND g.status IN ('backlog','active','review')`, bpID).Scan(&refs); err != nil {
+			return fmt.Errorf("check default workflow goal pins: %w", err)
+		}
+		if refs > 0 {
+			return NewCodedErrorDetail(CodeSquadHasGoals,
+				fmt.Sprintf("squad's default workflow is pinned by %d non-terminal goal(s); resolve them first", refs),
+				map[string]any{"count": refs})
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM schedule s JOIN blueprint_version v ON s.blueprint_version_id=v.id
+			 WHERE v.blueprint_id=?`, bpID).Scan(&refs); err != nil {
+			return fmt.Errorf("check default workflow schedule pins: %w", err)
+		}
+		if refs > 0 {
+			return NewValidationError(fmt.Sprintf("squad's default workflow is pinned by %d schedule(s); delete them first", refs))
+		}
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM eval_suite es
+			 WHERE es.blueprint_id=? OR es.blueprint_version_id IN
+			   (SELECT id FROM blueprint_version WHERE blueprint_id=?)`, bpID, bpID).Scan(&refs); err != nil {
+			return fmt.Errorf("check default workflow eval suites: %w", err)
+		}
+		if refs > 0 {
+			return NewValidationError(fmt.Sprintf("squad's default workflow is referenced by %d eval suite(s); retire them first", refs))
+		}
+	}
+	for _, bpID := range defaultIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM blueprint_version WHERE blueprint_id=?`, bpID); err != nil {
+			return fmt.Errorf("delete default workflow versions: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM blueprint WHERE id=?`, bpID); err != nil {
+			return fmt.Errorf("delete default workflow: %w", err)
+		}
 	}
 	// A squad with a repo connection is still in use: the connection would
 	// fire webhooks for a deleted squad. Force the caller to delete the

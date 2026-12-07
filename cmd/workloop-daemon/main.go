@@ -156,6 +156,7 @@ func main() {
 	rsiSvc.SetBlueprint(blueprintSvc)
 	teamImportSvc := service.NewTeamImportService(st, bus)
 	teamImportSvc.SetDependencies(runSvc, goalSvc, domainSvc, agentSvc, skillSvc, squadSvc)
+	teamImportSvc.SetBlueprintService(blueprintSvc)
 
 	// Hooks (spec: tmp/hooks-spec.md v0.2): the lifecycle executor. Startup
 	// order matters — sweep orphan runs from a previous process BEFORE
@@ -202,6 +203,9 @@ func main() {
 	}
 	templateApplySvc := service.NewTemplateApplyService(st, templateSvc,
 		agentSvc, skillSvc, squadSvc, domainSvc, goalSvc, schedSvc, nil)
+	// Applied teams get a default workflow just like squads created through
+	// the Web/intake paths.
+	templateApplySvc.SetBlueprintService(blueprintSvc)
 
 	// M3 IM: the approval-card callbacks resolve through the goal layer; the
 	// owner's inbound messages become intake parse runs on the configured

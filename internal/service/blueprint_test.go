@@ -625,3 +625,258 @@ func TestValidateSpecTaskPortsAreBroadcast(t *testing.T) {
 		}
 	})
 }
+
+// TestEnsureDefaultWorkflow: a freshly created squad must end up with a
+// published default workflow, and a second call must be idempotent (the task
+// form resolves this value when the user starts a task). This is the backend
+// half of the "project + squad but no workflow" onboarding fix.
+func TestEnsureDefaultWorkflow(t *testing.T) {
+	gs, _, bs, st := bpCluster(t)
+	_ = gs
+	ctx := context.Background()
+	leader := seedAgent(t, st, "default-flow-leader")
+	sq, err := NewSquadService(st, events.NewBus()).Create(ctx, Squad{
+		Name: "默认流小队", LeaderID: leader,
+	})
+	if err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
+
+	bp, ver, created, err := bs.EnsureDefaultWorkflow(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("ensure default workflow: %v", err)
+	}
+	if !created || bp == nil || ver == nil {
+		t.Fatalf("first ensure must create+publish, got bp=%v ver=%v created=%v", bp, ver, created)
+	}
+	if ver.Status != "published" {
+		t.Fatalf("default workflow version must be published, got %q", ver.Status)
+	}
+	fresh, err := NewSquadService(st, events.NewBus()).Get(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("reload squad: %v", err)
+	}
+	if fresh.DefaultWorkflowID != bp.ID {
+		t.Fatalf("squad default workflow = %q, want %q", fresh.DefaultWorkflowID, bp.ID)
+	}
+
+	bp2, ver2, created2, err := bs.EnsureDefaultWorkflow(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if created2 || bp2 == nil || bp2.ID != bp.ID || ver2 == nil || ver2.ID != ver.ID {
+		t.Fatalf("second ensure must reuse the same published default, got bp=%v ver=%v created=%v", bp2, ver2, created2)
+	}
+}
+
+// TestEnsureDefaultWorkflowRespectsExplicitNoDefault: an existing published
+// workflow without default_workflow_id is the squad page's explicit
+// "auto-decompose, do not pin" choice; Ensure must not silently promote it.
+func TestEnsureDefaultWorkflowRespectsExplicitNoDefault(t *testing.T) {
+	_, _, bs, st := bpCluster(t)
+	ctx := context.Background()
+	leader := seedAgent(t, st, "no-default-leader")
+	sq, err := NewSquadService(st, events.NewBus()).Create(ctx, Squad{Name: "显式自动拆解队", LeaderID: leader})
+	if err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
+	bp, _, _, err := bs.EnsureDefaultWorkflow(ctx, sq.ID)
+	if err != nil || bp == nil {
+		t.Fatalf("ensure default: bp=%v err=%v", bp, err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE squad SET default_workflow_id='' WHERE id=?`, sq.ID); err != nil {
+		t.Fatalf("clear default: %v", err)
+	}
+	bp2, ver2, created2, err := bs.EnsureDefaultWorkflow(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if bp2 != nil || ver2 != nil || created2 {
+		t.Fatalf("explicit no-default must be respected, got bp=%v ver=%v created=%v", bp2, ver2, created2)
+	}
+	fresh, err := NewSquadService(st, events.NewBus()).Get(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("reload squad: %v", err)
+	}
+	if fresh.DefaultWorkflowID != "" {
+		t.Fatalf("default_workflow_id must stay empty, got %q", fresh.DefaultWorkflowID)
+	}
+}
+
+// TestEnsureDefaultWorkflowRecoversFailedDraft: a create-then-publish failure
+// leaves a platform draft. The retry must publish that draft instead of
+// creating a duplicate name (UNIQUE(squad_id,name)).
+func TestEnsureDefaultWorkflowRecoversFailedDraft(t *testing.T) {
+	_, _, bs, st := bpCluster(t)
+	ctx := context.Background()
+	leader := seedAgent(t, st, "draft-recovery-leader")
+	sq, err := NewSquadService(st, events.NewBus()).Create(ctx, Squad{Name: "草稿恢复队", LeaderID: leader})
+	if err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
+	name := sq.Name + " 默认工作流"
+	content := strings.ReplaceAll(bpJSON("draft", "finish"), "agent:WORKER", "squad:"+sq.ID)
+	draft, err := bs.CreateForSquad(ctx, sq.ID, name, "draft", content, "platform", "")
+	if err != nil {
+		t.Fatalf("seed draft: %v", err)
+	}
+	versions, err := bs.ListVersions(ctx, draft.ID)
+	if err != nil || len(versions) != 1 || versions[0].Status != "draft" {
+		t.Fatalf("seed draft versions: %v %+v", err, versions)
+	}
+
+	bp, ver, created, err := bs.EnsureDefaultWorkflow(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if bp == nil || ver == nil || ver.Status != "published" || created {
+		t.Fatalf("recovery must publish the existing draft, got bp=%v ver=%v created=%v", bp, ver, created)
+	}
+	if bp.ID != draft.ID {
+		t.Fatalf("recovered blueprint %q, want existing draft %q", bp.ID, draft.ID)
+	}
+	fresh, err := NewSquadService(st, events.NewBus()).Get(ctx, sq.ID)
+	if err != nil {
+		t.Fatalf("reload squad: %v", err)
+	}
+	if fresh.DefaultWorkflowID != draft.ID {
+		t.Fatalf("default = %q, want %q", fresh.DefaultWorkflowID, draft.ID)
+	}
+}
+
+// TestSquadDeleteRefusesPinnedDefaultWorkflow: a goal handed off from the
+// squad keeps its blueprint pin (Assign only changes assignee columns). The
+// pristine-default cleanup must still refuse instead of orphaning the pin.
+func TestSquadDeleteRefusesPinnedDefaultWorkflow(t *testing.T) {
+	gs, _, bs, st := bpCluster(t)
+	ctx := context.Background()
+	leader := seedAgent(t, st, "pinned-default-leader")
+	nextAgent := seedAgent(t, st, "pinned-default-agent")
+	squadSvc := NewSquadService(st, events.NewBus())
+	sq, err := squadSvc.Create(ctx, Squad{Name: "被钉默认队", LeaderID: leader})
+	if err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
+	if _, _, _, err := bs.EnsureDefaultWorkflow(ctx, sq.ID); err != nil {
+		t.Fatalf("ensure default: %v", err)
+	}
+	dom := seedDomain(t, st)
+	g, err := gs.Create(ctx, Goal{
+		Title: "handoff keeps pin", DomainID: dom,
+		AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
+	})
+	if err != nil {
+		t.Fatalf("create goal: %v", err)
+	}
+	if g.BlueprintVersionID == "" {
+		t.Fatal("squad task must pin the default workflow")
+	}
+	if _, err := gs.Assign(ctx, g.ID, "agent", nextAgent, "handoff", "human", ""); err != nil {
+		t.Fatalf("handoff: %v", err)
+	}
+	err = squadSvc.Delete(ctx, sq.ID)
+	if err == nil {
+		t.Fatal("delete must be refused while a non-terminal goal pins the default workflow")
+	}
+	if !strings.Contains(err.Error(), "non-terminal goal") {
+		t.Fatalf("delete error = %v, want pin guard", err)
+	}
+}
+
+// TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences covers the three
+// reference guards added to the pristine-default cleanup, and proves the
+// transaction rolls back when a LATER guard (the connection check) refuses.
+func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
+	count := func(st *store.Store, q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := st.DB().QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatalf("count %q: %v", q, err)
+		}
+		return n
+	}
+	setup := func(t *testing.T, name string) (*SquadService, *Squad, *Blueprint, *BlueprintVersion, string, *store.Store) {
+		t.Helper()
+		_, _, bs, st := bpCluster(t)
+		leader := seedAgent(t, st, name+"-leader")
+		squadSvc := NewSquadService(st, events.NewBus())
+		sq, err := squadSvc.Create(context.Background(), Squad{Name: name, LeaderID: leader})
+		if err != nil {
+			t.Fatalf("seed squad: %v", err)
+		}
+		bp, ver, _, err := bs.EnsureDefaultWorkflow(context.Background(), sq.ID)
+		if err != nil || bp == nil || ver == nil {
+			t.Fatalf("ensure default: bp=%v ver=%v err=%v", bp, ver, err)
+		}
+		return squadSvc, sq, bp, ver, seedDomain(t, st), st
+	}
+	assertIntact := func(t *testing.T, st *store.Store, sq *Squad, bp *Blueprint, ver *BlueprintVersion) {
+		t.Helper()
+		if n := count(st, `SELECT COUNT(*) FROM squad WHERE id=?`, sq.ID); n != 1 {
+			t.Fatalf("squad row count = %d, want 1 (delete must roll back)", n)
+		}
+		if n := count(st, `SELECT COUNT(*) FROM blueprint WHERE id=?`, bp.ID); n != 1 {
+			t.Fatalf("blueprint row count = %d, want 1 (delete must roll back)", n)
+		}
+		if n := count(st, `SELECT COUNT(*) FROM blueprint_version WHERE id=?`, ver.ID); n != 1 {
+			t.Fatalf("blueprint_version row count = %d, want 1 (delete must roll back)", n)
+		}
+	}
+
+	t.Run("refused delete keeps squad, blueprint and version", func(t *testing.T) {
+		squadSvc, sq, bp, ver, dom, st := setup(t, "回滚队")
+		g, err := NewGoalService(st, events.NewBus()).Create(context.Background(), Goal{
+			Title: "pin", DomainID: dom, AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
+		})
+		if err != nil {
+			t.Fatalf("create goal: %v", err)
+		}
+		if g.BlueprintVersionID == "" {
+			t.Fatal("goal must pin default workflow")
+		}
+		if err := squadSvc.Delete(context.Background(), sq.ID); err == nil {
+			t.Fatal("delete must be refused")
+		}
+		assertIntact(t, st, sq, bp, ver)
+	})
+
+	t.Run("enabled/disabled schedule pin blocks", func(t *testing.T) {
+		squadSvc, sq, bp, ver, dom, st := setup(t, "排程钉队")
+		worker := seedAgent(t, st, "排程执行者")
+		if _, err := st.DB().Exec(
+			`INSERT INTO schedule (id,name,title_template,assignee_type,assignee_id,domain_id,cron_expression,blueprint_version_id,enabled,created_at)
+			 VALUES ('sch-1','s','t','agent',?,?, '0 9 * * *', ?,0,'t')`, worker, dom, ver.ID); err != nil {
+			t.Fatalf("insert schedule: %v", err)
+		}
+		if err := squadSvc.Delete(context.Background(), sq.ID); err == nil {
+			t.Fatal("delete must be refused by schedule pin")
+		}
+		assertIntact(t, st, sq, bp, ver)
+	})
+
+	t.Run("eval suite reference blocks", func(t *testing.T) {
+		squadSvc, sq, bp, ver, dom, st := setup(t, "评测钉队")
+		if _, err := st.DB().Exec(
+			`INSERT INTO eval_suite (id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,created_at)
+			 VALUES ('suite-1',?,?,?,?,1,'t')`, dom, sq.ID, bp.ID, ver.ID); err != nil {
+			t.Fatalf("insert suite: %v", err)
+		}
+		if err := squadSvc.Delete(context.Background(), sq.ID); err == nil {
+			t.Fatal("delete must be refused by eval suite")
+		}
+		assertIntact(t, st, sq, bp, ver)
+	})
+
+	t.Run("later connection guard rolls default cleanup back", func(t *testing.T) {
+		squadSvc, sq, bp, ver, dom, st := setup(t, "回滚连接队")
+		if _, err := st.DB().Exec(
+			`INSERT INTO connection (id,squad_id,domain_id,provider,repo,created_at)
+			 VALUES ('conn-1',?,?, 'github','acme/repo','t')`, sq.ID, dom); err != nil {
+			t.Fatalf("insert connection: %v", err)
+		}
+		if err := squadSvc.Delete(context.Background(), sq.ID); err == nil {
+			t.Fatal("delete must be refused by connection guard")
+		}
+		assertIntact(t, st, sq, bp, ver)
+	})
+}

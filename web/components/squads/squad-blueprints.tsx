@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, GitBranchPlus, PlusCircle, Waypoints } from "lucide-react";
 import { Badge, Empty, SectionCard, Skeleton } from "@/components/ui";
-import { useBlueprints } from "@/lib/queries";
+import { useBlueprints, useEnsureSquadDefaultWorkflow } from "@/lib/queries";
 import { useCreateDialog } from "@/components/create/create-dialog";
 import type { Blueprint } from "@/lib/types";
 import { relTime } from "@/lib/utils";
@@ -91,6 +91,7 @@ function BlueprintRow({ bp }: { bp: Blueprint }) {
 export function SquadBlueprints({ squadId }: { squadId: string }) {
   const { data, isLoading, isError, error } = useBlueprints(squadId);
   const { open } = useCreateDialog();
+  const ensure = useEnsureSquadDefaultWorkflow();
   const list = data ?? [];
 
   return (
@@ -121,7 +122,27 @@ export function SquadBlueprints({ squadId }: { squadId: string }) {
         </Empty>
       ) : list.length === 0 ? (
         <Empty icon={<Waypoints className="h-4 w-4" />}>
-          这支小队还没有工作流。用卡片右上角「新建工作流」从模板起步。
+          <span>这支小队还没有工作流。可以先让平台生成一条默认工作流，再从模板细化。</span>
+          <span className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={ensure.isPending}
+              onClick={() => ensure.mutate(squadId)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-dim disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {ensure.isPending ? "生成中…" : "生成默认工作流（推荐）"}
+            </button>
+            <button
+              type="button"
+              onClick={() => open("workflow", { squadId })}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 transition-colors hover:text-ink"
+            >
+              从模板建工作流
+            </button>
+          </span>
+          {ensure.isError && (
+            <span className="mt-2 block text-[11px] text-red-400">{String(ensure.error)}</span>
+          )}
         </Empty>
       ) : (
         <ul className="divide-y divide-line">
