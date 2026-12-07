@@ -90,10 +90,15 @@ type Run struct {
 	CreatedAt        string `json:"created_at"`
 	// Usage is the latest cumulative ACP usage_update snapshot (0 = the
 	// runtime never reported usage for this run).
-	ContextUsed  int     `json:"context_used"`
-	ContextSize  int     `json:"context_size"`
-	CostUSD      float64 `json:"cost_usd"`
-	CostCurrency string  `json:"cost_currency"`
+	ContextUsed int `json:"context_used"`
+	ContextSize int `json:"context_size"`
+	// Token accounting: TokensIn/Out/Total are end-turn counters the agent
+	// reported (0 = not reported); TokensEst is the accumulated
+	// context-occupancy estimate for agents that only send usage_update.
+	TokensIn    int `json:"tokens_in"`
+	TokensOut   int `json:"tokens_out"`
+	TokensTotal int `json:"tokens_total"`
+	TokensEst   int `json:"tokens_est"`
 }
 
 type RunService struct {
@@ -1224,7 +1229,7 @@ func (s *RunService) ReconcilePendingTerminal(ctx context.Context) (int, error) 
 
 func (s *RunService) List(ctx context.Context, goalID string) ([]Run, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,goal_id,agent_id,run_kind,run_type,domain_id,prompt,session_id,workdir,status,role,attempt,result_summary,cancel_reason,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at,context_used,context_size,cost_usd,cost_currency
+		`SELECT id,goal_id,agent_id,run_kind,run_type,domain_id,prompt,session_id,workdir,status,role,attempt,result_summary,cancel_reason,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at,context_used,context_size,tokens_in,tokens_out,tokens_total,tokens_est
 		 FROM run WHERE goal_id=? ORDER BY queued_at`, goalID)
 	if err != nil {
 		return nil, err
@@ -1234,7 +1239,7 @@ func (s *RunService) List(ctx context.Context, goalID string) ([]Run, error) {
 	for rows.Next() {
 		var r Run
 		var leaderFlag int
-		if err := rows.Scan(&r.ID, &r.GoalID, &r.AgentID, &r.RunKind, &r.RunType, &r.DomainID, &r.Prompt, &r.SessionID, &r.Workdir, &r.Status, &r.Role, &r.Attempt, &r.ResultSummary, &r.CancelReason, &r.TriggerCommentID, &leaderFlag, &r.SquadID, &r.QueuedAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &r.ContextUsed, &r.ContextSize, &r.CostUSD, &r.CostCurrency); err != nil {
+		if err := rows.Scan(&r.ID, &r.GoalID, &r.AgentID, &r.RunKind, &r.RunType, &r.DomainID, &r.Prompt, &r.SessionID, &r.Workdir, &r.Status, &r.Role, &r.Attempt, &r.ResultSummary, &r.CancelReason, &r.TriggerCommentID, &leaderFlag, &r.SquadID, &r.QueuedAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &r.ContextUsed, &r.ContextSize, &r.TokensIn, &r.TokensOut, &r.TokensTotal, &r.TokensEst); err != nil {
 			return nil, err
 		}
 		r.IsLeaderRun = leaderFlag != 0

@@ -97,6 +97,10 @@ const (
 	// CostUSD is the session spend so far. It is NOT a chat message — the
 	// daemon persists it onto the run row and does not broadcast it.
 	EventUsage EventType = "usage"
+	// EventTokens is end-turn token accounting (ACP PromptResponse.usage,
+	// a draft RFD). Reported once per prompt turn when the agent supports
+	// it; the daemon stamps it onto the run row. Also not a chat message.
+	EventTokens EventType = "tokens"
 )
 
 // Event is one streamed item during a turn.
@@ -116,6 +120,13 @@ type Event struct {
 	ContextSize int     `json:"context_size,omitempty"`
 	CostUSD     float64 `json:"cost_usd,omitempty"`
 	Currency    string  `json:"currency,omitempty"`
+	// Token fields (EventTokens only): end-turn token accounting for the
+	// completed prompt. Zero means "not reported", not "used zero tokens".
+	TokensIn      int `json:"tokens_in,omitempty"`
+	TokensOut     int `json:"tokens_out,omitempty"`
+	TokensThought int `json:"tokens_thought,omitempty"`
+	TokensCached  int `json:"tokens_cached,omitempty"`
+	TokensTotal   int `json:"tokens_total,omitempty"`
 }
 
 // Result is the terminal outcome, delivered exactly once on the Run's Result

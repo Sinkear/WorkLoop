@@ -2407,9 +2407,23 @@ func (d *Daemon) persistEvent(ctx context.Context, runID string, ev proto.Event)
 		// the event loop.
 		if runID != "" {
 			if _, err := d.st.DB().ExecContext(ctx,
-				`UPDATE run SET context_used=?, context_size=?, cost_usd=?, cost_currency=? WHERE id=?`,
-				ev.ContextUsed, ev.ContextSize, ev.CostUSD, ev.Currency, runID); err != nil {
+				`UPDATE run SET context_used=?, context_size=?, cost_usd=?, cost_currency=?,
+				        tokens_est = tokens_est + ? WHERE id=?`,
+				ev.ContextUsed, ev.ContextSize, ev.CostUSD, ev.Currency, ev.ContextUsed, runID); err != nil {
 				logging.Infof("daemon: persist usage for run %s: %v", runID, err)
+			}
+		}
+		return proto.Event{}
+	case proto.EventTokens:
+		// End-turn token accounting (ACP draft RFD): one snapshot per prompt
+		// turn. The run row is one prompt, so overwrite (an agent that
+		// resends a larger cumulative total wins). Zero means the agent did
+		// not report tokens — never write it as "used zero tokens".
+		if runID != "" && (ev.TokensTotal > 0 || ev.TokensIn > 0 || ev.TokensOut > 0) {
+			if _, err := d.st.DB().ExecContext(ctx,
+				`UPDATE run SET tokens_in=?, tokens_out=?, tokens_total=? WHERE id=?`,
+				ev.TokensIn, ev.TokensOut, ev.TokensTotal, runID); err != nil {
+				logging.Infof("daemon: persist tokens for run %s: %v", runID, err)
 			}
 		}
 		return proto.Event{}

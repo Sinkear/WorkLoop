@@ -1,14 +1,14 @@
 "use client";
 
-// Loop 工作台 · 成本分页：按任务回答两个问题——「这个任务花了我多少钱」
-// 和「上下文用满没有」。金额来自 runtime 的 usage_update（会话累计值按
-// 任务去重汇总），上下文取该任务最满的一次会话。没有上报显示「未采集」，
-// 不把缺数据伪装成 $0。图表是手写 CSS 条，不引入图表库。
+// Loop 工作台 · 成本分页：按任务回答两个问题——「这个任务用了多少 token」
+// 和「上下文用满没有」。token 优先取 runtime 的精确 end-turn 上报；只发
+// usage_update 的 agent 按每次模型调用上下文占用累加估算。没有上报显示
+// 「未采集」，不把缺数据伪装成 0。图表是手写 CSS 条，不引入图表库。
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowUpRight, Coins, Gauge } from "lucide-react";
 import { LoopTabs } from "@/components/loop-tabs";
-import { fmtMs, fmtUsd } from "@/components/training/format";
+import { fmtMs, fmtTokens } from "@/components/training/format";
 import {
   Badge,
   Empty,
@@ -52,32 +52,33 @@ export default function CostsPage() {
   }, [domains.data]);
 
   const measured = tasks.filter((t) => t.has_usage);
-  const totalCost = measured.reduce((n, t) => n + t.cost_usd, 0);
-  const maxCost = measured.reduce((n, t) => Math.max(n, t.cost_usd), 0);
-  const mostExpensive = measured.find((t) => t.cost_usd === maxCost);
+  const totalTokens = measured.reduce((n, t) => n + t.tokens_used, 0);
+  const maxTokens = measured.reduce((n, t) => Math.max(n, t.tokens_used), 0);
+  const mostTokens = maxTokens ? measured.find((t) => t.tokens_used === maxTokens) : undefined;
+  const avgTokens = measured.length ? totalTokens / measured.length : 0;
   const maxCtx = measured.filter((t) => t.context_size > 0).reduce((n, t) => Math.max(n, t.context_pct), 0);
   const fullest = measured.find((t) => t.context_size > 0 && t.context_pct === maxCtx);
-  const avgCost = measured.length ? totalCost / measured.length : 0;
+  const estimatedTasks = measured.filter((t) => t.tokens_estimated).length;
 
   return (
     <PageBody className="space-y-5">
       <PageHeader
         title="Loop 工作台"
-        desc="成本：按任务看金额与上下文占用。金额是模型调用花费，上下文 used/size 是你离模型窗口还有多远。"
+        desc="成本：按任务看 token 用量与上下文占用。优先展示 runtime 精确上报的 token；只会上报上下文的 agent 按每次模型调用占用累加估算。"
       />
       <LoopTabs />
 
       <StatStrip
         items={[
-          { label: "总花费", value: fmtUsd(totalCost), hint: `${measured.length}/${tasks.length} 个任务有 usage 数据` },
-          { label: "最贵任务", value: maxCost ? fmtUsd(maxCost) : "—", hint: mostExpensive?.goal_title || "还没有金额数据" },
+          { label: "Token 用量", value: fmtTokens(totalTokens), hint: `${measured.length}/${tasks.length} 个任务有数据${estimatedTasks ? ` · ${estimatedTasks} 个含估算` : ""}` },
+          { label: "最多 Token", value: maxTokens ? fmtTokens(maxTokens) : "—", hint: mostTokens?.goal_title || "还没有 token 数据" },
+          { label: "平均每任务", value: avgTokens ? fmtTokens(avgTokens) : "—", hint: measured.length ? `按 ${measured.length} 个有数据的任务` : "未采集，不是 0" },
           {
             label: "上下文最满",
             value: maxCtx ? pct(maxCtx) : "—",
             tone: maxCtx >= 1 ? "warn" : maxCtx ? "info" : "muted",
             hint: fullest ? `${fullest.goal_title} · ${compact(fullest.context_used)}/${compact(fullest.context_size)}` : "还没有上下文数据",
           },
-          { label: "平均每任务", value: avgCost ? fmtUsd(avgCost) : "—", hint: measured.length ? `按 ${measured.length} 个有数据的任务` : "未采集，不是 $0" },
         ]}
       />
 
@@ -92,7 +93,7 @@ export default function CostsPage() {
             { value: "365", label: "1 年" },
           ]}
         />
-        <span className="text-[11px] text-ink-3">按任务创建时间统计；会话累计成本已按任务去重。</span>
+        <span className="text-[11px] text-ink-3">按任务创建时间统计；token 精确值优先，缺省用上下文占用累加估算。</span>
       </Toolbar>
 
       {usage.isLoading && !tasks.length ? (
@@ -106,25 +107,25 @@ export default function CostsPage() {
       ) : (
         <>
           <div className="grid items-start gap-4 lg:grid-cols-2">
-            <CostChart tasks={measured} />
+            <TokenChart tasks={measured} />
             <ContextChart tasks={measured.filter((t) => t.context_size > 0)} />
           </div>
 
-          <SectionCard title="按任务" count={tasks.length} bodyClassName="p-0" desc="金额为会话累计成本的去重汇总；上下文取最满的一次会话。">
+          <SectionCard title="按任务" count={tasks.length} bodyClassName="p-0" desc="token 优先取 runtime 精确上报；没有精确值时按每次模型调用上下文占用累加，标记「估算」。">
             {!tasks.length ? (
               <div className="p-4">
                 <Empty icon={<Coins className="h-5 w-5" />}>
-                  最近 {days} 天还没有任务。跑一条任务后，这里会自动出现它的金额与上下文占用。
+                  最近 {days} 天还没有任务。跑一条任务后，这里会自动出现它的 token 用量与上下文占用。
                 </Empty>
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] text-left text-xs">
+                <table className="w-full min-w-[960px] text-left text-xs">
                   <thead className="border-b border-line text-[10px] uppercase tracking-wider text-ink-3">
                     <tr>
                       <th className="px-4 py-2 font-medium">任务</th>
                       <th className="px-2 py-2 font-medium">项目</th>
-                      <th className="px-2 py-2 text-right font-medium">金额</th>
+                      <th className="px-2 py-2 text-right font-medium">Token</th>
                       <th className="px-2 py-2 font-medium">上下文 used / size</th>
                       <th className="px-2 py-2 text-right font-medium">填充</th>
                       <th className="px-2 py-2 text-right font-medium">会话 / run</th>
@@ -141,8 +142,9 @@ export default function CostsPage() {
           </SectionCard>
 
           <p className="px-1 text-[11px] leading-relaxed text-ink-3">
-            金额来自 runtime 上报的 usage_update：同一会话里 cost 是累计值，所以先按会话取最大再按任务求和，避免重复计费。
-            「未采集」表示 runtime 没有上报 usage，不代表任务免费；上下文占用取该任务所有会话中最满的一次。
+            Token 优先来自 runtime 在 prompt 结束时上报的 input/output/total；大多数 agent 只发 usage_update（上下文占用），
+            这里按每次模型调用把 used 累加作为用量估算，并标「估算」——它反映调用规模，不等于账单 token。
+            没有 token 数据时显示「未采集」，不代表任务没有消耗。
           </p>
         </>
       )}
@@ -150,14 +152,14 @@ export default function CostsPage() {
   );
 }
 
-function CostChart({ tasks }: { tasks: TaskUsage[] }) {
-  const rows = [...tasks].filter((t) => t.cost_usd > 0).sort((a, b) => b.cost_usd - a.cost_usd).slice(0, 9);
-  const max = rows[0]?.cost_usd || 1;
+function TokenChart({ tasks }: { tasks: TaskUsage[] }) {
+  const rows = [...tasks].filter((t) => t.tokens_used > 0).sort((a, b) => b.tokens_used - a.tokens_used).slice(0, 9);
+  const max = rows[0]?.tokens_used || 1;
   return (
-    <SectionCard title="成本分布" desc="按任务金额排序，前 9 个。" bodyClassName="p-4">
+    <SectionCard title="Token 用量分布" desc="按任务 token 总量排序，前 9 个；含估算值。" bodyClassName="p-4">
       {!rows.length ? (
         <Empty icon={<Coins className="h-5 w-5" />}>
-          还没有金额数据。等 runtime 上报 usage 后，这里会出现每一条任务的花费。
+          还没有 token 数据。等 runtime 上报 usage 后，这里会出现每一条任务的用量。
         </Empty>
       ) : (
         <div className="space-y-2.5">
@@ -167,9 +169,11 @@ function CostChart({ tasks }: { tasks: TaskUsage[] }) {
                 {t.goal_title}
               </Link>
               <div className="h-2 overflow-hidden rounded-full bg-surface-2">
-                <div className="h-full rounded-full bg-accent/80" style={{ width: `${Math.max(2, (t.cost_usd / max) * 100)}%` }} />
+                <div className="h-full rounded-full bg-accent/80" style={{ width: `${Math.max(2, (t.tokens_used / max) * 100)}%` }} />
               </div>
-              <span className="w-16 text-right font-mono text-[11px] tabular-nums text-ink">{fmtUsd(t.cost_usd)}</span>
+              <span className="w-16 text-right font-mono text-[11px] tabular-nums text-ink" title={t.tokens_estimated ? "含估算" : "精确上报"}>
+                {fmtTokens(t.tokens_used)}{t.tokens_estimated ? "*" : ""}
+              </span>
             </div>
           ))}
         </div>
@@ -229,10 +233,15 @@ function UsageRow({ t, domain }: { t: TaskUsage; domain: string }) {
       </td>
       <td className="px-2 py-2 text-ink-3">{domain || "—"}</td>
       <td className="px-2 py-2 text-right font-mono tabular-nums">
-        {t.has_usage ? (
-          <span className={t.cost_usd > 0 ? "text-ink" : "text-ink-3"}>{fmtUsd(t.cost_usd)}</span>
+        {t.tokens_used > 0 ? (
+          <span className="inline-flex items-center gap-1 text-ink">
+            {fmtTokens(t.tokens_used)}
+            {t.tokens_estimated ? (
+              <span className="rounded border border-line px-1 text-[9px] text-ink-3" title="按每次模型调用上下文占用累加估算，不是官方账单">估算</span>
+            ) : null}
+          </span>
         ) : (
-          <span className="text-ink-3" title="runtime 没有上报 usage，不代表免费">未采集</span>
+          <span className="text-ink-3" title="runtime 没有上报 token">未采集</span>
         )}
       </td>
       <td className="px-2 py-2">
