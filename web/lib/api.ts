@@ -1,4 +1,4 @@
-import type { Runtime, Agent, Goal, Run, Comment, Squad, SquadMember, SquadRole, SquadRoleView, Schedule, Domain, TimelineItem, TeamImportResponse, TemplateSummary, TemplateDetail, ApplySquadOverrides, ApplySquadResult, ApplyProjectOverrides, ApplyProjectResult, ApplyWorkflowOverrides, ApplyWorkflowResult, TemplateRepoConfig, TemplateFetchResult, WebhookStatus, WebhookRegisterResult, Connection, ConnectionWebhookStatus, ProjectSquad, ExecutionMode, RsiSession, RsiDetail, RsiOverview, RsiRound, RsiFindingStatus, WorkflowGraph, WorkflowGoalSummary, TrainingLoop, TaskUsage } from "./types";
+import type { Runtime, Agent, Goal, Run, Comment, Squad, SquadMember, SquadRole, SquadRoleView, Schedule, Domain, TimelineItem, TeamImportResponse, TemplateSummary, TemplateDetail, ApplySquadOverrides, ApplySquadResult, ApplyProjectOverrides, ApplyProjectResult, ApplyWorkflowOverrides, ApplyWorkflowResult, TemplateRepoConfig, TemplateFetchResult, WebhookStatus, WebhookRegisterResult, Connection, ConnectionWebhookStatus, ProjectSquad, ExecutionMode, RsiSession, RsiDetail, RsiOverview, RsiRound, RsiFindingStatus, WorkflowGraph, WorkflowGoalSummary, TrainingLoop, TaskUsage, Blueprint, BlueprintVersion } from "./types";
 
 // 默认走同源 /backend/*（Next rewrites 转发到本机 daemon 47813）——反代出
 // 去时浏览器无需直连 daemon。本地直连场景可显式设置 NEXT_PUBLIC_API_URL。
@@ -275,6 +275,17 @@ export const addSquadMember = (
 ) => api<SquadMember>(`/squads/${squadId}/members`, { method: "POST", body: JSON.stringify(body) });
 export const listSquadMembers = (squadId: string) =>
   api<SquadMember[]>(`/squads/${squadId}/members`);
+
+// 补齐小队的默认工作流：后端幂等——已有已发布工作流就复用并设为默认，
+// 没有就生成一条可执行的默认流程并发布 v1。Web 建小队时后端已自动调用，
+// 这个显式入口用于修复历史小队（以及建任务前兜底）。
+export const ensureSquadDefaultWorkflow = (squadId: string) =>
+  api<{
+    squad: Squad;
+    blueprint: Blueprint;
+    version?: import("./types").BlueprintVersion;
+    created: boolean;
+  }>(`/squads/${squadId}/default-workflow`, { method: "POST" });
 
 // ── Squad role vocabulary registry (proposal §11.8) ──
 

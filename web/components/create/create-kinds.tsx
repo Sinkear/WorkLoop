@@ -130,7 +130,13 @@ export const KIND_META: Record<CreateKind, CreateKindMeta> = {
   },
 };
 
-export const KIND_ORDER: CreateKind[] = ["project", "goal", "squad", "agent", "workflow", "schedule"];
+export const KIND_ORDER: CreateKind[] = ["project", "agent", "squad", "workflow", "goal", "schedule"];
+
+// 推荐创建顺序（引导用）：项目 → 智能体 → 小队 → 工作流 → 任务。
+// 智能体排在小队前不是偏好，而是依赖：小队必须有 leader，成员也来自智能体。
+// 工作流必须归小队；任务再挂到项目下、选小队和工作流。定时任务属于「有了
+// 稳定流程之后」的自动化，不进入首次建站的引导。
+export const GUIDED_ORDER: CreateKind[] = ["project", "agent", "squad", "workflow", "goal"];
 
 export const KIND_TONE: Record<CreateKindMeta["tone"], { tile: string; ring: string }> = {
   teal: { tile: "bg-tone-teal/10 text-tone-teal", ring: "group-hover:border-tone-teal/40" },

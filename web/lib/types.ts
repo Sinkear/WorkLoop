@@ -437,6 +437,8 @@ export interface Squad {
   instructions: string;
   /** 默认工作流（blueprint id，不是版本）。'' = 自动拆解。 */
   default_workflow_id: string;
+  /** 该默认工作流当前是否有已发布版本；false 时任务只能自动拆解。 */
+  default_workflow_published?: boolean;
   created_at: string;
 }
 

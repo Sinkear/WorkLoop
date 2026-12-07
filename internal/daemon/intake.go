@@ -858,6 +858,16 @@ func (d *Daemon) doCreateSquad(ctx context.Context, sq squadAction) intakeResult
 			failed = append(failed, mid)
 		}
 	}
+	// A squad without a workflow can never iterate: make the platform default
+	// right here so the very next task can pin it. Best-effort — the squad
+	// itself succeeded and the repair endpoint can fill it in later.
+	if d.blueprintSvc != nil {
+		if _, _, _, werr := d.blueprintSvc.EnsureDefaultWorkflow(ctx, createdSquad.ID); werr != nil {
+			logging.Warnf("intake: squad %s default workflow: %v", createdSquad.ID, werr)
+		} else if fresh, gerr := d.squadSvc.Get(ctx, createdSquad.ID); gerr == nil {
+			createdSquad = fresh
+		}
+	}
 	if len(failed) > 0 {
 		return reply(fmt.Sprintf("⚠️ 已创建 squad：%s（%s），但以下成员添加失败：%s", createdSquad.Name, shortID(createdSquad.ID), strings.Join(failed, "、")))
 	}

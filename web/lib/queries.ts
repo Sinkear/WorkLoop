@@ -71,6 +71,7 @@ import {
   deleteSquad,
   addSquadMember,
   listSquadMembers,
+  ensureSquadDefaultWorkflow,
   listSquadRoles,
   registerSquadRole,
   removeSquadRole,
@@ -772,7 +773,12 @@ export function useCreateSquad() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: createSquad,
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.squads }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.squads });
+      // 后端在建小队时同时生成默认工作流；刷新工作流列表，引导里的
+      // 「工作流」步骤和任务表单的可选列表才会立刻对上。
+      qc.invalidateQueries({ queryKey: ["blueprints"] });
+    },
   });
 }
 export function useDeleteSquad() {
@@ -780,6 +786,20 @@ export function useDeleteSquad() {
   return useMutation({
     mutationFn: deleteSquad,
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.squads }),
+  });
+}
+
+// 历史小队/模板小队缺默认工作流时的修复入口：成功后会同时刷新小队与
+// 工作流列表，任务表单下一次选择这支小队就能拿到默认工作流。
+export function useEnsureSquadDefaultWorkflow() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (squadId: string) => ensureSquadDefaultWorkflow(squadId),
+    onSuccess: (_data, squadId) => {
+      qc.invalidateQueries({ queryKey: qk.squads });
+      qc.invalidateQueries({ queryKey: qk.squad(squadId) });
+      qc.invalidateQueries({ queryKey: ["blueprints"] });
+    },
   });
 }
 export function useSquadMembers(squadId: string) {
@@ -1191,6 +1211,8 @@ export function useApplySquadTemplate() {
       qc.invalidateQueries({ queryKey: qk.agents });
       qc.invalidateQueries({ queryKey: qk.squads });
       qc.invalidateQueries({ queryKey: qk.skills });
+      // The team apply also creates the squad's default workflow.
+      qc.invalidateQueries({ queryKey: ["blueprints"] });
     },
   });
 }
@@ -1208,6 +1230,7 @@ export function useApplyProjectTemplate() {
       qc.invalidateQueries({ queryKey: qk.goals });
       qc.invalidateQueries({ queryKey: qk.schedules });
       qc.invalidateQueries({ queryKey: qk.templates });
+      qc.invalidateQueries({ queryKey: ["blueprints"] });
     },
   });
 }

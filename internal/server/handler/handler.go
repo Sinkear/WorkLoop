@@ -219,6 +219,7 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /squads", h.listSquads)
 	mux.HandleFunc("POST /squads", h.createSquad)
+	mux.HandleFunc("POST /squads/{id}/default-workflow", h.ensureSquadDefaultWorkflow)
 	mux.HandleFunc("GET /squads/{id}", h.getSquad)
 	mux.HandleFunc("PUT /squads/{id}", h.updateSquad)
 	mux.HandleFunc("DELETE /squads/{id}", h.deleteSquad)
@@ -776,7 +777,38 @@ func (h *Handlers) createSquad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.Squad.Create(r.Context(), sq)
+	if err == nil && out != nil && h.Blueprint != nil {
+		// Every newly created squad gets a default workflow: the task form
+		// resolves it, and without one a squad task can only auto-decompose
+		// (never iterate). A failure here must not undo the squad — report
+		// the squad and leave the workflow for the explicit repair endpoint.
+		if _, _, _, werr := h.Blueprint.EnsureDefaultWorkflow(r.Context(), out.ID); werr != nil {
+			logging.Warnf("squad %s: generate default workflow: %v", out.ID, werr)
+		} else if fresh, ferr := h.Squad.Get(r.Context(), out.ID); ferr == nil {
+			out = fresh
+		}
+	}
 	writeJSON(w, out, err)
+}
+func (h *Handlers) ensureSquadDefaultWorkflow(w http.ResponseWriter, r *http.Request) {
+	if h.Blueprint == nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("workflow service not configured"))
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := h.Squad.Get(r.Context(), id); err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	bp, version, created, err := h.Blueprint.EnsureDefaultWorkflow(r.Context(), id)
+	if err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	out, _ := h.Squad.Get(r.Context(), id)
+	writeJSON(w, map[string]any{
+		"squad": out, "blueprint": bp, "version": version, "created": created,
+	}, nil)
 }
 func (h *Handlers) listSquads(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Squad.List(r.Context())

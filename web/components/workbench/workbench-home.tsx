@@ -14,7 +14,7 @@ import { type RefObject, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight, ArrowUp, Check, CornerDownLeft, Loader2, Sparkles } from "lucide-react";
 import { BrandMark, BrandWordmark } from "@/components/brand";
-import { KIND_META, KIND_ORDER, KIND_TONE, type CreateStep } from "@/components/create/create-kinds";
+import { KIND_META, GUIDED_ORDER, KIND_ORDER, KIND_TONE, type CreateStep } from "@/components/create/create-kinds";
 import { CREATE_TEMPLATES } from "@/lib/task-template";
 import { cn } from "@/lib/utils";
 import type { CreateKind } from "@/lib/task-template";
@@ -181,14 +181,22 @@ export function CreateComposer({
 
 // ── 起步卡片 ──────────────────────────────────────────────────────
 
-export function StarterGrid({ steps = [] }: {
+export function StarterGrid({ steps = [], currentKind }: {
   /** 创建进度：用来在卡片上标 01–06 的顺序，并给已建好的打勾。 */
   steps?: CreateStep[];
+  /** 当前正在创建的类型：高亮“下一步”，其余步骤保持可见但不抢注意力。 */
+  currentKind?: CreateKind;
 }) {
-  // 顺序以「推荐创建顺序」为准（项目 → 智能体 → 小队 → 工作流 → 任务），
-  // 步骤表里没有的类型（定时任务）排在最后；编号在卡片上重新连续排 01–06。
+  // 顺序以引导顺序为准（项目 → 智能体 → 小队 → 工作流 → 任务），
+  // 步骤表里没有的类型（运行环境、定时任务）排在最后；编号重新连续排。
   const seq: CreateKind[] = [];
   const doneOf = new Map<CreateKind, boolean>();
+  for (const k of GUIDED_ORDER) {
+    const step = steps.find((s) => s.kind === k);
+    if (!step) continue;
+    seq.push(k);
+    doneOf.set(k, step.done);
+  }
   for (const step of steps) {
     if (!step.kind || seq.includes(step.kind)) continue;
     seq.push(step.kind);
@@ -202,6 +210,7 @@ export function StarterGrid({ steps = [] }: {
         const m = KIND_META[k];
         const tone = KIND_TONE[m.tone];
         const done = doneOf.get(k) ?? false;
+        const current = !done && k === currentKind;
         // 卡片是「去对应功能页」的快捷入口（2026-12 用户要求）：点卡片不再往
         // 输入框里填文案，直接落到那个列表页，想建就在那里弹 AI 对话框。
         const href = steps.find((s) => s.kind === k)?.href ?? m.backHref;
@@ -210,7 +219,10 @@ export function StarterGrid({ steps = [] }: {
             key={k}
             href={href}
             className={cn(
-              "starter-card group relative flex flex-col items-start rounded-xl border border-line bg-surface-1 p-3.5 text-left",
+              "starter-card group relative flex flex-col items-start rounded-xl border bg-surface-1 p-3.5 text-left",
+              current
+                ? "border-accent/50 ring-1 ring-accent/25"
+                : "border-line",
               tone.ring,
             )}
           >
@@ -220,13 +232,20 @@ export function StarterGrid({ steps = [] }: {
                 "absolute right-2.5 top-2.5 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-md border px-1 text-[10px] font-medium tabular-nums",
                 done
                   ? "border-ok/30 bg-ok/5 text-ok"
-                  : "border-line text-ink-3 group-hover:border-line-strong group-hover:text-ink-2",
+                  : current
+                    ? "border-accent/40 bg-accent/10 text-accent"
+                    : "border-line text-ink-3 group-hover:border-line-strong group-hover:text-ink-2",
               )}
             >
               {String(i + 1).padStart(2, "0")}
               {done && <Check className="h-2.5 w-2.5" />}
             </span>
-            <span className={cn("mb-2.5 flex h-8 w-8 items-center justify-center rounded-lg", tone.tile)}>
+            {current && (
+              <span className="absolute left-3 top-3 rounded bg-accent/12 px-1.5 py-0.5 text-[9px] font-medium text-accent">
+                下一步
+              </span>
+            )}
+            <span className={cn("mb-2.5 flex h-8 w-8 items-center justify-center rounded-lg", tone.tile, current && "mt-4")}>
               {m.icon}
             </span>
             <span className="text-[13px] font-semibold text-ink">{m.label}</span>
@@ -276,6 +295,12 @@ export function WorkbenchCreateScreen({
   /** 画布顶部右侧的工具栏（如 新建/对话 切换器）。 */
   toolbar?: ReactNode;
 }) {
+  const nextStep = steps.find((s) => !s.done) ?? steps.find((s) => s.kind) ?? null;
+  const allReady = steps.length > 0 && steps.every((s) => s.done);
+  const nextHref = allReady
+    ? steps.find((s) => s.kind === "goal")?.href ?? "/goals"
+    : nextStep?.href ?? "/goals";
+
   return (
     <div className="workbench-canvas min-h-full">
       <div className="mx-auto w-full max-w-[900px] px-6 pb-20 pt-10 sm:pt-14">
@@ -306,16 +331,38 @@ export function WorkbenchCreateScreen({
         <div className="mt-10">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
             <div>
-              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">从哪一步开始</h2>
+              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">按顺序创建</h2>
               <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
-                按 01 → 06 建；已存在的编号会变绿并打勾，点卡片直接去对应页面建。
+                项目 → 智能体 → 小队 → 工作流 → 任务；已就绪的会变绿并打勾。
               </p>
             </div>
             <span className="rounded-full border border-line bg-surface-1 px-2 py-0.5 text-[11px] tabular-nums text-ink-3">
               {steps.filter((x) => x.done).length} / {steps.length} 就绪
             </span>
           </div>
-          <StarterGrid steps={steps} />
+          <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-accent/[0.06] px-3.5 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-mono uppercase tracking-[0.08em] text-accent">
+                {allReady ? "全部就绪" : "下一步"}
+              </p>
+              <p className="mt-0.5 text-[13px] font-medium text-ink">
+                {allReady
+                  ? "项目、智能体、小队、工作流和运行环境都齐了——现在去建一条任务。"
+                  : nextStep
+                    ? `${nextStep.label}：${nextStep.desc}`
+                    : "接着往下建。"}
+              </p>
+            </div>
+            {nextStep && (
+              <Link
+                href={nextHref}
+                className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink transition-colors hover:bg-accent-dim"
+              >
+                {allReady ? "去建任务" : nextStep?.kind ? `去创建${nextStep.label}` : `去配置${nextStep?.label ?? "运行环境"}`}
+              </Link>
+            )}
+          </div>
+          <StarterGrid steps={steps} currentKind={nextStep?.kind} />
         </div>
       </div>
     </div>

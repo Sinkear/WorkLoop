@@ -1366,6 +1366,228 @@ func (s *BlueprintService) Get(ctx context.Context, id string) (*Blueprint, []Bl
 	return &b, versions, nil
 }
 
+// EnsureDefaultWorkflow makes sure a squad has a usable default workflow. A
+// squad created through the normal create paths (Web/intake/template apply)
+// should not be left without one: the task form resolves this default at
+// creation time, and a squad task with no workflow can only auto-decompose
+// (never train/iterate). The method is idempotent:
+//
+//  1. default already points at a published workflow of this squad → keep it;
+//  2. the squad already owns published workflows but no default → leave the
+//     explicit "no default" choice alone (the squad page's auto-decompose);
+//  3. a previous auto-generation left a platform draft → publish it (recovery);
+//  4. otherwise create a minimal one-node workflow assigned to squad:<id>
+//     (resolves the CURRENT leader at compile time), publish v1 and set it as
+//     the default.
+//
+// "created" reports whether a new blueprint was generated in this call
+// (false when the default was already set, or an explicit no-default choice
+// was respected).
+func (s *BlueprintService) EnsureDefaultWorkflow(ctx context.Context, squadID string) (*Blueprint, *BlueprintVersion, bool, error) {
+	squadID = strings.TrimSpace(squadID)
+	if squadID == "" {
+		return nil, nil, false, NewFieldRequiredError("squad id")
+	}
+	var squadName, currentDefault string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT name, COALESCE(default_workflow_id,'') FROM squad WHERE id=?`, squadID).
+		Scan(&squadName, &currentDefault)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("load squad: %w", err)
+	}
+
+	// 1. The current default is still a published workflow of this squad.
+	if currentDefault != "" {
+		var published int
+		err := s.st.DB().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id
+			 WHERE b.id=? AND b.squad_id=? AND bv.status='published'`,
+			currentDefault, squadID).Scan(&published)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("check squad default workflow: %w", err)
+		}
+		if published > 0 {
+			bp, versions, err := s.Get(ctx, currentDefault)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			latest := latestPublished(versions)
+			return bp, latest, false, nil
+		}
+	}
+
+	all, err := s.ListBySquad(ctx, squadID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// 2. Respect a deliberate "auto-decompose, no default" choice: an existing
+	// published workflow without default_workflow_id means the user (or a
+	// previous product version) chose not to default to it. Do not silently
+	// promote it — that would contradict the squad page's explicit option.
+	for i := range all {
+		if all[i].LatestVersionID != "" {
+			return nil, nil, false, nil
+		}
+	}
+
+	name := squadName + " 默认工作流"
+	// 3. Recover a previous auto-generation that created the draft but failed
+	// before publishing (context cancel, DB error, process restart). Reusing
+	// the draft keeps the repair endpoint working instead of tripping the
+	// UNIQUE(squad_id,name) constraint on a duplicate create.
+	for i := range all {
+		bp := all[i]
+		if bp.CreatedByType != "platform" || bp.Name != name || bp.LatestVersionID != "" {
+			continue
+		}
+		versions, err := s.ListVersions(ctx, bp.ID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if len(versions) != 1 || versions[0].Status != "draft" {
+			continue
+		}
+		published, err := s.publishDefaultWorkflow(ctx, squadID, versions[0].ID)
+		if err != nil {
+			return &bp, nil, false, err
+		}
+		bp.LatestVersionID = published.ID
+		bp.LatestVersion = published.Version
+		bp.LatestVersionStatus = "published"
+		bp.VersionCount = 1
+		return &bp, published, false, nil
+	}
+
+	// 4. Create the minimal default workflow. squad:<id> is resolved to the
+	// current leader at compile time, so changing the leader later does not
+	// leave the published graph pointing at the old agent.
+	description := "平台在创建小队时生成的默认执行流程；后续可在工作流里替换步骤与分工。"
+	spec := map[string]any{
+		"name":        name,
+		"description": description,
+		"nodes": []any{
+			map[string]any{
+				"id":    "n_execute",
+				"type":  "task",
+				"title": "执行任务",
+				"task": map[string]any{
+					"assignee": "squad:" + squadID,
+					"brief":    "围绕目标「{{goal.title}}」完成工作，并在任务评论里说明结果。",
+				},
+			},
+			map[string]any{"id": "end_ok", "type": "end", "title": "完成"},
+		},
+		"edges": []any{
+			map[string]any{"source": "n_execute", "source_handle": "done", "target": "end_ok"},
+		},
+	}
+	content, err := json.Marshal(spec)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	bp, err := s.CreateForSquad(ctx, squadID, name, description, string(content), "platform", "")
+	if err != nil {
+		return nil, nil, false, err
+	}
+	versions, err := s.ListVersions(ctx, bp.ID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if len(versions) == 0 {
+		return bp, nil, true, NewValidationError("默认工作流创建后没有草稿版本")
+	}
+	draft := versions[len(versions)-1] // ListVersions is newest first; v1 is last
+	published, err := s.publishDefaultWorkflow(ctx, squadID, draft.ID)
+	if err != nil {
+		return bp, nil, true, err
+	}
+	bp.LatestVersionID = published.ID
+	bp.LatestVersion = published.Version
+	bp.LatestVersionStatus = "published"
+	bp.VersionCount = len(versions)
+	return bp, published, true, nil
+}
+
+// publishDefaultWorkflow publishes a freshly generated default workflow AND
+// writes squad.default_workflow_id in ONE transaction. Splitting the two
+// statements leaves a crash/cancel window where the version is published but
+// the squad has no default; the retry then sees "published workflow, no
+// default" and rightly refuses to promote it, so the squad would be stranded
+// on auto-decompose forever. Atomic here is the only crash-safe shape.
+func (s *BlueprintService) publishDefaultWorkflow(ctx context.Context, squadID, versionID string) (*BlueprintVersion, error) {
+	v, err := s.getVersion(ctx, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if v.Status != "draft" {
+		return nil, NewConflictError(fmt.Sprintf("version %d is already %s", v.Version, v.Status))
+	}
+	g, err := s.validateContent(ctx, v.Content)
+	if err != nil {
+		return nil, err
+	}
+	var ownerSquadID string
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT squad_id FROM blueprint WHERE id=?`, v.BlueprintID).Scan(&ownerSquadID); err != nil {
+		return nil, fmt.Errorf("load workflow owner: %w", err)
+	}
+	if ownerSquadID != squadID {
+		return nil, NewValidationError("default workflow must be owned by this squad")
+	}
+	if err := validateSpecAssigneeOwnership(g, ownerSquadID); err != nil {
+		return nil, err
+	}
+
+	tx, err := s.st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE blueprint_version SET status='published', changelog=? WHERE id=? AND status='draft'`,
+		"创建小队时自动生成默认工作流", versionID)
+	if err != nil {
+		return nil, fmt.Errorf("publish default workflow version: %w", err)
+	}
+	// The draft check above is a read outside this transaction; a concurrent
+	// DELETE /blueprint-versions/{id} can remove the row in between. Only write
+	// the squad default if the flip actually hit the draft row, else the squad
+	// would point at a versionless blueprint and the name UNIQUE would block
+	// the repair path.
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, NewConflictError("default workflow draft changed concurrently — retry")
+	}
+	res, err = tx.ExecContext(ctx,
+		`UPDATE squad SET default_workflow_id=? WHERE id=?`, v.BlueprintID, squadID)
+	if err != nil {
+		return nil, fmt.Errorf("set squad default workflow: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, NewValidationError(fmt.Sprintf("squad %q not found", squadID))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.bus.Publish(ctx, events.Event{Topic: "blueprint.published", Payload: map[string]any{
+		"blueprint_id": v.BlueprintID, "version_id": v.ID, "version": v.Version,
+	}})
+	return s.getVersion(ctx, versionID)
+}
+
+// latestPublished returns the newest published version in a version list.
+func latestPublished(versions []BlueprintVersion) *BlueprintVersion {
+	for i := range versions {
+		if versions[i].Status == "published" {
+			v := versions[i]
+			return &v
+		}
+	}
+	return nil
+}
+
 // Delete removes a blueprint with its versions and proposals. It refuses
 // while a non-terminal goal still pins a version of the blueprint (an active
 // blueprint-driven goal must not lose its authority). Terminal goals keep

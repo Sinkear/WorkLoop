@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, RefreshCw, FolderGit2, Users, ListChecks, CheckCircle2, XCircle, Loader2, FileBox, Search, Package } from "lucide-react";
 import { Button, Dialog, Field, inputCls, Empty } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,7 @@ export function ProjectTemplateDialog({
   /** 从实践卡片点进来时预选好模板，直接看到预览。 */
   initialId?: string;
 }) {
+  const router = useRouter();
   const { data: templates, isLoading: loadingList } = useTemplates("project");
   const refresh = useRefreshTemplates();
   const [search, setSearch] = useState("");
@@ -145,10 +147,24 @@ export function ProjectTemplateDialog({
       wide
       footer={
         step === "done" ? (
-          <>
-            <Button variant="outline" onClick={onClose}>关闭</Button>
-            <Button onClick={reset}>继续创建</Button>
-          </>
+          resultDomain ? (
+            <>
+              <Button variant="outline" onClick={onClose}>关闭</Button>
+              <Button
+                onClick={() => {
+                  onClose();
+                  router.push(`/projects/${resultDomain.id}`);
+                }}
+              >
+                打开项目
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={onClose}>关闭</Button>
+              <Button onClick={reset}>重新选择模板</Button>
+            </>
+          )
         ) : (
           <>
             {applyError && (
@@ -424,7 +440,7 @@ function PreviewBox({ spec }: { spec: ProjectTemplateSpec }) {
           <span>
             团队：{team.squad.name || "（未命名小队）"}
             （leader {team.squad.leader}
-            {team.squad.members?.length ? `，成员 ${team.squad.members.map((m) => m.name).join("、")}` : ""}）
+            {team.squad.members?.length ? `，成员 ${team.squad.members.map((m) => m.name).join("、")}` : ""}）；会自动生成并发布一条默认工作流
           </span>
         </p>
       )}
