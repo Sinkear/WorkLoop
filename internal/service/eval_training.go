@@ -160,14 +160,16 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	validated := make([]EvalCase, 0, len(cases))
 	for _, c := range cases {
 		if c.Status == CaseValidated {
-			validated = append(validated, c)
+			if !c.Holdout {
+				validated = append(validated, c)
+			}
 		}
 	}
 	if len(validated) == 0 {
 		return nil, none, NewValidationError("suite has no validated case — nothing to measure")
 	}
 
-	smokeSet, err := s.selectSmokeCases(ctx, su.ID, validated, cfg.SmokeCases)
+	smokeSet, err := s.selectSmokeCases(ctx, su.ID, validated, cfg.SmokeCases, cfg.MinPairs)
 	if err != nil {
 		return nil, none, err
 	}
@@ -180,7 +182,7 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	smokePassed := 0
 	var smokeFails []string
 	for _, c := range smokeSet {
-		run, passed, err := s.evalAndRecord(ctx, su, c, in.CandidateVersionID, PhaseSmoke, in.Executor, in.Judge)
+		run, passed, err := s.evalAndRecord(ctx, su, c, in.CandidateVersionID, PhaseSmoke, round, in.Executor, in.Judge)
 		if err != nil {
 			return nil, none, err
 		}
@@ -244,11 +246,11 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	var mandatory []PointVerdict
 	var hasUsage bool
 	for _, c := range paired {
-		baseRun, basePassed, err := s.evalAndRecord(ctx, su, c, in.BaselineVersionID, PhaseFull, in.Executor, in.Judge)
+		baseRun, basePassed, err := s.evalAndRecord(ctx, su, c, in.BaselineVersionID, PhaseFull, round, in.Executor, in.Judge)
 		if err != nil {
 			return nil, none, err
 		}
-		candRun, candPassed, err := s.evalAndRecord(ctx, su, c, in.CandidateVersionID, PhaseFull, in.Executor, in.Judge)
+		candRun, candPassed, err := s.evalAndRecord(ctx, su, c, in.CandidateVersionID, PhaseFull, round, in.Executor, in.Judge)
 		if err != nil {
 			return nil, none, err
 		}
@@ -312,7 +314,7 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 // evalAndRecord runs one arm and persists the row. passed is the platform's
 // decision (all mandatory points pass, no unknown), never the runner's claim.
 func (s *EvalService) evalAndRecord(ctx context.Context, su *EvalSuite, c EvalCase, versionID, phase string,
-	ex CaseExecutor, judge CaseJudge) (*EvalRun, bool, error) {
+	round *EvalRound, ex CaseExecutor, judge CaseJudge) (*EvalRun, bool, error) {
 	input := CaseInput{
 		SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: versionID,
 		Prompt: c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
@@ -348,7 +350,7 @@ func (s *EvalService) evalAndRecord(ctx context.Context, su *EvalSuite, c EvalCa
 	run, err := s.RecordRun(ctx, EvalRun{
 		SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: versionID,
 		Phase: phase, RepeatIdx: 0, Seed: versionID, Status: status,
-		CostMS: out.CostMS, CostUSD: out.CostUSD,
+		RoundNo: round.RoundNo, CostMS: out.CostMS, CostUSD: out.CostUSD,
 		ResultJSON: out.Artifact, JudgeJSON: mustJSON(verdicts),
 	})
 	if err != nil {
@@ -363,10 +365,11 @@ func (s *EvalService) evalAndRecord(ctx context.Context, su *EvalSuite, c EvalCa
 func (s *EvalService) reusableRun(ctx context.Context, suiteID, caseID, versionID string) (*EvalRun, bool, error) {
 	r := &EvalRun{}
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at
-		 FROM eval_run WHERE suite_id=? AND case_id=? AND blueprint_version_id=? AND phase=? AND repeat_idx=0`,
+		`SELECT id,suite_id,case_id,blueprint_version_id,phase,repeat_idx,round_no,seed,status,cost_ms,cost_usd,result_json,judge_json,created_at
+		 FROM eval_run WHERE suite_id=? AND case_id=? AND blueprint_version_id=? AND phase=? AND repeat_idx=0 AND status <> 'error'
+		 ORDER BY round_no DESC, created_at DESC, rowid DESC LIMIT 1`,
 		suiteID, caseID, versionID, PhaseFull).
-		Scan(&r.ID, &r.SuiteID, &r.CaseID, &r.BlueprintVersionID, &r.Phase, &r.RepeatIdx, &r.Seed, &r.Status,
+		Scan(&r.ID, &r.SuiteID, &r.CaseID, &r.BlueprintVersionID, &r.Phase, &r.RepeatIdx, &r.RoundNo, &r.Seed, &r.Status,
 			&r.CostMS, &r.CostUSD, &r.ResultJSON, &r.JudgeJSON, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -393,7 +396,7 @@ func verdictsFromJSON(raw string) []PointVerdict {
 // selectSmokeCases prefers probes whose latest run failed (the "recent
 // failures first" rule), then cases explicitly flagged smoke, then the rest.
 // Deterministic ties keep rounds reproducible.
-func (s *EvalService) selectSmokeCases(ctx context.Context, suiteID string, cases []EvalCase, n int) ([]EvalCase, error) {
+func (s *EvalService) selectSmokeCases(ctx context.Context, suiteID string, cases []EvalCase, n, minPairs int) ([]EvalCase, error) {
 	latest := map[string]string{}
 	rows, err := s.st.DB().QueryContext(ctx,
 		`SELECT case_id,status FROM eval_run WHERE suite_id=? ORDER BY created_at`, suiteID)
@@ -426,6 +429,13 @@ func (s *EvalService) selectSmokeCases(ctx context.Context, suiteID string, case
 	})
 	if n > len(sorted) {
 		n = len(sorted)
+	}
+	maxSmoke := len(sorted) - minPairs
+	if maxSmoke < 0 {
+		maxSmoke = 0
+	}
+	if n > maxSmoke {
+		n = maxSmoke
 	}
 	return sorted[:n], nil
 }

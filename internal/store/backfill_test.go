@@ -19,10 +19,8 @@ func TestOpenBackfillsLegacyProbeExecutionContext(t *testing.T) {
 		status TEXT NOT NULL DEFAULT 'backlog',
 		assignee_type TEXT NOT NULL DEFAULT 'agent',
 		assignee_id TEXT NOT NULL DEFAULT '',
-		connection_id TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL,
-		source_ref TEXT NOT NULL DEFAULT '',
-		execution_context TEXT NOT NULL DEFAULT ''
+		source_ref TEXT NOT NULL DEFAULT ''
 	)`); err != nil {
 		t.Fatalf("create old table: %v", err)
 	}
@@ -38,8 +36,8 @@ func TestOpenBackfillsLegacyProbeExecutionContext(t *testing.T) {
 		{"ordinary", "", ""},
 	}
 	for _, row := range rows {
-		if _, err := raw.Exec(`INSERT INTO goal (id,title,created_at,source_ref,execution_context) VALUES (?,?,?,?,?)`,
-			row.id, row.id, "2026-12-01T00:00:00Z", row.ref, row.context); err != nil {
+		if _, err := raw.Exec(`INSERT INTO goal (id,title,created_at,source_ref) VALUES (?,?,?,?)`,
+			row.id, row.id, "2026-12-01T00:00:00Z", row.ref); err != nil {
 			t.Fatalf("insert %s: %v", row.id, err)
 		}
 	}

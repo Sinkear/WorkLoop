@@ -34,6 +34,16 @@ type session struct {
 	current *eventForwarder
 }
 
+type usageEvent struct {
+	used  int
+	total int
+	cost  float64
+}
+
+type usageForwarder interface {
+	push(usageEvent)
+}
+
 // OpenSession opens a persistent session — the SAME Backend the registry
 // holds implements both surfaces (Execute for the per-run path, OpenSession
 // for the pooled path, 决策 6-21).
@@ -233,7 +243,8 @@ func (s *session) OnAvailableCommandsUpdate([]acp.AvailableCommand) {}
 func (s *session) OnModeUpdate(acp.SessionModeId)                   {}
 func (s *session) OnConfigOptionUpdate([]acp.SessionConfigOption)   {}
 func (s *session) OnUsageUpdate(used, total int, cost *acp.Cost) {
-	if s.current == nil {
+	forwarder := s.route()
+	if forwarder == nil {
 		return
 	}
 	e := proto.Event{Type: proto.EventUsage, ContextUsed: used, ContextSize: total}
@@ -241,6 +252,6 @@ func (s *session) OnUsageUpdate(used, total int, cost *acp.Cost) {
 		e.CostUSD = cost.Amount
 		e.Currency = cost.Currency
 	}
-	s.current.push(e)
+	forwarder.push(e)
 }
 func (s *session) OnSessionInfo(string, map[string]any) {}
