@@ -115,6 +115,50 @@ func TestHandoffEventRecorded(t *testing.T) {
 	}
 }
 
+// TestHandoffEventFromRunIgnoresNonOwnerRuns is the P1 regression: only the
+// owner run is terminated on handoff, so sub-goal/review/consult/verify runs
+// may still be running with a LATER started_at. from_run_id must still point
+// at the old owner's run, never at such a non-owner run.
+func TestHandoffEventFromRunIgnoresNonOwnerRuns(t *testing.T) {
+	gs, rs, _, st := newTestCluster(t)
+	ctx := context.Background()
+	owner := seedAgent(t, st, "owner")
+	reviewer := seedAgent(t, st, "reviewer")
+	target := seedAgent(t, st, "target")
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: seedDomain(t, st), AssigneeType: "agent", AssigneeID: owner, Status: "active"})
+	if err != nil {
+		t.Fatalf("create goal: %v", err)
+	}
+	ownerRun, err := rs.EnqueueForGoal(ctx, *g)
+	if err != nil {
+		t.Fatalf("enqueue owner: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE run SET status='running', started_at=? WHERE id=?`,
+		"2026-08-17T09:00:00Z", ownerRun.ID); err != nil {
+		t.Fatalf("stamp owner running: %v", err)
+	}
+	// A non-owner role starts later and keeps running across the handoff.
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO run (id,goal_id,agent_id,status,role,attempt,started_at,queued_at,created_at)
+		 VALUES ('run-later-review',?,?,'running','review',1,?,?,?)`,
+		g.ID, reviewer, "2026-08-17T09:05:00Z", "2026-08-17T09:05:00Z", "2026-08-17T09:05:00Z"); err != nil {
+		t.Fatalf("insert later review run: %v", err)
+	}
+
+	if _, err := gs.Assign(ctx, g.ID, "agent", target, "take over", "human", ""); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+	var fromRunID string
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT from_run_id FROM handoff_event WHERE goal_id=?`, g.ID).Scan(&fromRunID); err != nil {
+		t.Fatalf("handoff_event row: %v", err)
+	}
+	if fromRunID != ownerRun.ID {
+		t.Fatalf("from_run_id must be the old owner run %q, got %q (later non-owner run must be ignored)", ownerRun.ID, fromRunID)
+	}
+}
+
 // TestHandoffEventRecordsAgentActor is the regression for the goal-assign-via-
 // HTTP identity loss. When an agent hands off over /rpc, the run token resolves
 // to (actorType="agent", actorID=<owner agent>); the HTTP surface passed ("","")
