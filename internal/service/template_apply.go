@@ -968,7 +968,7 @@ func (s *TemplateApplyService) probeGit(ctx context.Context, gitURL, branch, cre
 	}
 	if !res.BranchExists {
 		if len(res.Refs) == 0 {
-			return NewValidationError("仓库为空（没有任何分支）——不能用作物项目仓；建仓请开启 auto_init 或先推送一个提交")
+			return NewValidationError("仓库为空（没有任何分支）——repo 型项目至少要有一个提交作为 worktree 基线；请在建仓时开启 auto_init 或先推送一个提交。若模板已声明材料仓，直接使用模板默认仓库即可。")
 		}
 		return NewValidationError(fmt.Sprintf("分支 %q 不存在（远端分支：%s）", res.ResolvedBranch, strings.Join(res.Refs, ", ")))
 	}

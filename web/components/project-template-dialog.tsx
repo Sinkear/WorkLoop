@@ -27,6 +27,8 @@ export function ProjectTemplateDialog({
   const detail = useTemplate("project", selectedId, !!selectedId);
   const spec = (detail.data?.spec as ProjectTemplateSpec | undefined) ?? null;
   const rawYaml = detail.data?.spec_yaml ?? "";
+  const specGitURL = spec?.domain?.git_url?.trim() ?? "";
+  const usesTemplateRepo = spec?.domain?.type !== "scratch" && !spec?.repo?.create && specGitURL !== "";
 
   // 覆盖表单状态
   const [projectName, setProjectName] = useState("");
@@ -59,11 +61,11 @@ export function ProjectTemplateDialog({
     const map: Record<string, string> = {};
     for (const a of teamAgents) if (a.name) map[a.name] = "";
     setAgentNames(map);
-    setGitUrl("");
+    setGitUrl(specGitURL);
     setGitCredentials("");
     setRepoToken("");
     setGoalStart(false);
-  }, [selectedId, repoCreate, teamAgents, templates]);
+  }, [selectedId, repoCreate, teamAgents, templates, specGitURL]);
 
   const filtered = useMemo(() => {
     if (!templates) return [];
@@ -87,7 +89,10 @@ export function ProjectTemplateDialog({
   const canSubmit =
     !!selectedId &&
     projectName.trim() !== "" &&
-    (isScratch || (repoSource === "create" ? repoToken.trim() !== "" : gitUrl.trim() !== ""));
+    (isScratch ||
+      (repoSource === "create"
+        ? repoToken.trim() !== ""
+        : gitUrl.trim() !== "" || specGitURL !== ""));
 
   const step: "select" | "done" = resultItems || applyError || resultDomain ? "done" : "select";
 
@@ -115,7 +120,7 @@ export function ProjectTemplateDialog({
         body.repo_token = repoToken.trim();
         body.repo = { create: true };
       } else {
-        body.git_url = gitUrl.trim();
+        if (gitUrl.trim()) body.git_url = gitUrl.trim();
         if (gitCredentials.trim()) body.git_credentials = gitCredentials.trim();
       }
     }
@@ -292,13 +297,20 @@ export function ProjectTemplateDialog({
 
                   {!isScratch && repoSource === "existing" && (
                     <>
-                      <Field label="仓库 Git URL" hint="必填">
+                      <Field
+                        label="仓库 Git URL"
+                        hint={
+                          usesTemplateRepo
+                            ? "模板已指定材料仓；留空使用它。换成本地仓库时需至少有一个提交，且包含模板引用的材料路径。"
+                            : "必填；仓库需至少有一个分支（空仓请开启 auto_init 或先推送一个提交）"
+                        }
+                      >
                         <input
                           value={gitUrl}
                           onChange={(e) => setGitUrl(e.target.value)}
                           className={inputCls}
-                          placeholder="https://gitcode.com/owner/repo.git"
-                          required
+                          placeholder={specGitURL || "https://gitcode.com/owner/repo.git"}
+                          required={!usesTemplateRepo}
                         />
                       </Field>
                       <Field label="Git Token" hint="私有仓或需要 push 时必填，将保存为项目平台凭据">
@@ -393,7 +405,9 @@ function PreviewBox({ spec }: { spec: ProjectTemplateSpec }) {
     ? "无仓库项目（scratch），任务产物是项目目录里的文件与汇报。"
     : repo?.create
       ? `在 GitCode 新建${repo.visibility === "public" ? "公开" : "私有"}仓库${repo.auto_init === false ? "" : "（含初始提交）"}并绑定项目。`
-      : "使用你提供的已有仓库，绑定项目。";
+      : spec.domain?.git_url
+        ? `绑定模板材料仓（${spec.domain.git_url}），案例输入与工具从该仓读取。`
+        : "使用你提供的已有仓库，绑定项目。";
   const team = spec.team;
   const goals = spec.goals ?? [];
 

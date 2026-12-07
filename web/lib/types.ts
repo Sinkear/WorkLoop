@@ -655,6 +655,7 @@ export interface TplRepoCreate {
 
 export interface TplDomain {
   type: string; // "repo" | "scratch" (default repo)
+  git_url?: string; // fixed materials repo declared by the template
   default_branch: string;
   git_identity?: string;
   issue_assignee?: string;
