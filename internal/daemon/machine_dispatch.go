@@ -77,7 +77,7 @@ func (d *Daemon) closeChatsForMachine(machineID string) {
 	}
 	for _, e := range toClose {
 		if e.close != nil {
-			e.close()
+			e.close("machine link dropped or replaced — the chat bridge is gone")
 		}
 	}
 }

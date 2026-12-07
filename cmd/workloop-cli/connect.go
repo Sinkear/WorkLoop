@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Sinkear/workloop/internal/link"
 	"github.com/Sinkear/workloop/internal/paths"
+	"github.com/Sinkear/workloop/internal/resource"
 	"github.com/Sinkear/workloop/internal/zipx"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -122,6 +124,12 @@ func connectCmd(args []string) (exitCode int) {
 	agentsCfg := fs.String("agents", "", "path to agents YAML config (default: ~/.workloop/agents.yaml — adds/overrides probed agent CLIs)")
 	var scanDirs scanDirsFlag
 	fs.Var(&scanDirs, "scan", "extra directory (or glob, e.g. /opt/*/ or /opt/**/) to scan for agent CLIs not on PATH (repeatable; ~ expanded)")
+	maxRuns := fs.Int("max-runs", envInt("WORKLOOP_MAX_RUNS", 4), "machine-wide concurrent run budget (not per agent)")
+	maxSpawns := fs.Int("max-spawns", envInt("WORKLOOP_MAX_SPAWNS", 2), "machine-wide concurrent spawn+ACP-handshake budget")
+	maxChats := fs.Int("max-chats", envInt("WORKLOOP_MAX_CHATS", 2), "chat slots reserved outside the run budget")
+	cgroupDir := fs.String("cgroup-dir", os.Getenv("WORKLOOP_CGROUP_DIR"), "pre-created cgroup v2 directory for all agent CLIs (empty = no hard memory/CPU cap)")
+	memoryMaxMB := fs.Int("memory-max-mb", envInt("WORKLOOP_MEMORY_MAX_MB", 0), "cgroup memory.max in MiB (0 = leave the cgroup's existing limit)")
+	cpuMaxPercent := fs.Int("cpu-max-percent", envInt("WORKLOOP_CPU_MAX_PERCENT", 0), "cgroup cpu.max as percent of one CPU (0 = leave existing)")
 	if err := fs.Parse(args); err != nil {
 		// Prints the usage to stderr by itself; the error goes to cli.log too.
 		cliLogf("connect: bad arguments: %v", err)
@@ -129,6 +137,31 @@ func connectCmd(args []string) (exitCode int) {
 			return 0 // -h: clean stop, keeping flag's exit code 0
 		}
 		return 2
+	}
+	if *maxRuns < 1 || *maxSpawns < 1 || *maxChats < 1 {
+		cliLogf("connect: --max-runs, --max-spawns and --max-chats must be >= 1")
+		return 2
+	}
+	if (*memoryMaxMB > 0 || *cpuMaxPercent > 0) && *cgroupDir == "" {
+		cliLogf("connect: --memory-max-mb/--cpu-max-percent require --cgroup-dir (a delegated cgroup v2 directory)")
+		return 2
+	}
+	budget, err := resource.Open(*cgroupDir, *memoryMaxMB, *cpuMaxPercent)
+	if err != nil {
+		cliLogf("connect: machine budget: %v", err)
+		return 1
+	}
+	if budget != nil {
+		defer budget.Close()
+		cliLogf("connect: machine budget cgroup=%s memory=%dMiB cpu=%d%%", budget.Dir(), *memoryMaxMB, *cpuMaxPercent)
+	} else {
+		cliLogf("connect: no cgroup budget (set --cgroup-dir on a delegated cgroup v2 dir for a hard memory/CPU cap); concurrency pools are enforced")
+	}
+	limits := machineLimits{
+		MaxRuns:   *maxRuns,
+		MaxSpawns: *maxSpawns,
+		MaxChats:  *maxChats,
+		CgroupFD:  budget.FD(),
 	}
 
 	// Load the agents config (adds new CLIs or overrides builtins by name)
@@ -184,7 +217,7 @@ func connectCmd(args []string) (exitCode int) {
 
 	backoff := time.Second
 	for {
-		if err := runLink(ctx, wsURL, st, *name, hostname, []string(scanDirs), cfgPath); err != nil {
+		if err := runLink(ctx, wsURL, st, *name, hostname, []string(scanDirs), cfgPath, limits); err != nil {
 			cliLogf("connect: %v — reconnecting in %s", err, backoff)
 		}
 		select {
@@ -203,10 +236,29 @@ func connectCmd(args []string) (exitCode int) {
 	}
 }
 
+type machineLimits struct {
+	MaxRuns   int
+	MaxSpawns int
+	MaxChats  int
+	CgroupFD  int
+}
+
+func envInt(name string, def int) int {
+	s := strings.TrimSpace(os.Getenv(name))
+	if s == "" {
+		return def
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
 // runLink holds one connection: register → heartbeat loop → drain until
 // the link dies or ctx is cancelled. Returns the exit error for the
 // reconnect loop (nil on ctx cancellation — that is a clean shutdown).
-func runLink(ctx context.Context, wsURL string, st cliState, name, hostname string, scanDirs []string, agentsCfgPath string) error {
+func runLink(ctx context.Context, wsURL string, st cliState, name, hostname string, scanDirs []string, agentsCfgPath string, limits machineLimits) error {
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
 		cliLogf("link: dial %s: %v", wsURL, err)
@@ -226,17 +278,21 @@ func runLink(ctx context.Context, wsURL string, st cliState, name, hostname stri
 	// (run.poll — the daemon never writes dispatches; the push direction
 	// kept dying in one-way link stalls). Cancel everything in flight when
 	// the link dies (the platform reclaims them via RecoverStuckRunning).
-	exec := newExecutor(peer, st.Server)
+	exec := newExecutor(peer, st.Server, executorConfig{
+		MaxRuns:   limits.MaxRuns,
+		MaxSpawns: limits.MaxSpawns,
+		CgroupFD:  limits.CgroupFD,
+	})
 	defer exec.shutdown()
 	// Chat relay (Phase 6): transport-only ACP bridge for the web chat —
 	// frames flow unparsed in both directions.
-	chat := newChatBridge()
+	chat := newChatBridge(chatBridgeConfig{MaxChats: limits.MaxChats, CgroupFD: limits.CgroupFD})
 	defer chat.shutdown() // kill all chat CLI processes when the link drops
 	peer.Handle(link.MethodChatOpen, func(ctx context.Context, raw json.RawMessage) (any, *link.RPCError) {
 		return chat.handleChatOpen(ctx, raw, peer)
 	})
 	peer.Handle(link.MethodChatFrame, func(ctx context.Context, raw json.RawMessage) (any, *link.RPCError) {
-		return chat.handleChatFrame(ctx, raw)
+		return chat.handleChatFrame(ctx, raw, peer)
 	})
 	peer.Handle(link.MethodChatClose, func(ctx context.Context, raw json.RawMessage) (any, *link.RPCError) {
 		return chat.handleChatClose(ctx, raw)
