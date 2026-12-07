@@ -22,7 +22,7 @@ func (s *scriptedExecutor) RunCase(_ context.Context, in CaseInput) (CaseOutput,
 	s.ran = append(s.ran, in)
 	return CaseOutput{
 		Artifact: "art:" + in.BlueprintVersionID + "/" + in.CaseID,
-		CostUSD:  s.costByVersion[in.BlueprintVersionID],
+		CostUSD:  0.25,
 	}, nil
 }
 
@@ -45,10 +45,18 @@ func (s *scriptedExecutor) JudgeCase(_ context.Context, in CaseInput, _ string, 
 
 // trainingCluster builds a frozen suite with n validated cases (the first
 // smokeCount flagged smoke).
-func trainingCluster(t *testing.T, n, smokeCount int) (*EvalService, *EvalSuite, []EvalCase) {
+func trainingCluster(t *testing.T, n, smokeCount int) (*EvalService, *EvalSuite, []EvalCase, string) {
 	t.Helper()
 	es, dom := evalCluster(t)
 	ctx := context.Background()
+	base, err := es.blueprints.GetVersion(ctx, "base")
+	if err != nil {
+		t.Fatalf("base: %v", err)
+	}
+	candDraft, err := es.blueprints.NewDraft(ctx, base.BlueprintID, "test candidate")
+	if err != nil {
+		t.Fatalf("candidate: %v", err)
+	}
 	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
@@ -75,7 +83,7 @@ func trainingCluster(t *testing.T, n, smokeCount int) (*EvalService, *EvalSuite,
 	if err != nil {
 		t.Fatalf("cases: %v", err)
 	}
-	return es, frozen, full
+	return es, frozen, full, candDraft.ID
 }
 
 func countRuns(t *testing.T, es *EvalService, suiteID, phase string) int {
@@ -88,16 +96,16 @@ func countRuns(t *testing.T, es *EvalService, suiteID, phase string) int {
 }
 
 func TestRoundSmokeFailureWritesNoFullRows(t *testing.T) {
-	es, su, cases := trainingCluster(t, 7, 2)
+	es, su, cases, candidate := trainingCluster(t, 7, 2)
 	ctx := context.Background()
 	_ = cases
 	cand := map[string]bool{}
 	for _, c := range cases {
 		cand[c.ID] = false // every smoke probe fails
 	}
-	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": cand}}
+	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, candidate: cand}}
 	round, res, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
 		Config: RoundConfig{SmokeCases: 2}, Executor: ex, Judge: ex,
 	})
 	if err != nil {
@@ -118,7 +126,7 @@ func TestRoundSmokeFailureWritesNoFullRows(t *testing.T) {
 }
 
 func TestRoundAdmitsSignificantPairedWin(t *testing.T) {
-	es, su, cases := trainingCluster(t, 7, 2) // 5 non-smoke cases = min_pairs
+	es, su, cases, candidate := trainingCluster(t, 7, 2) // 5 non-smoke cases = min_pairs
 	ctx := context.Background()
 	base := map[string]bool{}
 	cand := map[string]bool{}
@@ -126,9 +134,9 @@ func TestRoundAdmitsSignificantPairedWin(t *testing.T) {
 		base[c.ID] = false
 		cand[c.ID] = true
 	}
-	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": base, "cand": cand}}
+	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": base, candidate: cand}, costByVersion: map[string]float64{"base": 1, candidate: 1}}
 	round, res, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
 		Config: RoundConfig{SmokeCases: 2}, Executor: ex, Judge: ex,
 	})
 	if err != nil {
@@ -146,11 +154,11 @@ func TestRoundAdmitsSignificantPairedWin(t *testing.T) {
 }
 
 func TestRoundRefusesInsufficientPairs(t *testing.T) {
-	es, su, _ := trainingCluster(t, 3, 1) // only 2 non-smoke cases
+	es, su, _, candidate := trainingCluster(t, 3, 1) // only 2 non-smoke cases
 	ctx := context.Background()
 	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": {}}}
 	round, res, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
 		Executor: ex, Judge: ex,
 	})
 	if err != nil {
@@ -179,11 +187,11 @@ func TestExecutorInputCarriesNoRubric(t *testing.T) {
 			t.Fatalf("CaseInput must not carry %q — the runner would see its own answer key", name)
 		}
 	}
-	es, su, _ := trainingCluster(t, 7, 2)
+	es, su, _, candidate := trainingCluster(t, 7, 2)
 	ctx := context.Background()
 	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": {}}}
 	if _, _, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
 		Executor: ex, Judge: ex,
 	}); err != nil {
 		t.Fatalf("run round: %v", err)
@@ -199,7 +207,7 @@ func TestExecutorInputCarriesNoRubric(t *testing.T) {
 }
 
 func TestRoundBlockedByUnenforcedConstraint(t *testing.T) {
-	es, su, _ := trainingCluster(t, 7, 2)
+	es, su, _, candidate := trainingCluster(t, 7, 2)
 	ctx := context.Background()
 	dom := su.DomainID
 	if _, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "must not touch tests", Source: "system"}); err != nil {
@@ -207,7 +215,7 @@ func TestRoundBlockedByUnenforcedConstraint(t *testing.T) {
 	}
 	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": {}}}
 	_, _, err := es.RunRound(ctx, RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "base", CandidateVersionID: candidate,
 		Executor: ex, Judge: ex,
 	})
 	var blocked *TrainingBlockedError
@@ -248,10 +256,10 @@ func TestRoundConfigCannotBeNegotiatedBelowTheFloor(t *testing.T) {
 }
 
 func TestRoundRejectsAForeignBaseline(t *testing.T) {
-	es, su, _ := trainingCluster(t, 5, 1)
-	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "other": {}, "cand": {}}}
+	es, su, _, candidate := trainingCluster(t, 5, 1)
+	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "other": {}, candidate: {}}}
 	_, _, err := es.RunRound(context.Background(), RoundInput{
-		SuiteID: su.ID, BaselineVersionID: "other", CandidateVersionID: "cand",
+		SuiteID: su.ID, BaselineVersionID: "other", CandidateVersionID: candidate,
 		Executor: ex, Judge: ex,
 	})
 	if err == nil || !strings.Contains(err.Error(), "case set pins") {

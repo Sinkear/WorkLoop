@@ -238,14 +238,15 @@ func (g *GoalJudgeInvoker) InvokeJudge(ctx context.Context, prompt string) (stri
 		title = "rsi:judge"
 	}
 	goal, err := g.Goals.Create(ctx, Goal{
-		Title:        title,
-		Description:  prompt,
-		DomainID:     domain,
-		AssigneeType: g.Spec.AssigneeType,
-		AssigneeID:   g.Spec.AssigneeID,
-		BudgetUSD:    g.Spec.BudgetUSD,
-		SourceRef:    judgeSourceRef(),
-		Status:       "backlog",
+		Title:            title,
+		Description:      prompt,
+		DomainID:         domain,
+		AssigneeType:     g.Spec.AssigneeType,
+		AssigneeID:       g.Spec.AssigneeID,
+		BudgetUSD:        g.Spec.BudgetUSD,
+		SourceRef:        judgeSourceRef(),
+		Status:           "backlog",
+		ExecutionContext: GoalExecutionContextProbe,
 	})
 	if err != nil {
 		return "", fmt.Errorf("create judging goal: %w", err)
@@ -333,3 +334,8 @@ func judgeSourceRef() string {
 
 // IsJudgeSourceRef reports whether a goal is a judging turn.
 func IsJudgeSourceRef(ref string) bool { return strings.HasPrefix(ref, "rsi:judge:") }
+
+// IsProbeExecutionContext reports whether a persisted goal is a platform
+// probe (workflow probe, judge or proposer). This is the single predicate
+// shared by queue isolation, auto-approval and training lifecycle filters.
+func IsProbeExecutionContext(context string) bool { return context == GoalExecutionContextProbe }

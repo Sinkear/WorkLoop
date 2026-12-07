@@ -69,12 +69,8 @@ func (s *GoalService) StartNextRoundFromProposal(ctx context.Context, proposalID
 	}
 	switch v.Status {
 	case "draft":
-		// Approval already re-validated the patched content; publishing here is
-		// the explicit confirmation that this exact version becomes authority.
-		if _, err := bp.Publish(ctx, v.ID, "RSI proposal: "+p.Title); err != nil {
-			return nil, false, fmt.Errorf("next round: publish applied version: %w", err)
-		}
-		v.Status = "published"
+		// A next-round goal pins and executes the draft; production work
+		// remains published-only. Do not publish a candidate just to run it.
 	case "published":
 		// already authority — nothing to do
 	default:
@@ -111,6 +107,7 @@ func (s *GoalService) StartNextRoundFromProposal(ctx context.Context, proposalID
 		// frozen eval suite. Agent-owned legacy loops keep their old path.
 		RequireEvalSuite: origin.AssigneeType == "squad",
 		SourceRef:        sourceRef,
+		ExecutionContext: GoalExecutionContextTrain,
 	}
 	if g.CreatedByType == "" {
 		g.CreatedByType = "human"

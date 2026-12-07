@@ -1076,6 +1076,14 @@ func (s *BlueprintService) UpdateDraft(ctx context.Context, versionID, content s
 	if v.Status != "draft" {
 		return nil, NewConflictError(fmt.Sprintf("version %d is %s — only drafts are editable (published versions are immutable; create a new draft instead)", v.Version, v.Status))
 	}
+	var pinned int
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM goal WHERE blueprint_version_id=?`, versionID).Scan(&pinned); err != nil {
+		return nil, fmt.Errorf("check pinned draft: %w", err)
+	}
+	if pinned > 0 {
+		return nil, NewConflictError(fmt.Sprintf("v%d is pinned by %d goal(s) — a pinned draft is immutable; copy it if you need another candidate", v.Version, pinned))
+	}
 	g, err := s.validateContent(ctx, content)
 	if err != nil {
 		return nil, err

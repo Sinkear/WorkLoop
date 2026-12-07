@@ -134,6 +134,25 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 			"baseline version %s is not the version this case set pins (%s): a round measures against its own baseline",
 			in.BaselineVersionID, su.BlueprintVersionID))
 	}
+	if strings.TrimSpace(in.CandidateVersionID) == "" {
+		return nil, none, NewFieldRequiredError("candidate_version_id")
+	}
+	candidate, err := s.blueprints.GetVersion(ctx, in.CandidateVersionID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, none, NewValidationError(fmt.Sprintf("candidate_version_id %q not found", in.CandidateVersionID))
+		}
+		return nil, none, fmt.Errorf("load candidate version: %w", err)
+	}
+	base, err := s.blueprints.GetVersion(ctx, in.BaselineVersionID)
+	if err != nil {
+		return nil, none, fmt.Errorf("load baseline version: %w", err)
+	}
+	if candidate.BlueprintID != base.BlueprintID {
+		return nil, none, NewValidationError(fmt.Sprintf(
+			"candidate version %s belongs to a different workflow (%s, expected %s)",
+			in.CandidateVersionID, candidate.BlueprintID, base.BlueprintID))
+	}
 	cases, err := s.ListCases(ctx, su.ID)
 	if err != nil {
 		return nil, none, err
@@ -223,6 +242,7 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	var baseCost, candCost float64
 	var candidateVerdicts []PointVerdict
 	var mandatory []PointVerdict
+	var hasUsage bool
 	for _, c := range paired {
 		baseRun, basePassed, err := s.evalAndRecord(ctx, su, c, in.BaselineVersionID, PhaseFull, in.Executor, in.Judge)
 		if err != nil {
@@ -234,6 +254,7 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 		}
 		baseCost += baseRun.CostUSD
 		candCost += candRun.CostUSD
+		hasUsage = hasUsage || baseRun.CostUSD > 0 || candRun.CostUSD > 0
 		if baseRun.Status == RunError || candRun.Status == RunError {
 			armErrors++
 			continue
@@ -252,15 +273,24 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	}
 	significant, p := PairedSignTest(wins, losses, cfg.MinPairs)
 	result = Admit(AdmissionInput{
+		Verdicts:  candidateVerdicts,
+		Mandatory: mandatory,
 		RuleChecks: []RuleCheck{
 			{Name: "no arm errored", Pass: armErrors == 0, Detail: fmt.Sprintf("%d error(s)", armErrors)},
 		},
-		Verdicts:     candidateVerdicts,
-		Mandatory:    mandatory,
 		RegressionOK: !regressed,
-		EfficiencyOK: EfficiencyGate(baseCost, candCost, cfg.EfficiencyTol),
+		EfficiencyOK: hasUsage && EfficiencyGate(baseCost, candCost, cfg.EfficiencyTol),
+		CostKnown:    hasUsage,
 		Significant:  significant,
 	})
+	if !hasUsage {
+		result.Accepted = false
+		for i, reason := range result.Reasons {
+			if strings.Contains(reason, "efficiency gate failed") {
+				result.Reasons[i] = "efficiency gate failed: no run usage was reported for either arm"
+			}
+		}
+	}
 	round.PairsWins = wins
 	round.PairsLosses = losses
 	round.PValue = p

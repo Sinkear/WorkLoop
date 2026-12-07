@@ -16,6 +16,9 @@ type roleExecutor struct {
 	allPass  bool
 }
 
+// roleExecutor always reports real usage so the fail-closed efficiency gate
+// can judge the actual pass/fail script rather than missing telemetry.
+
 func (e *roleExecutor) passes(versionID string) bool {
 	if e.allPass {
 		return true
@@ -28,7 +31,7 @@ func (e *roleExecutor) passes(versionID string) bool {
 }
 
 func (e *roleExecutor) RunCase(_ context.Context, in CaseInput) (CaseOutput, error) {
-	return CaseOutput{Artifact: "art"}, nil
+	return CaseOutput{Artifact: "art", CostUSD: 1}, nil
 }
 
 func (e *roleExecutor) JudgeCase(_ context.Context, in CaseInput, _ string, points []EvalPoint) ([]PointVerdict, error) {

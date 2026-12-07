@@ -144,6 +144,7 @@ type AdmissionInput struct {
 	Mandatory     []PointVerdict // the subset that must all pass (functional, mandatory)
 	RegressionOK  bool
 	EfficiencyOK  bool
+	CostKnown     bool
 	Significant   bool
 	Unenforced    []string // constraint ids that nothing computes
 	NovelRejected int      // proposals rejected for novelty in this round (reported, not gated)
@@ -163,6 +164,10 @@ type AdmissionResult struct {
 	UnknownCount  int      `json:"unknown_count"`
 	Reasons       []string `json:"reasons"` // every failed condition, in fixed order
 	RejectedNovel int      `json:"rejected_novel"`
+	// CostKnown reports whether either measured arm reported usage. A false
+	// value is an explicit "unknown" outcome, never a silent efficiency pass.
+	CostKnown    bool `json:"cost_known"`
+	EfficiencyOK bool `json:"efficiency_ok"`
 }
 
 // Admit applies the four conditions as a conjunction. No condition can be
@@ -212,6 +217,8 @@ func Admit(in AdmissionInput) AdmissionResult {
 		UnknownCount:  unknown,
 		Reasons:       append([]string{}, reasons...),
 		RejectedNovel: in.NovelRejected,
+		CostKnown:     in.CostKnown,
+		EfficiencyOK:  in.EfficiencyOK,
 	}
 	if len(in.Unenforced) > 0 {
 		out.Reasons = append(out.Reasons, fmt.Sprintf("%d constraint(s) are unenforced — training must be refused, not accepted", len(in.Unenforced)))
@@ -228,7 +235,7 @@ func EfficiencyGate(baseline, candidate float64, tol float64) bool {
 		tol = 0.2
 	}
 	if baseline <= 0 {
-		return true // no measurable baseline → nothing to regress against
+		return false // no baseline usage is unknown evidence, not proof of efficiency
 	}
 	return candidate <= baseline*(1+tol)
 }

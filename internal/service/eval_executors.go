@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sinkear/workloop/internal/logging"
 	"github.com/Sinkear/workloop/internal/store"
 )
 
@@ -299,12 +300,21 @@ func (e *LiveExecutor) RunCase(ctx context.Context, in CaseInput) (CaseOutput, e
 // configures one training identity per deployment rather than letting each case
 // pick its own.
 type GoalWorkflowRunner struct {
-	Goals        *GoalService
+	Goals        GoalRunnerGoals
 	Store        *store.Store
 	AssigneeType string
 	AssigneeID   string
 	Timeout      time.Duration
 	PollEvery    time.Duration
+}
+
+// GoalRunnerGoals is the lifecycle seam GoalWorkflowRunner needs. It lets the
+// workflow be tested without binding it to a particular storage-backed goal.
+type GoalRunnerGoals interface {
+	Create(ctx context.Context, g Goal) (*Goal, error)
+	Activate(ctx context.Context, id string) (*Goal, error)
+	Get(ctx context.Context, id string) (*Goal, error)
+	Cancel(ctx context.Context, id string) (*Goal, error)
 }
 
 var terminalGoalStatuses = map[string]bool{"done": true, "failed": true, "cancelled": true}
@@ -345,7 +355,8 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 		// SourceRef is the only free-text provenance column on a goal and the
 		// board filters on it: this is what keeps probe goals out of the human
 		// work list.
-		SourceRef: "rsi:training",
+		SourceRef:        trainingSourceRef(req),
+		ExecutionContext: GoalExecutionContextProbe,
 	})
 	if err != nil {
 		return WorkflowOutcome{}, fmt.Errorf("create training goal: %w", err)
@@ -361,6 +372,7 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 	if every <= 0 {
 		every = 2 * time.Second
 	}
+	budget := req.BudgetUSD
 	deadline := time.Now().Add(timeout)
 	start := time.Now()
 	for {
@@ -370,6 +382,9 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 		}
 		if g.Status == "review" {
 			// A human gate inside a probe would stall every training round.
+			// Abandon it on a fresh context: the caller's cancel signal may
+			// already be closed.
+			r.abandon(goal.ID, "review gate")
 			return WorkflowOutcome{}, fmt.Errorf("training goal %s stopped at a human review gate: probe versions must be hootl-clean", goal.ID)
 		}
 		if terminalGoalStatuses[g.Status] {
@@ -382,11 +397,20 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 			}
 			return WorkflowOutcome{Artifact: artifact, CostUSD: costUSD, CostMS: time.Since(start).Milliseconds(), GoalID: goal.ID, RunID: runID}, nil
 		}
+		if budget > 0 {
+			_, _, currentCost, err := r.collect(ctx, goal.ID)
+			if err == nil && currentCost > budget {
+				r.abandon(goal.ID, fmt.Sprintf("budget breach: $%.4f exceeds $%.4f cap", currentCost, budget))
+				return WorkflowOutcome{}, fmt.Errorf("training goal %s spent $%.4f of its $%.4f case cap", goal.ID, currentCost, budget)
+			}
+		}
 		if time.Now().After(deadline) {
+			r.abandon(goal.ID, fmt.Sprintf("timeout after %s in status %q", timeout, g.Status))
 			return WorkflowOutcome{}, fmt.Errorf("training goal %s did not settle in %s (status %s)", goal.ID, timeout, g.Status)
 		}
 		select {
 		case <-ctx.Done():
+			r.abandon(goal.ID, fmt.Sprintf("request cancelled: %v", ctx.Err()))
 			return WorkflowOutcome{}, ctx.Err()
 		case <-time.After(every):
 		}
@@ -395,16 +419,32 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 
 func (r *GoalWorkflowRunner) collect(ctx context.Context, goalID string) (artifact, runID string, costUSD float64, err error) {
 	rows, err := r.Store.DB().QueryContext(ctx,
-		`SELECT id, result_summary FROM run WHERE goal_id=? ORDER BY rowid`, goalID)
+		`SELECT id, result_summary, COALESCE(session_id,''), COALESCE(cost_usd,0) FROM run WHERE goal_id=? ORDER BY rowid`, goalID)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("collect training runs: %w", err)
 	}
 	defer rows.Close()
 	var parts []string
+	costBySession := map[string]float64{}
 	for rows.Next() {
-		var id, summary string
-		if err := rows.Scan(&id, &summary); err != nil {
+		var id, summary, sessionID string
+		var runCost float64
+		if err := rows.Scan(&id, &summary, &sessionID, &runCost); err != nil {
 			return "", "", 0, fmt.Errorf("scan training run: %w", err)
+		}
+		if runCost <= 0 {
+			if strings.TrimSpace(summary) == "" {
+				continue
+			}
+			runID = id
+			parts = append(parts, summary)
+			continue
+		}
+		if sessionID == "" {
+			sessionID = id
+		}
+		if runCost > costBySession[sessionID] {
+			costBySession[sessionID] = runCost
 		}
 		if strings.TrimSpace(summary) == "" {
 			continue
@@ -415,5 +455,19 @@ func (r *GoalWorkflowRunner) collect(ctx context.Context, goalID string) (artifa
 	if err := rows.Err(); err != nil {
 		return "", "", 0, fmt.Errorf("iterate training runs: %w", err)
 	}
-	return strings.Join(parts, "\n\n"), runID, 0, nil
+	var totalCost float64
+	for _, sessionCost := range costBySession {
+		totalCost += sessionCost
+	}
+	return strings.Join(parts, "\n\n"), runID, totalCost, nil
+}
+
+func (r *GoalWorkflowRunner) abandon(goalID, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := r.Goals.Cancel(ctx, goalID); err != nil {
+		logging.Warnf("rsi: could not cancel abandoned training goal %s (%s): %v", goalID, reason, err)
+		return
+	}
+	logging.Infof("rsi: cancelled abandoned training goal %s: %s", goalID, reason)
 }

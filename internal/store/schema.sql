@@ -249,8 +249,11 @@ CREATE TABLE IF NOT EXISTS goal (
     budget_usd       REAL NOT NULL DEFAULT 2,      -- RSI: analysis budget ceiling (displayed/enforced later)
     sample_rate      REAL NOT NULL DEFAULT 1,      -- RSI: 0..1 trace sampling rate
     iteration_focus  TEXT NOT NULL DEFAULT '',     -- current Loop round direction: balanced|token|tool|speed|pass_rate|quality
-    blueprint_version_id TEXT NOT NULL DEFAULT ''  -- Blueprint Phase A: pinned spec version ('' = infer mode, unchanged semantics)
+    blueprint_version_id TEXT NOT NULL DEFAULT '',  -- Blueprint Phase A: pinned spec version ('' = infer mode, unchanged semantics)
+    execution_context TEXT NOT NULL DEFAULT ''      -- internal execution authority: '' | probe | train ('' = ordinary goal)
 );
+
+CREATE INDEX IF NOT EXISTS idx_goal_execution_context ON goal(execution_context, status);
 
 -- Blueprint (docs/BLUEPRINT-PROPOSAL.md §5): the serialized orchestration
 -- authority. blueprint = named reusable spec; blueprint_version = immutable

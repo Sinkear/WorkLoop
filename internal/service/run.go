@@ -712,13 +712,13 @@ func (s *RunService) Claim(ctx context.Context, readyAgents []string) (*ClaimedR
 		     -- the configured cap are running, and only when no older
 		     -- production run is waiting. Without this a training round can
 		     -- occupy the only slot an agent has and stall the board.
-		     AND (g.id IS NULL OR (g.source_ref NOT LIKE 'rsi:training:%' AND g.source_ref NOT LIKE 'rsi:judge:%')
+		     AND (g.id IS NULL OR COALESCE(g.execution_context,'') != 'probe'
 		          OR (
 		            (SELECT COUNT(*) FROM run tr JOIN goal tg ON tg.id = tr.goal_id
-		              WHERE tr.status = 'running' AND (tg.source_ref LIKE 'rsi:training:%' OR tg.source_ref LIKE 'rsi:judge:%')) < ?
+		              WHERE tr.status = 'running' AND COALESCE(tg.execution_context,'') = 'probe') < ?
 		            AND NOT EXISTS (
 		              SELECT 1 FROM run pr JOIN goal pg ON pg.id = pr.goal_id
-		              WHERE pr.status = 'queued' AND (pg.source_ref NOT LIKE 'rsi:training:%' AND pg.source_ref NOT LIKE 'rsi:judge:%')
+		              WHERE pr.status = 'queued' AND COALESCE(pg.execution_context,'') != 'probe'
 		                AND pr.queued_at < r.queued_at)))
 		     AND NOT EXISTS (
 		       SELECT 1 FROM run r2
@@ -738,7 +738,7 @@ func (s *RunService) Claim(ctx context.Context, readyAgents []string) (*ClaimedR
 		              AND r2.goal_id = r.goal_id AND r2.agent_id = r.agent_id
 		              AND r2.role IN ('owner', 'subgoal', 'consult')))
 		   -- Production first, then FIFO. Training runs never jump the queue.
-		   ORDER BY CASE WHEN (g.source_ref LIKE 'rsi:training:%' OR g.source_ref LIKE 'rsi:judge:%') THEN 1 ELSE 0 END, r.queued_at
+		   ORDER BY CASE WHEN COALESCE(g.execution_context,'') = 'probe' THEN 1 ELSE 0 END, r.queued_at
 		   LIMIT 1
 		 )
 		 RETURNING id, goal_id, agent_id, attempt, token`, append(append([]any{now(), now()}, args...), cap)...).
@@ -824,13 +824,13 @@ func (s *RunService) ClaimFriction(ctx context.Context, readyAgents []string) (i
 	               SELECT 1 FROM run r2 WHERE r2.status='running'
 	                 AND r2.role='owner' AND r.role='owner' AND r2.goal_id != '' AND r2.goal_id = r.goal_id)
 	            THEN 'another owner run is in flight on this goal'
-	          WHEN r.goal_id != '' AND (g.source_ref LIKE 'rsi:training:%' OR g.source_ref LIKE 'rsi:judge:%') AND
+	          WHEN r.goal_id != '' AND COALESCE(g.execution_context,'') = 'probe' AND
 	               (SELECT COUNT(*) FROM run tr JOIN goal tg ON tg.id = tr.goal_id
-	                 WHERE tr.status='running' AND (tg.source_ref LIKE 'rsi:training:%' OR tg.source_ref LIKE 'rsi:judge:%')) >= ?
+	                 WHERE tr.status='running' AND COALESCE(tg.execution_context,'') = 'probe') >= ?
 	            THEN 'training concurrency cap reached (rsi.max_training_runs=' || ? || ')'
-	          WHEN r.goal_id != '' AND (g.source_ref LIKE 'rsi:training:%' OR g.source_ref LIKE 'rsi:judge:%') AND EXISTS (
+	          WHEN r.goal_id != '' AND COALESCE(g.execution_context,'') = 'probe' AND EXISTS (
 	                 SELECT 1 FROM run pr JOIN goal pg ON pg.id = pr.goal_id
-	                 WHERE pr.status='queued' AND (pg.source_ref NOT LIKE 'rsi:training:%' AND pg.source_ref NOT LIKE 'rsi:judge:%')
+	                 WHERE pr.status='queued' AND COALESCE(pg.execution_context,'') != 'probe'
 	                   AND pr.queued_at < r.queued_at)
 	            THEN 'training yields to an older production run (probes are second-class)'
 	          WHEN r.sub_goal_id != '' AND EXISTS (

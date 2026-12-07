@@ -100,7 +100,8 @@ func (s *RSIService) Lifecycle(ctx context.Context, domainID string, days int) (
 	        FROM goal g
 	        LEFT JOIN blueprint_version bv ON bv.id = g.blueprint_version_id
 	       WHERE julianday(g.created_at) >= julianday(?)
-	         AND (g.execution_mode = 'train' OR g.id IN (SELECT goal_id FROM training_session))`
+	         AND (g.execution_mode = 'train'
+	              OR g.id IN (SELECT goal_id FROM training_session))`
 	args := []any{since}
 	if domainID != "" {
 		q += ` AND g.domain_id = ?`

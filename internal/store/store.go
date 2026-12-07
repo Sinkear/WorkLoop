@@ -132,6 +132,19 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE goal ADD COLUMN content_capture TEXT NOT NULL DEFAULT 'redacted'`,
 		`ALTER TABLE goal ADD COLUMN budget_usd REAL NOT NULL DEFAULT 2`,
 		`ALTER TABLE goal ADD COLUMN sample_rate REAL NOT NULL DEFAULT 1`,
+		// Internal-only execution authority: '' = ordinary goal, probe = a
+		// platform-created probe/judge/proposer goal, train = the outer Loop
+		// execution goal. It is never decoded from a public goal payload.
+		`ALTER TABLE goal ADD COLUMN execution_context TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_goal_execution_context ON goal(execution_context, status)`,
+		// Old probe rows used these source refs to stay off the human board
+		// before execution_context existed. Backfill the same rows so the
+		// isolation survives the migration.
+		`UPDATE goal SET execution_context='probe'
+		   WHERE COALESCE(execution_context,'')=''
+		     AND (source_ref LIKE 'rsi:training:%'
+		       OR source_ref = 'rsi:training'
+		       OR source_ref LIKE 'rsi:judge:%')`,
 		// Current Loop round direction (2026-12-04): where this round leans.
 		`ALTER TABLE goal ADD COLUMN iteration_focus TEXT NOT NULL DEFAULT ''`,
 		// Per-run usage capture (Loop 工作台 cost page): the ACP usage_update
@@ -428,7 +441,7 @@ func backfillProjectSquads(db *sql.DB) error {
 }
 
 // backfillEvalSuiteSquads binds pre-existing suites to the squad that owns
-// their pinned workflow. Empty legacy workflows keep squad_id='' and remain
+// their pinned workflow. Empty legacy workflows keep squad_id=” and remain
 // readable, but new suites are created from a squad-owned workflow.
 func backfillEvalSuiteSquads(db *sql.DB) error {
 	_, err := db.Exec(`

@@ -26,6 +26,11 @@ func queuedRun(t *testing.T, gs *GoalService, rs *RunService, st *store.Store,
 	if err != nil {
 		t.Fatalf("create goal %s: %v", title, err)
 	}
+	if strings.HasPrefix(sourceRef, TrainingSourcePrefix) {
+		if _, err := st.DB().ExecContext(ctx, `UPDATE goal SET execution_context=? WHERE id=?`, GoalExecutionContextProbe, g.ID); err != nil {
+			t.Fatalf("mark probe: %v", err)
+		}
+	}
 	r, err := rs.EnqueueForGoal(ctx, *g)
 	if err != nil {
 		t.Fatalf("enqueue %s: %v", title, err)
