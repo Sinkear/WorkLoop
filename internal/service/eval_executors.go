@@ -187,10 +187,15 @@ func (s *EvalService) RejudgeSuite(ctx context.Context, suiteID, versionID strin
 // WorkflowRequest is what the platform asks a runner to execute. It carries no
 // rubric: the executor sees the task and the attachments, never the grading.
 type WorkflowRequest struct {
-	ProjectID           string
+	ProjectID          string
 	BlueprintVersionID string
-	Title              string
-	Prompt             string
+	// SquadID is the suite's owning squad. When set, the probe goal's owner is
+	// this squad so pinning the squad's workflow passes the ownership guard.
+	// Empty means a legacy blueprint with no squad: fall back to the configured
+	// deployment identity.
+	SquadID string
+	Title   string
+	Prompt  string
 	// IterationFocus is the current Loop round's direction. The workflow agents
 	// see it as a prioritisation hint; it never replaces the case prompt or
 	// lowers a rubric threshold.
@@ -231,7 +236,7 @@ type EvalRuntime struct {
 // LiveExecutor adapts a WorkflowRunner to the CaseExecutor contract.
 type LiveExecutor struct {
 	Runner      WorkflowRunner
-	ProjectID    string
+	ProjectID   string
 	BudgetUSD   float64
 	TitlePrefix string
 	Now         func() time.Time
@@ -264,8 +269,9 @@ func (e *LiveExecutor) RunCase(ctx context.Context, in CaseInput) (CaseOutput, e
 		title += " (degraded probe)"
 	}
 	req := WorkflowRequest{
-		ProjectID:           domain,
+		ProjectID:          domain,
 		BlueprintVersionID: in.BlueprintVersionID,
+		SquadID:            in.SquadID,
 		Title:              title,
 		Prompt:             in.Prompt,
 		IterationFocus:     IterationFocusFrom(ctx),
@@ -336,7 +342,14 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 	if r.Goals == nil || r.Store == nil {
 		return WorkflowOutcome{}, errors.New("goal runner is not wired")
 	}
-	if r.AssigneeID == "" {
+	// A probe measures one squad's workflow, so that squad must own the goal it
+	// creates. Only a legacy blueprint with no squad falls back to the
+	// deployment-level identity (which then must be configured).
+	assigneeType, assigneeID := r.AssigneeType, r.AssigneeID
+	if squadID := strings.TrimSpace(req.SquadID); squadID != "" {
+		assigneeType, assigneeID = "squad", squadID
+	}
+	if assigneeID == "" {
 		return WorkflowOutcome{}, errors.New("goal runner has no training assignee")
 	}
 	description := req.Prompt
@@ -347,10 +360,10 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 	goal, err := r.Goals.Create(ctx, Goal{
 		Title:              req.Title,
 		Description:        description,
-		ProjectID:           req.ProjectID,
+		ProjectID:          req.ProjectID,
 		BlueprintVersionID: req.BlueprintVersionID,
-		AssigneeType:       r.AssigneeType,
-		AssigneeID:         r.AssigneeID,
+		AssigneeType:       assigneeType,
+		AssigneeID:         assigneeID,
 		BudgetUSD:          req.BudgetUSD,
 		// SourceRef is the only free-text provenance column on a goal and the
 		// board filters on it: this is what keeps probe goals out of the human

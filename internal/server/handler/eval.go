@@ -385,38 +385,63 @@ func (h *Handlers) saveTrainingConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ExecutorAgentID string `json:"executor_agent_id"`
-		JudgeAgentID    string `json:"judge_agent_id"`
-		ProposerAgentID string `json:"proposer_agent_id"`
+		ExecutorAgentID      string `json:"executor_agent_id"`
+		JudgeAgentID         string `json:"judge_agent_id"`
+		ProposerAgentID      string `json:"proposer_agent_id"`
+		ExecutorAssigneeType string `json:"executor_assignee_type"`
+		JudgeAssigneeType    string `json:"judge_assignee_type"`
+		ProposerAssigneeType string `json:"proposer_assignee_type"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid training config payload: %w", err))
 		return
 	}
-	fields := []struct {
-		name string
-		id   string
+	// A role's identity may be an agent (legacy default) or a squad. The type is
+	// optional: an old client that sends only ids keeps the agent contract.
+	roles := []struct {
+		idField, typeField string
+		id, rawType        string
 	}{
-		{"executor_agent_id", body.ExecutorAgentID},
-		{"judge_agent_id", body.JudgeAgentID},
-		{"proposer_agent_id", body.ProposerAgentID},
+		{"executor_agent_id", "executor_assignee_type", body.ExecutorAgentID, body.ExecutorAssigneeType},
+		{"judge_agent_id", "judge_assignee_type", body.JudgeAgentID, body.JudgeAssigneeType},
+		{"proposer_agent_id", "proposer_assignee_type", body.ProposerAgentID, body.ProposerAssigneeType},
 	}
-	for _, f := range fields {
-		if strings.TrimSpace(f.id) == "" {
-			writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError(f.name))
+	types := make([]string, len(roles))
+	for i, role := range roles {
+		id := strings.TrimSpace(role.id)
+		if id == "" {
+			writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError(role.idField))
 			return
 		}
-		if _, err := h.Agent.Get(r.Context(), f.id); err != nil {
-			writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown agent", f.name)))
+		typ, ok := service.NormalizeAssigneeType(role.rawType)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s must be %q or %q", role.typeField, service.AssigneeTypeAgent, service.AssigneeTypeSquad)))
 			return
 		}
+		switch typ {
+		case service.AssigneeTypeSquad:
+			if h.Squad == nil {
+				writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("squad service is not configured"))
+				return
+			}
+			if _, err := h.Squad.Get(r.Context(), id); err != nil {
+				writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown squad", role.idField)))
+				return
+			}
+		default:
+			if _, err := h.Agent.Get(r.Context(), id); err != nil {
+				writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown agent", role.idField)))
+				return
+			}
+		}
+		types[i] = typ
 	}
 	for _, kv := range [][2]string{
-		{service.TrainingAssigneeTypeSetting, "agent"},
+		{service.TrainingAssigneeTypeSetting, types[0]},
 		{service.TrainingAssigneeIDSetting, strings.TrimSpace(body.ExecutorAgentID)},
-		{service.JudgeAssigneeTypeSetting, "agent"},
+		{service.JudgeAssigneeTypeSetting, types[1]},
 		{service.JudgeAssigneeIDSetting, strings.TrimSpace(body.JudgeAgentID)},
-		{service.ProposerAssigneeTypeSetting, "agent"},
+		{service.ProposerAssigneeTypeSetting, types[2]},
 		{service.ProposerAssigneeIDSetting, strings.TrimSpace(body.ProposerAgentID)},
 	} {
 		if err := h.Settings.Set(r.Context(), kv[0], kv[1]); err != nil {
