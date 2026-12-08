@@ -35,13 +35,13 @@ func (h *Handlers) listRunArtifacts(w http.ResponseWriter, r *http.Request) {
 // one goal via ?goal_id=). This is the project-level view over per-goal
 // snapshots.
 //
-//	GET /domains/{id}/artifacts?goal_id=<optional>
+//	GET /projects/{id}/artifacts?goal_id=<optional>
 func (h *Handlers) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if h.Artifacts == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("交付物服务未配置"))
 		return
 	}
-	out, err := h.Artifacts.ListByDomain(r.Context(), r.PathValue("id"), r.URL.Query().Get("goal_id"))
+	out, err := h.Artifacts.ListByProject(r.Context(), r.PathValue("id"), r.URL.Query().Get("goal_id"))
 	writeJSON(w, out, err)
 }
 

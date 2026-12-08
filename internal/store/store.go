@@ -112,10 +112,15 @@ func Open(path string) (*Store, error) {
 		// case repo). JSON: {git_url, ref, path}. Repo domains keep ''.
 		`ALTER TABLE domain ADD COLUMN materials TEXT NOT NULL DEFAULT ''`,
 		// Artifact snapshots are catalogued at the project (domain) level so a
-		// project can browse every goal's deliverables. Added after the table
-		// first shipped; fresh DBs get it from schema.sql.
-		`ALTER TABLE run_artifact ADD COLUMN domain_id TEXT NOT NULL DEFAULT ''`,
-		`CREATE INDEX IF NOT EXISTS idx_run_artifact_domain ON run_artifact(domain_id, created_at)`,
+		// project can browse every goal's deliverables. The column is named
+		// project_id (not domain_id): UI vocabulary wins at this boundary.
+		// Fresh DBs get it from schema.sql; the copy tolerates an intermediate
+		// dev DB that briefly used domain_id.
+		`ALTER TABLE run_artifact ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_run_artifact_project ON run_artifact(project_id, created_at)`,
+		// Promoted project assets are project-scoped too (same rename rule).
+		`ALTER TABLE project_asset_version ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_project_asset_version_project ON project_asset_version(project_id, version)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(domain_id, received_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_repo ON webhook_delivery(repo, received_at)`,
 		// Per-connection webhook routing: one delivery row can now name the
@@ -428,6 +433,18 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
+	// A short-lived dev schema named these columns domain_id. Copy the value
+	// only when the old column exists (fresh DBs never have it), so the
+	// project vocabulary rename keeps existing snapshots.
+	if err := copyColumnIfPresent(db, "run_artifact", "domain_id", "project_id"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate run_artifact project_id: %w", err)
+	}
+	if err := copyColumnIfPresent(db, "project_asset_version", "domain_id", "project_id"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate project_asset_version project_id: %w", err)
+	}
+
 	if err := backfillEvalSuiteSquads(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("backfill eval suite squads: %w", err)
@@ -462,6 +479,34 @@ func backfillProjectSquads(db *sql.DB) error {
 // backfillEvalSuiteSquads binds pre-existing suites to the squad that owns
 // their pinned workflow. Empty legacy workflows keep squad_id=” and remain
 // readable, but new suites are created from a squad-owned workflow.
+// copyColumnIfPresent copies from->to only when BOTH columns exist. Used by
+// the domain_id→project_id vocabulary rename for intermediate dev DBs.
+func copyColumnIfPresent(db *sql.DB, table, from, to string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	has := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		has[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !has[from] || !has[to] {
+		return nil
+	}
+	_, err = db.Exec(`UPDATE ` + table + ` SET ` + to + `=` + from + ` WHERE ` + to + `=''`)
+	return err
+}
+
 func backfillEvalSuiteSquads(db *sql.DB) error {
 	_, err := db.Exec(`
 		UPDATE eval_suite

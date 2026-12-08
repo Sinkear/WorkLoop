@@ -20,7 +20,7 @@ type promoteAssetRequest struct {
 // promoteProjectAsset copies an artifact into a new immutable asset version
 // and makes it current.
 //
-//	POST /domains/{id}/assets/promote
+//	POST /projects/{id}/assets/promote
 func (h *Handlers) promoteProjectAsset(w http.ResponseWriter, r *http.Request) {
 	if h.Assets == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("项目资产服务未配置"))
@@ -45,7 +45,7 @@ func (h *Handlers) promoteProjectAsset(w http.ResponseWriter, r *http.Request) {
 
 // listProjectAssetVersions returns the promotion history.
 //
-//	GET /domains/{id}/assets/versions
+//	GET /projects/{id}/assets/versions
 func (h *Handlers) listProjectAssetVersions(w http.ResponseWriter, r *http.Request) {
 	if h.Assets == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("项目资产服务未配置"))

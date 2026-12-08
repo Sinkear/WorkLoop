@@ -30,7 +30,7 @@ func TestAssetPromotion(t *testing.T) {
 	insert := func(id, domain, path, content string) {
 		t.Helper()
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO run_artifact (id,domain_id,run_id,goal_id,name,path,media_type,size,sha256,encoding,content,created_at)
+			`INSERT INTO run_artifact (id,project_id,run_id,goal_id,name,path,media_type,size,sha256,encoding,content,created_at)
 			 VALUES (?,?,?,?,?,?,?,?,?,?,?,'t')`,
 			id, domain, "run-"+id, "goal-"+id, filepath.Base(path), path, "text/markdown", len(content), "sha-"+id, "utf8", content); err != nil {
 			t.Fatalf("insert artifact %s: %v", id, err)

@@ -175,7 +175,7 @@ scratch 项目按三层组织：
 - **goal**：`work/` 是唯一可写沙箱，`materials/`、`assets/` 是指向项目级版本的链接；启动时锁住输入版本（`materials` SHA + `assets` version），运行中不受后续 promote/ref 变更影响。
 - **节点**：task 用 `artifacts` 声明 `outputs/*`（name/path/media_type/required）；缺必填产物的 run 直接失败，完成后按 attempt 冻结成交付物快照（`run_artifact`，SHA-256）。
 
-交付物 → 项目资产必须显式 `POST /domains/{id}/assets/promote`（人工批准）。agent 不允许直接写 `assets/`；`materials`、`assets` 也不能作为 artifact 路径。
+交付物 → 项目资产必须显式 `POST /projects/{id}/assets/promote`（人工批准）。agent 不允许直接写 `assets/`；`materials`、`assets` 也不能作为 artifact 路径。
 
 ### 节点交付物契约
 

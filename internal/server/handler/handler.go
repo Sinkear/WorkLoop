@@ -152,11 +152,18 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /goals/{id}/workspace/file", h.getGoalWorkspaceFile)
 	// Project-level workspace: materials/ (pinned), assets/ (promoted) and the
 	// goal list. The task page only sees one goal's sandbox.
+	mux.HandleFunc("GET /projects/{id}/workspace", h.getProjectWorkspace)
+	mux.HandleFunc("GET /projects/{id}/workspace/file", h.getProjectWorkspaceFile)
+	// Legacy aliases: `domain` is the backend's historical name for project.
+	// New callers use /projects; these keep older docs/clients working.
 	mux.HandleFunc("GET /domains/{id}/workspace", h.getProjectWorkspace)
 	mux.HandleFunc("GET /domains/{id}/workspace/file", h.getProjectWorkspaceFile)
 	// Declared node outputs: immutable snapshots per run/attempt. Metadata by
 	// goal/run; raw content by artifact id (ETag = sha256).
 	mux.HandleFunc("GET /goals/{id}/artifacts", h.listGoalArtifacts)
+	mux.HandleFunc("GET /projects/{id}/artifacts", h.listProjectArtifacts)
+	mux.HandleFunc("POST /projects/{id}/assets/promote", h.promoteProjectAsset)
+	mux.HandleFunc("GET /projects/{id}/assets/versions", h.listProjectAssetVersions)
 	mux.HandleFunc("GET /domains/{id}/artifacts", h.listProjectArtifacts)
 	mux.HandleFunc("POST /domains/{id}/assets/promote", h.promoteProjectAsset)
 	mux.HandleFunc("GET /domains/{id}/assets/versions", h.listProjectAssetVersions)
