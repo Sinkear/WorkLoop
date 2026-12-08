@@ -1,12 +1,16 @@
 name: Sync GitCode main to GitHub
 
+# Pulls GitCode main into GitHub main. GitHub throttles scheduled workflows
+# heavily (observed 5-9h gaps on this repo vs the 15m cron), so this is a
+# slow backstop, not a real-time trigger — GitCode-side pushes land on
+# GitHub within minutes only if something calls workflow_dispatch.
 on:
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: sync-gitcode
@@ -18,18 +22,33 @@ jobs:
     steps:
       - name: Pull GitCode main
         env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts
-          git clone --branch main --single-branch https://oauth2:${{ secrets.GITCODE_TOKEN }}@gitcode.com/AiToolsTeam/workloop.git gitcode-repo
+          if [ -z "$GITCODE_TOKEN" ]; then
+            echo '::error::GITCODE_TOKEN secret is not set — add it under Settings → Secrets and variables → Actions.'
+            exit 1
+          fi
+          git clone --branch main --single-branch \
+            "https://oauth2:${GITCODE_TOKEN}@gitcode.com/AiToolsTeam/workloop.git" gitcode-repo
           cd gitcode-repo
-          git remote add github git@github.com:Sinkear/WorkLoop.git
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add github \
+            "https://x-access-token:${GH_TOKEN}@github.com/Sinkear/WorkLoop.git"
           git fetch github main
+
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse github/main)" ]; then
+            echo 'Already in sync; nothing to do.'
+            exit 0
+          fi
           if git merge-base --is-ancestor github/main HEAD; then
-            git push github HEAD:main --force
+            # GitHub main is a strict ancestor of GitCode main → fast-forward.
+            # Same SHAs as GitCode, so sync-github.yml sees nothing new (no loop).
+            git push github HEAD:main
           else
-            git push github HEAD:main --force-with-lease=refs/heads/main:github/main
+            # Diverged: both sides have unique commits. Never auto-resolve —
+            # force-pushing here would silently discard one side's history.
+            echo '::error::GitCode main and GitHub main have diverged. Merge one into the other manually, then rerun.'
+            exit 1
           fi
