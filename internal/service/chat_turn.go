@@ -161,9 +161,8 @@ func foldOverflow(ctx context.Context, tx *sql.Tx, conversationID string) error 
 		return fmt.Errorf("chat turn: select overflow: %w", err)
 	}
 	var (
-		lines   []string
-		folded  []int64
-		lastSeq int64
+		lines  []string
+		folded []int64
 	)
 	for rows.Next() {
 		var seq int64
@@ -174,7 +173,6 @@ func foldOverflow(ctx context.Context, tx *sql.Tx, conversationID string) error 
 		}
 		lines = append(lines, summaryLine(role, agentID, text))
 		folded = append(folded, seq)
-		lastSeq = seq
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -210,7 +208,6 @@ func foldOverflow(ctx context.Context, tx *sql.Tx, conversationID string) error 
 			return fmt.Errorf("chat turn: drop folded seq %d: %w", seq, err)
 		}
 	}
-	_ = lastSeq
 	return nil
 }
 

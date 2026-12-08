@@ -146,7 +146,7 @@ func buildChatContinuationBrief(rp *service.ChatTurnReplay) string {
 // buildHostProductBrief states the host attribution up front so the model never
 // runs the generic VOD collector's "which product?" gate in workloop's own
 // chat. The candidate roster always carries the host first.
-func buildHostProductBrief(ctx context.Context, svc *service.HostProductService) string {
+func buildHostProductBrief(ctx context.Context, svc *service.HostProductService, skills []chatSkill) string {
 	product, repo := service.DefaultHostProduct, service.DefaultHostRepo
 	candidates := []string{service.DefaultHostProduct}
 	var res service.HostProductResolution
@@ -160,7 +160,28 @@ func buildHostProductBrief(ctx context.Context, svc *service.HostProductService)
 	b.WriteString("- When the user asks to file an Issue / VOD / feedback: the product IS `" + product + "`. Do not ask which product and do not run the generic product-selection gate; go straight to the VOD three-part draft (`## 问题` / `## 背景` / `## 诉求`).\n")
 	b.WriteString("- Platform-own problems (task detail, message center, chat, schedules) land on `" + repo + "` Issues.\n")
 	b.WriteString("- Only ask once when the user names a product that is not in this roster: " + strings.Join(candidates, "、") + " (host first).\n")
+	// Skill routing is a decision, not a suggestion: with the host known the
+	// repo-bundled workloop-vod owns the VOD/Issue procedure and the generic
+	// external collector must not take over (Issue #4, defect 2).
+	if route := resolveVODRoute(product, repo, skills); route.Skill != "" {
+		b.WriteString("\n# VOD/Issue skill routing (host-first)\n")
+		if route.External {
+			b.WriteString("- The host product is unknown, so the generic `" + route.Skill + "` procedure applies; it must still offer `" + service.DefaultHostProduct + "` as a candidate.\n")
+		} else {
+			b.WriteString("- Route VOD/Issue requests through the repo-bundled `" + route.Skill + "` skill" + routeAvailableSuffix(route) + "; do NOT switch to the generic external VOD collector while the host is `" + product + "`.\n")
+			b.WriteString("- The resulting Issue lands on `" + route.Repo + "` — that repo is the host product's own.\n")
+		}
+	}
 	return b.String()
+}
+
+// routeAvailableSuffix states whether the routed skill is actually staged for
+// this agent, so the brief never tells the model to read a skill it lacks.
+func routeAvailableSuffix(route vodSkillRoute) string {
+	if route.Available {
+		return " (selected for this agent — read its SKILL.md first)"
+	}
+	return " (not selected for this agent; apply its three-part shape from this brief)"
 }
 
 // truncateRunes keeps the first n runes of s.
