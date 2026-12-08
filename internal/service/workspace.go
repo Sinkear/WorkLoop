@@ -65,14 +65,14 @@ func NewWorkspaceService(st *store.Store) *WorkspaceService {
 }
 
 // ProjectRoot resolves a scratch project's root and rejects repo projects.
-func (s *WorkspaceService) ProjectRoot(ctx context.Context, domainID string) (string, error) {
-	domainID = strings.TrimSpace(domainID)
-	if domainID == "" {
-		return "", NewFieldRequiredError("domain id")
+func (s *WorkspaceService) ProjectRoot(ctx context.Context, projectID string) (string, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return "", NewFieldRequiredError("project id")
 	}
 	var name, typ string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, domainID).
+		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, projectID).
 		Scan(&name, &typ)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
@@ -145,8 +145,8 @@ func (s *WorkspaceService) ReadGoalFile(ctx context.Context, goalID, relPath str
 
 // ListProject lists one directory page of the project root (materials/assets/
 // goals).
-func (s *WorkspaceService) ListProject(ctx context.Context, domainID, relPath string, limit int) (*WorkspaceListing, error) {
-	root, err := s.ProjectRoot(ctx, domainID)
+func (s *WorkspaceService) ListProject(ctx context.Context, projectID, relPath string, limit int) (*WorkspaceListing, error) {
+	root, err := s.ProjectRoot(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -154,8 +154,8 @@ func (s *WorkspaceService) ListProject(ctx context.Context, domainID, relPath st
 }
 
 // ReadProjectFile reads one file under the project root.
-func (s *WorkspaceService) ReadProjectFile(ctx context.Context, domainID, relPath string, maxBytes int64) (*WorkspaceFile, error) {
-	root, err := s.ProjectRoot(ctx, domainID)
+func (s *WorkspaceService) ReadProjectFile(ctx context.Context, projectID, relPath string, maxBytes int64) (*WorkspaceFile, error) {
+	root, err := s.ProjectRoot(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}

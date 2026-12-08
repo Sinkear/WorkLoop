@@ -110,20 +110,20 @@ func TestArtifactServiceSaveListGet(t *testing.T) {
 	}
 
 	// 4b. The project catalog sees the same snapshots, and a goal filter works.
-	all, err := svc.ListByDomain(ctx, dom.ID, "")
+	all, err := svc.ListByProject(ctx, dom.ID, "")
 	if err != nil || len(all) != 2 {
 		t.Fatalf("list by domain: %d %v", len(all), err)
 	}
 	for _, a := range all {
-		if a.DomainID != dom.ID {
+		if a.ProjectID != dom.ID {
 			t.Fatalf("artifact lost its project id: %+v", a)
 		}
 	}
-	filtered, err := svc.ListByDomain(ctx, dom.ID, "g-art")
+	filtered, err := svc.ListByProject(ctx, dom.ID, "g-art")
 	if err != nil || len(filtered) != 2 {
 		t.Fatalf("list by domain+goal: %d %v", len(filtered), err)
 	}
-	if none, err := svc.ListByDomain(ctx, dom.ID, "no-such-goal"); err != nil || len(none) != 0 {
+	if none, err := svc.ListByProject(ctx, dom.ID, "no-such-goal"); err != nil || len(none) != 0 {
 		t.Fatalf("goal filter should be empty: %d %v", len(none), err)
 	}
 

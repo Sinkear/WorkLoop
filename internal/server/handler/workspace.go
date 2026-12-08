@@ -45,7 +45,7 @@ func (h *Handlers) getGoalWorkspaceFile(w http.ResponseWriter, r *http.Request) 
 // getProjectWorkspace lists one directory of a scratch project's root:
 // materials/ (pinned inputs), assets/ (promoted versions) and goals/.
 //
-//	GET /domains/{id}/workspace?path=<relative dir>
+//	GET /projects/{id}/workspace?path=<relative dir>
 func (h *Handlers) getProjectWorkspace(w http.ResponseWriter, r *http.Request) {
 	if h.Workspace == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("工作区服务未配置"))
@@ -61,7 +61,7 @@ func (h *Handlers) getProjectWorkspace(w http.ResponseWriter, r *http.Request) {
 
 // getProjectWorkspaceFile serves one project-level file (materials/assets).
 //
-//	GET /domains/{id}/workspace/file?path=<relative file>&download=1
+//	GET /projects/{id}/workspace/file?path=<relative file>&download=1
 func (h *Handlers) getProjectWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	if h.Workspace == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("工作区服务未配置"))

@@ -244,19 +244,19 @@ export function goalArtifactUrl(id: string, download = false): string {
 }
 
 // ── Project workspace / assets (scratch projects) ──
-export const listProjectWorkspace = (domainId: string, path = "") =>
+export const listProjectWorkspace = (projectId: string, path = "") =>
   api<import("./types").WorkspaceListing>(
-    `/domains/${domainId}/workspace?path=${encodeURIComponent(path)}`
+    `/projects/${projectId}/workspace?path=${encodeURIComponent(path)}`
   );
 
-export function projectWorkspaceFileUrl(domainId: string, path: string, download = false): string {
+export function projectWorkspaceFileUrl(projectId: string, path: string, download = false): string {
   const q = new URLSearchParams({ path });
   if (download) q.set("download", "1");
-  return `${API_BASE}/domains/${domainId}/workspace/file?${q.toString()}`;
+  return `${API_BASE}/projects/${projectId}/workspace/file?${q.toString()}`;
 }
 
-export async function getProjectWorkspaceFileText(domainId: string, path: string): Promise<string> {
-  const res = await fetch(projectWorkspaceFileUrl(domainId, path));
+export async function getProjectWorkspaceFileText(projectId: string, path: string): Promise<string> {
+  const res = await fetch(projectWorkspaceFileUrl(projectId, path));
   if (!res.ok) {
     const text = await res.text();
     throw new ApiError(null, text, res.status);
@@ -264,19 +264,19 @@ export async function getProjectWorkspaceFileText(domainId: string, path: string
   return res.text();
 }
 
-export const listProjectArtifacts = (domainId: string, goalId?: string) =>
+export const listProjectArtifacts = (projectId: string, goalId?: string) =>
   api<import("./types").RunArtifact[]>(
-    `/domains/${domainId}/artifacts${goalId ? `?goal_id=${encodeURIComponent(goalId)}` : ""}`
+    `/projects/${projectId}/artifacts${goalId ? `?goal_id=${encodeURIComponent(goalId)}` : ""}`
   );
 
-export const listProjectAssetVersions = (domainId: string) =>
-  api<import("./types").ProjectAssetVersion[]>(`/domains/${domainId}/assets/versions`);
+export const listProjectAssetVersions = (projectId: string) =>
+  api<import("./types").ProjectAssetVersion[]>(`/projects/${projectId}/assets/versions`);
 
 export const promoteProjectAsset = (
-  domainId: string,
+  projectId: string,
   body: { artifact_id: string; path: string; note?: string }
 ) =>
-  api<{ version: number }>(`/domains/${domainId}/assets/promote`, {
+  api<{ version: number }>(`/projects/${projectId}/assets/promote`, {
     method: "POST",
     body: JSON.stringify(body),
   });

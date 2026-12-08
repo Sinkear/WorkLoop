@@ -21,7 +21,7 @@ import (
 // assets/versions/<n>; `assets/current` points at the active one.
 type ProjectAssetVersion struct {
 	ID         string `json:"id"`
-	DomainID   string `json:"domain_id"`
+	ProjectID  string `json:"project_id"`
 	Version    int    `json:"version"`
 	ArtifactID string `json:"artifact_id"`
 	Path       string `json:"path"`
@@ -45,11 +45,11 @@ func NewAssetService(st *store.Store) *AssetService {
 
 // Promote copies the artifact content into a NEW immutable asset version and
 // makes it current. It returns the new version number.
-func (s *AssetService) Promote(ctx context.Context, domainID, artifactID, targetPath, note string) (int, error) {
-	domainID = strings.TrimSpace(domainID)
+func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targetPath, note string) (int, error) {
+	projectID = strings.TrimSpace(projectID)
 	artifactID = strings.TrimSpace(artifactID)
-	if domainID == "" {
-		return 0, NewFieldRequiredError("domain id")
+	if projectID == "" {
+		return 0, NewFieldRequiredError("project id")
 	}
 	if artifactID == "" {
 		return 0, NewFieldRequiredError("artifact id")
@@ -60,7 +60,7 @@ func (s *AssetService) Promote(ctx context.Context, domainID, artifactID, target
 	}
 	var name, typ string
 	err = s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, domainID).
+		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, projectID).
 		Scan(&name, &typ)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -75,7 +75,7 @@ func (s *AssetService) Promote(ctx context.Context, domainID, artifactID, target
 	if err != nil {
 		return 0, err
 	}
-	if art.DomainID != domainID {
+	if art.ProjectID != projectID {
 		return 0, NewValidationError("交付物不属于该项目")
 	}
 	data, err := art.Decode()
@@ -121,9 +121,9 @@ func (s *AssetService) Promote(ctx context.Context, domainID, artifactID, target
 		return 0, err
 	}
 	if _, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO project_asset_version (id,domain_id,version,artifact_id,path,note,created_at)
+		`INSERT INTO project_asset_version (id,project_id,version,artifact_id,path,note,created_at)
 		 VALUES (?,?,?,?,?,?,?)`,
-		newID(), domainID, next, artifactID, target, strings.TrimSpace(note), now()); err != nil {
+		newID(), projectID, next, artifactID, target, strings.TrimSpace(note), now()); err != nil {
 		return next, fmt.Errorf("assets: record v%d: %w", next, err)
 	}
 	return next, nil
@@ -131,10 +131,10 @@ func (s *AssetService) Promote(ctx context.Context, domainID, artifactID, target
 
 // CurrentVersion returns the active asset version (0 when nothing has ever
 // been promoted).
-func (s *AssetService) CurrentVersion(ctx context.Context, domainID string) (int, error) {
+func (s *AssetService) CurrentVersion(ctx context.Context, projectID string) (int, error) {
 	var n int
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(version),0) FROM project_asset_version WHERE domain_id=?`, domainID).Scan(&n)
+		`SELECT COALESCE(MAX(version),0) FROM project_asset_version WHERE project_id=?`, projectID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("assets: current version: %w", err)
 	}
@@ -142,10 +142,10 @@ func (s *AssetService) CurrentVersion(ctx context.Context, domainID string) (int
 }
 
 // ListVersions returns the promotion history, newest first.
-func (s *AssetService) ListVersions(ctx context.Context, domainID string) ([]ProjectAssetVersion, error) {
+func (s *AssetService) ListVersions(ctx context.Context, projectID string) ([]ProjectAssetVersion, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,domain_id,version,artifact_id,path,note,created_at
-		 FROM project_asset_version WHERE domain_id=? ORDER BY version DESC`, domainID)
+		`SELECT id,project_id,version,artifact_id,path,note,created_at
+		 FROM project_asset_version WHERE project_id=? ORDER BY version DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("assets: list versions: %w", err)
 	}
@@ -153,7 +153,7 @@ func (s *AssetService) ListVersions(ctx context.Context, domainID string) ([]Pro
 	out := []ProjectAssetVersion{}
 	for rows.Next() {
 		var v ProjectAssetVersion
-		if err := rows.Scan(&v.ID, &v.DomainID, &v.Version, &v.ArtifactID, &v.Path, &v.Note, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.ProjectID, &v.Version, &v.ArtifactID, &v.Path, &v.Note, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

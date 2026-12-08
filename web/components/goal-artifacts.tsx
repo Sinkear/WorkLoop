@@ -35,18 +35,18 @@ type Group = { key: string; nodeKey: string; attempt: number; firstAt: string; i
 
 export function GoalArtifacts({
   goalId,
-  domainId,
+  projectId,
   canPromote = false,
   className,
 }: {
   goalId: string;
-  domainId: string;
+  projectId: string;
   /** Project assets exist only for scratch projects. */
   canPromote?: boolean;
   className?: string;
 }) {
   const { data, isLoading, isFetching, error, refetch } = useGoalArtifacts(goalId);
-  const promote = usePromoteProjectAsset(domainId);
+  const promote = usePromoteProjectAsset(projectId);
   const [selected, setSelected] = useState<RunArtifact | null>(null);
   const [preview, setPreview] = useState<{ text: string; error: string } | null>(null);
   const [raw, setRaw] = useState(false);

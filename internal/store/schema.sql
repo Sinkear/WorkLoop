@@ -449,7 +449,7 @@ CREATE INDEX IF NOT EXISTS idx_run_status ON run(status);
 -- run/goal on purpose: an artifact is evidence and must outlive row cleanup.
 CREATE TABLE IF NOT EXISTS run_artifact (
     id          TEXT PRIMARY KEY,
-    domain_id   TEXT NOT NULL DEFAULT '',       -- project catalog owner (domain)
+    project_id  TEXT NOT NULL DEFAULT '',       -- project catalog owner (domain = project)
     run_id      TEXT NOT NULL,
     goal_id     TEXT NOT NULL DEFAULT '',
     sub_goal_id TEXT NOT NULL DEFAULT '',
@@ -471,15 +471,15 @@ CREATE TABLE IF NOT EXISTS run_artifact (
 -- Later goals inherit the version it was current at their start.
 CREATE TABLE IF NOT EXISTS project_asset_version (
     id          TEXT PRIMARY KEY,
-    domain_id   TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
     version     INTEGER NOT NULL,
     artifact_id TEXT NOT NULL DEFAULT '',
     path        TEXT NOT NULL DEFAULT '',
     note        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
-    UNIQUE(domain_id, version)
+    UNIQUE(project_id, version)
 );
-CREATE INDEX IF NOT EXISTS idx_project_asset_version_domain ON project_asset_version(domain_id, version);
+CREATE INDEX IF NOT EXISTS idx_project_asset_version_project ON project_asset_version(project_id, version);
 
 CREATE INDEX IF NOT EXISTS idx_run_artifact_goal ON run_artifact(goal_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_run_artifact_run ON run_artifact(run_id);
