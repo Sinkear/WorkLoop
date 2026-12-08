@@ -10,6 +10,7 @@
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -45,6 +46,8 @@ import {
   useBlueprints,
   useCreateEvalSuite,
   useDomains,
+  useEvalJob,
+  useEvalJobs,
   useEvalRuns,
   useEvalSuite,
   useEvalSuites,
@@ -56,17 +59,22 @@ import {
   useSquadProjects,
   useSquads,
   useValidateEvalCase,
+  waitEvalJob,
 } from "@/lib/queries";
+import { evalJobNotice, isTerminalEvalJobState } from "@/lib/eval-jobs";
 import { LoopTabs } from "@/components/loop-tabs";
 import { cn, relTime } from "@/lib/utils";
 import type {
   Blueprint,
   Domain,
   EvalCase,
+  EvalCaseAuthorResult,
+  EvalJobAccepted,
   EvalRun,
   EvalSuite,
   EvalTrainingStatus,
   Squad,
+  StagedPatch,
 } from "@/lib/types";
 
 const SUITE_STATUS: Record<string, { label: string; tone: Tone }> = {
@@ -493,8 +501,15 @@ function GenerateCasesForm({
   onConfigure: () => void;
 }) {
   const generate = useGenerateEvalCases();
+  const qc = useQueryClient();
   const [direction, setDirection] = useState("");
   const [count, setCount] = useState("8");
+  // 提交只回 202 + job_id；结果和进度从轮询里来（Issue #10）。
+  const [jobId, setJobId] = useState<string | undefined>();
+  const job = useEvalJob(jobId);
+  // 收起表单再展开、或整页刷新后，从服务端把还在飞（或刚完成）的任务捞回来，
+  // 这样「可以离开此页」才不是一句空话。
+  const recentJobs = useEvalJobs(suite.id, "generate_cases");
   const n = Number(count);
   const countOK = Number.isInteger(n) && n >= 1 && n <= 12;
   const presets = [
@@ -502,6 +517,28 @@ function GenerateCasesForm({
     "重点覆盖失败恢复：工具报错、超时、重复执行时仍要给出可验收产物。",
     "先保证通过率，再看能否减少重复工具调用和无关上下文。",
   ];
+
+  // 终态才刷新用例列表：提交时就刷新只会拿到还没落库的空列表。
+  useEffect(() => {
+    if (job.data?.state === "done") {
+      qc.invalidateQueries({ queryKey: ["eval-suite", suite.id] });
+      qc.invalidateQueries({ queryKey: ["eval-suites"] });
+    }
+  }, [job.data?.state, qc, suite.id]);
+
+  useEffect(() => {
+    if (jobId) return;
+    const candidate = recentJobs.data?.[0];
+    if (!candidate) return;
+    const active = candidate.state === "pending" || candidate.state === "running";
+    const justFinished =
+      candidate.state === "done" && Date.now() - Date.parse(candidate.updated_at) < 10 * 60 * 1000;
+    if (active || justFinished) setJobId(candidate.id);
+  }, [recentJobs.data, jobId]);
+
+  const running = !!job.data && !isTerminalEvalJobState(job.data.state);
+  const result = job.data?.state === "done" ? (job.data.result as EvalCaseAuthorResult | undefined) : undefined;
+  const notice = evalJobNotice(job.data);
 
   return (
     <div className="grid gap-3 p-4">
@@ -567,14 +604,37 @@ function GenerateCasesForm({
           出题只服从上面的开发者方向，不继承 Loop 轮次方向。轮次方向属于执行、判读与提案，不会变成对评测集的额外要求。
         </div>
       </div>
-      <ErrorNote error={generate.error} />
-      {generate.data ? (
+
+      {/* 提交后任务在服务端后台跑：进度靠轮询，页面可以离开。 */}
+      {jobId ? (
+        <div className="rounded-lg border border-line bg-surface-2/45 px-3 py-2 text-[11px] leading-relaxed text-ink-3">
+          {running ? (
+            <p>
+              已在后台生成 · 已运行{" "}
+              {Math.max(0, Math.round((job.data?.elapsed_ms ?? 0) / 1000))}s · 阶段{" "}
+              <span className="font-mono">{job.data?.stage || "queued"}</span>。
+              <b className="text-ink-2"> 可以离开此页</b>，回来会接着显示进度与结果。
+            </p>
+          ) : (
+            <p>
+              任务已结束（job <span className="font-mono">{shortId(jobId)}</span>）。
+            </p>
+          )}
+        </div>
+      ) : null}
+      {notice ? (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+          {notice}
+        </p>
+      ) : null}
+      <ErrorNote error={generate.error ?? job.error} />
+      {result ? (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
           <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-300">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            已生成 {generate.data.cases.length} 条草稿
+            已生成 {result.cases?.length ?? 0} 条草稿
           </p>
-          <p className="mt-1.5 text-xs leading-relaxed text-ink-2">{generate.data.summary}</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink-2">{result.summary}</p>
           <p className="mt-1 text-[10px] leading-relaxed text-emerald-200/80">
             下一步：在下面逐条点「双向校验」，或点「校验全部草稿」。
           </p>
@@ -582,19 +642,26 @@ function GenerateCasesForm({
       ) : null}
       <div className="flex items-center gap-2">
         <Button
-          disabled={!authorReady || !direction.trim() || !countOK || generate.isPending}
+          disabled={!authorReady || !direction.trim() || !countOK || generate.isPending || running}
           onClick={() =>
-            generate.mutate({
-              suiteId: suite.id,
-              body: {
-                direction: direction.trim(),
-                count: n,
+            generate.mutate(
+              {
+                suiteId: suite.id,
+                body: {
+                  direction: direction.trim(),
+                  count: n,
+                },
               },
-            })
+              { onSuccess: (accepted: EvalJobAccepted) => setJobId(accepted.job_id) },
+            )
           }
         >
           <Sparkles className="h-3.5 w-3.5" />
-          {generate.isPending ? "生成中…" : `生成 ${countOK ? n : "?"} 条草稿`}
+          {running
+            ? "后台生成中…"
+            : generate.isPending
+              ? "提交中…"
+              : `生成 ${countOK ? n : "?"} 条草稿`}
         </Button>
         {!countOK ? <span className="text-xs text-amber-300">数量需在 1–12 之间</span> : null}
       </div>
@@ -682,6 +749,19 @@ function ProposeForm({
 }) {
   const [base, setBase] = useState(suite.blueprint_version_id);
   const propose = useProposeEvalPatch();
+  const qc = useQueryClient();
+  const [jobId, setJobId] = useState<string | undefined>();
+  const job = useEvalJob(jobId);
+
+  useEffect(() => {
+    if (job.data?.state === "done") {
+      qc.invalidateQueries({ queryKey: ["eval-runs"] });
+    }
+  }, [job.data?.state, qc]);
+
+  const running = !!job.data && !isTerminalEvalJobState(job.data.state);
+  const staged = job.data?.state === "done" ? (job.data.result as StagedPatch | undefined) : undefined;
+  const notice = evalJobNotice(job.data);
 
   return (
     <div className="grid gap-3 p-4">
@@ -706,22 +786,48 @@ function ProposeForm({
           </Field>
         </div>
         <Button
-          disabled={!base || !proposerReady || propose.isPending}
-          onClick={() => propose.mutate({ suiteId: suite.id, baseVersionId: base })}
+          disabled={!base || !proposerReady || propose.isPending || running}
+          onClick={() =>
+            propose.mutate(
+              { suiteId: suite.id, baseVersionId: base },
+              { onSuccess: (accepted: EvalJobAccepted) => setJobId(accepted.job_id) },
+            )
+          }
         >
           <Sparkles className="h-3.5 w-3.5" />
-          {propose.isPending ? "提案中…" : "让 agent 提案"}
+          {running ? "后台提案中…" : propose.isPending ? "提交中…" : "让 agent 提案"}
         </Button>
       </div>
-      <ErrorNote error={propose.error} />
-      {propose.data && (
+      {jobId ? (
+        <div className="rounded-lg border border-line bg-surface-2/45 px-3 py-2 text-[11px] leading-relaxed text-ink-3">
+          {running ? (
+            <p>
+              已在后台提案 · 已运行{" "}
+              {Math.max(0, Math.round((job.data?.elapsed_ms ?? 0) / 1000))}s · 阶段{" "}
+              <span className="font-mono">{job.data?.stage || "queued"}</span>。
+              <b className="text-ink-2"> 可以离开此页</b>，回来会接着显示结果。
+            </p>
+          ) : (
+            <p>
+              任务已结束（job <span className="font-mono">{shortId(jobId)}</span>）。
+            </p>
+          )}
+        </div>
+      ) : null}
+      {notice ? (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+          {notice}
+        </p>
+      ) : null}
+      <ErrorNote error={propose.error ?? job.error} />
+      {staged && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
           <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-300">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            已落成草稿版本 <span className="font-mono text-[11px]">{shortId(propose.data.version_id)}</span>
+            已落成草稿版本 <span className="font-mono text-[11px]">{shortId(staged.version_id)}</span>
           </p>
-          <p className="mt-1.5 text-sm text-ink-2">预期效果：{propose.data.expected_effect}</p>
-          <p className="mt-1 text-sm text-ink-2">重测计划：{propose.data.retest_plan}</p>
+          <p className="mt-1.5 text-sm text-ink-2">预期效果：{staged.expected_effect}</p>
+          <p className="mt-1 text-sm text-ink-2">重测计划：{staged.retest_plan}</p>
         </div>
       )}
     </div>
@@ -793,6 +899,23 @@ function SuiteDetail({
   const runs = useEvalRuns(suiteId);
   const freeze = useFreezeEvalSuite();
   const validateCase = useValidateEvalCase();
+  const qc = useQueryClient();
+  // 单条校验也是一个 job：提交拿 job_id，轮询到终态再刷新用例状态。
+  const [validatingCaseId, setValidatingCaseId] = useState<string | undefined>();
+  const [validationJobId, setValidationJobId] = useState<string | undefined>();
+  const validation = useEvalJob(validationJobId);
+
+  // 校验任务到终态：用例状态（validated/rejected）已在库里变了，刷新详情；
+  // 同时清掉行上的「校验中」，避免按钮一直转。
+  useEffect(() => {
+    if (validation.data && isTerminalEvalJobState(validation.data.state)) {
+      setValidatingCaseId(undefined);
+      qc.invalidateQueries({ queryKey: ["eval-suite", suiteId] });
+      qc.invalidateQueries({ queryKey: ["eval-suites"] });
+      qc.invalidateQueries({ queryKey: ["eval-runs", suiteId] });
+    }
+  }, [validation.data, qc, suiteId]);
+
   const [adding, setAdding] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [batch, setBatch] = useState<{
@@ -838,6 +961,8 @@ function SuiteDetail({
           ? "至少要有 1 条已校验用例带 mandatory functional 评分点"
           : "";
 
+  // 批量校验串行：每个用例提交一个 job 并等它到终态，才知道这次校验是否
+  // 未过。并发提交会把同一 suite 的并发校验堆在服务端，而 UI 也不需要。
   const validateAll = async () => {
     if (!pendingValidation.length || batch?.running) return;
     let failed = 0;
@@ -845,8 +970,13 @@ function SuiteDetail({
     for (let i = 0; i < pendingValidation.length; i++) {
       const c = pendingValidation[i];
       try {
-        const result = await validateCase.mutateAsync({ caseId: c.id, suiteId: suite.id });
-        if (result.failures?.length) failed++;
+        const accepted = await validateCase.mutateAsync({ caseId: c.id, suiteId: suite.id });
+        const done = await waitEvalJob(accepted.job_id);
+        if (done.state !== "done") {
+          throw new Error(evalJobNotice(done) || `校验任务以 ${done.state} 结束`);
+        }
+        const payload = done.result as { failures?: { reason: string }[] } | undefined;
+        if (payload?.failures?.length) failed++;
       } catch (error) {
         setBatch({
           running: false,
@@ -865,6 +995,10 @@ function SuiteDetail({
         error: "",
       });
     }
+    // 批量提交的每个 job 都在服务端落了结果，列表状态已经变了 —— 统一刷新。
+    qc.invalidateQueries({ queryKey: ["eval-suite", suite.id] });
+    qc.invalidateQueries({ queryKey: ["eval-suites"] });
+    qc.invalidateQueries({ queryKey: ["eval-runs", suite.id] });
   };
 
   return (
@@ -1054,6 +1188,11 @@ function SuiteDetail({
           </p>
         ) : null}
         <ErrorNote error={validateCase.error} />
+        {validation.data && evalJobNotice(validation.data) ? (
+          <p className="border-b border-line px-4 py-2 text-[11px] text-amber-200">
+            {evalJobNotice(validation.data)}
+          </p>
+        ) : null}
         {cases.length === 0 ? (
           <Empty icon={<ListChecks className="h-5 w-5" />}>
             还没有用例。可以让 agent 按你写的方向生成一批草稿，再逐条双向校验；也可以手动新增。
@@ -1066,12 +1205,16 @@ function SuiteDetail({
                 key={c.id}
                 c={c}
                 canValidate={!frozen}
-                validating={
-                  validateCase.isPending &&
-                  validateCase.variables?.caseId === c.id
-                }
+                validating={validatingCaseId === c.id}
                 onValidate={() => {
-                  void validateCase.mutateAsync({ caseId: c.id, suiteId: suite.id });
+                  setValidatingCaseId(c.id);
+                  void validateCase.mutateAsync(
+                    { caseId: c.id, suiteId: suite.id },
+                    {
+                      onSuccess: (accepted: EvalJobAccepted) => setValidationJobId(accepted.job_id),
+                      onError: () => setValidatingCaseId(undefined),
+                    },
+                  );
                 }}
               />
             ))}

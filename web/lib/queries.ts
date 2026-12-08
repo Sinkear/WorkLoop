@@ -161,12 +161,16 @@ import {
   addEvalCase,
   generateEvalCases,
   validateEvalCase,
+  getEvalJob,
+  listEvalJobs,
+  waitEvalJob,
   freezeEvalSuite,
   listEvalRuns,
   getEvalTrainingStatus,
   saveEvalTrainingConfig,
   proposeEvalPatch,
 } from "./api";
+import { isTerminalEvalJobState } from "./eval-jobs";
 import { useWSEvent } from "./ws";
 import type {
   WSEvent,
@@ -1808,14 +1812,40 @@ export function useAddEvalCase() {
   });
 }
 
+// 生成用例不再是一次同步 mutation：提交只拿到 job_id（202），进度与结果由
+// useEvalJob 轮询。缓存失效放到 job 到达终态时（见评测集页的 effect），而不是
+// 提交成功时——否则刷新到的是还没落库的空用例列表。
 export function useGenerateEvalCases() {
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ suiteId, body }: { suiteId: string; body: Parameters<typeof generateEvalCases>[1] }) =>
       generateEvalCases(suiteId, body),
-    onSuccess: (_d, v) => {
-      qc.invalidateQueries({ queryKey: ["eval-suite", v.suiteId] });
-      qc.invalidateQueries({ queryKey: ["eval-suites"] });
+  });
+}
+
+// 页面需要「等一个 job 到终态」的串行流程（批量校验），从这一层透出，
+// 保持页面只 import @/lib/queries 一个数据入口。
+export { waitEvalJob };
+
+// 一个 suite 最近的同类 job：重新挂载表单时用它找回还在飞的任务。
+export function useEvalJobs(suiteId?: string, kind?: import("./types").EvalJobKind) {
+  return useQuery({
+    queryKey: ["eval-jobs", suiteId ?? "", kind ?? ""],
+    queryFn: () => listEvalJobs(suiteId!, kind, false),
+    enabled: !!suiteId,
+    refetchInterval: 5000,
+  });
+}
+
+// 单个 job 的轮询：3s 一次，到终态就不再请求。refetchInterval 拿不到终态时
+// 返回 false，是真的停（不是空转）。
+export function useEvalJob(id?: string, intervalMs = 3000) {
+  return useQuery({
+    queryKey: ["eval-job", id ?? ""],
+    queryFn: () => getEvalJob(id!),
+    enabled: !!id,
+    refetchInterval: (query) => {
+      const state = (query.state.data as { state?: string } | undefined)?.state;
+      return state && isTerminalEvalJobState(state) ? false : intervalMs;
     },
   });
 }
@@ -1823,10 +1853,9 @@ export function useGenerateEvalCases() {
 export function useValidateEvalCase() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ caseId }: { caseId: string; suiteId: string }) => validateEvalCase(caseId),
-    onSuccess: (_d, v) => {
-      qc.invalidateQueries({ queryKey: ["eval-suite"] });
-      qc.invalidateQueries({ queryKey: ["eval-suites"] });
+    mutationFn: ({ caseId, suiteId }: { caseId: string; suiteId: string }) =>
+      validateEvalCase(caseId, suiteId),
+    onSuccess: (_job, v) => {
       qc.invalidateQueries({ queryKey: ["eval-runs", v.suiteId] });
     },
   });

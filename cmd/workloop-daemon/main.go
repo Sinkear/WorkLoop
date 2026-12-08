@@ -278,6 +278,14 @@ func main() {
 
 	srv := server.New(st, bus, d, goalSvc, runSvc, commentSvc, squadSvc, schedSvc, domainSvc, imConn, teamImportSvc, skillSvc, intakeSvc)
 	evalSvc := service.NewEvalService(st, bus)
+	// A job row that says "running" after a restart is a lie: the process that
+	// owned it is gone. Stamping those rows interrupted is what lets the eval
+	// page say "resubmit to retry" instead of spinning on a dead job forever.
+	if n, err := evalSvc.RecoverInterruptedJobs(context.Background()); err != nil {
+		logging.Warnf("eval: recover interrupted jobs: %v", err)
+	} else if n > 0 {
+		logging.Infof("eval: marked %d interrupted job(s) from a previous run", n)
+	}
 	trainingCfg := service.LoadTrainingConfig(ctx, settingsSvc)
 	judgeCfg := service.LoadJudgeConfig(ctx, settingsSvc)
 	proposerCfg := service.LoadProposerConfig(ctx, settingsSvc)

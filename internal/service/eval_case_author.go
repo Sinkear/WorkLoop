@@ -126,17 +126,22 @@ func ParseCaseAuthorJSON(text string) (*authoredBatch, error) {
 	return &out, nil
 }
 
-// AuthorCases runs the author and persists the whole batch in one transaction
-// under the suite lock. Any invalid case fails the batch: a partially generated
-// suite is worse than no suite, because it hides which probes were never
-// reviewed. Holding the lock across the generation turn prevents a concurrent
-// freeze from making the produced cases immutable before their write is seen.
+// AuthorCases runs the author and persists the whole batch in one transaction.
+// Any invalid case fails the batch: a partially generated suite is worse than no
+// suite, because it hides which probes were never reviewed.
+//
+// It deliberately does NOT hold the in-process suite lock across the agent turn:
+// the turn now runs as an eval_job, and the durable guard for "one authoring turn
+// per suite at a time" is uq_eval_job_active (see eval_job.go). Holding a mutex
+// across a multi-minute turn would also serialize every other suite operation on
+// the same daemon. The concurrent-freeze race is still closed where it matters —
+// the transaction re-reads the suite status immediately before inserting, so a
+// suite frozen during the turn rejects the batch instead of receiving cases it
+// can no longer edit.
 func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAuthorInput, author *AgentCaseAuthor) (*CaseAuthorResult, error) {
 	if author == nil || author.Invoker == nil {
 		return nil, NewValidationError("case author is not configured: set the proposer role first")
 	}
-	unlock := s.lockSuite(suiteID)
-	defer unlock()
 	su, err := s.requireDraftSuite(ctx, suiteID)
 	if err != nil {
 		return nil, err
@@ -194,7 +199,7 @@ func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAu
 		return nil, fmt.Errorf("re-check eval suite before saving authored cases: %w", err)
 	}
 	if draftStatus != SuiteDraft {
-		return nil, NewValidationError(fmt.Sprintf("eval suite %s became %s while cases were being authored: rejected", suiteID, draftStatus))
+		return nil, NewSuiteChangedError(fmt.Sprintf("eval suite %s became %s while cases were being authored: rejected", suiteID, draftStatus))
 	}
 	saved := make([]EvalCase, 0, len(cases))
 	for _, c := range cases {

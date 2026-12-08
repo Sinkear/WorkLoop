@@ -154,12 +154,17 @@ func (h *Handlers) addEvalCase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, c, err)
 }
 
-// generateEvalCases lets the configured case author (the proposer agent)
-// draft a batch of probes from a human direction. The batch is validated and
-// inserted atomically as drafts; validation/freezing remain human-triggered.
+// generateEvalCases lets the configured case author (the proposer agent) draft a
+// batch of probes from a human direction. The batch is validated and inserted
+// atomically as drafts; validation/freezing remain human-triggered.
+//
+// Since Issue #10 this answers 202 + job_id instead of blocking on the agent
+// turn: one authoring turn takes minutes, the gateway used to answer 504 first,
+// and r.Context() meant a closed tab cancelled the turn and lost the drafted
+// cases. Poll GET /eval/jobs/{id} for the result (the same CaseAuthorResult shape
+// this endpoint used to return).
 func (h *Handlers) generateEvalCases(w http.ResponseWriter, r *http.Request) {
-	es, err := h.requireEval()
-	if err != nil {
+	if _, err := h.requireEval(); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
@@ -174,18 +179,27 @@ func (h *Handlers) generateEvalCases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid generate-cases payload: %w", err))
 		return
 	}
-	result, err := es.AuthorCases(r.Context(), r.PathValue("id"), body, rt.Author)
-	writeJSON(w, result, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobGenerateCases, Payload: body})
 }
 
+// validateEvalCase runs the two-sided check. Two executor/judge passes over one
+// case are also a long turn, so it is a job too; the poller returns
+// {"case":..., "failures":...} exactly as the synchronous response did.
 func (h *Handlers) validateEvalCase(w http.ResponseWriter, r *http.Request) {
-	es, ex, judge, err := h.requireEvalRuntime()
+	es, _, _, err := h.requireEvalRuntime()
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	c, failures, err := es.ValidateCase(r.Context(), r.PathValue("id"), ex, judge)
-	writeJSON(w, map[string]any{"case": c, "failures": failures}, err)
+	caseID := r.PathValue("id")
+	owner, err := es.SuiteOfCase(r.Context(), caseID)
+	if err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: owner, Kind: service.EvalJobValidate, SubjectID: caseID})
 }
 
 func (h *Handlers) freezeEvalSuite(w http.ResponseWriter, r *http.Request) {
@@ -218,48 +232,35 @@ func (h *Handlers) listEvalRuns(w http.ResponseWriter, r *http.Request) {
 // suite's frozen cases. The bytes are a patch list? No — a round needs versions,
 // so the body carries baseline/candidate version ids.
 func (h *Handlers) runEvalRound(w http.ResponseWriter, r *http.Request) {
-	es, ex, judge, err := h.requireEvalRuntime()
-	if err != nil {
+	if _, _, _, err := h.requireEvalRuntime(); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	// Decode into a plain wire shape: RoundInput carries interfaces, and
 	// decoding JSON straight into it would either fail or let a client inject
-	// an executor. Executors always come from the daemon's configuration.
-	var wire struct {
-		BaselineVersionID  string              `json:"baseline_version_id"`
-		CandidateVersionID string              `json:"candidate_version_id"`
-		RoundNo            int                 `json:"round_no"`
-		Config             service.RoundConfig `json:"config"`
-	}
+	// an executor. Executors always come from the daemon's configuration; the
+	// worker rebuilds RoundInput at execution time.
+	var wire service.EvalRoundJobPayload
 	if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid round payload: %w", err))
 		return
 	}
-	body := service.RoundInput{
-		SuiteID: r.PathValue("id"), BaselineVersionID: wire.BaselineVersionID,
-		CandidateVersionID: wire.CandidateVersionID, RoundNo: wire.RoundNo,
-		Config: wire.Config, Executor: ex, Judge: judge,
-	}
-	round, admission, err := es.RunRound(r.Context(), body)
-	writeJSON(w, map[string]any{"round": round, "admission": admission}, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobRounds, Payload: wire})
 }
 
 func (h *Handlers) rejudgeEvalSuite(w http.ResponseWriter, r *http.Request) {
-	es, judge, err := h.requireEvalJudge()
-	if err != nil {
+	if _, _, err := h.requireEvalJudge(); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	var body struct {
-		VersionID string `json:"version_id"`
-	}
+	var body service.EvalRejudgeJobPayload
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid rejudge payload: %w", err))
 		return
 	}
-	drift, checked, err := es.RejudgeSuite(r.Context(), r.PathValue("id"), body.VersionID, judge)
-	writeJSON(w, map[string]any{"drift": drift, "checked": checked}, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobRejudge, Payload: body})
 }
 
 func (h *Handlers) listEvalConstraints(w http.ResponseWriter, r *http.Request) {
@@ -291,8 +292,7 @@ func (h *Handlers) addEvalConstraint(w http.ResponseWriter, r *http.Request) {
 // a draft version. The proposer's reply is data; the platform validates it
 // (V1–V6, V7) and a human still publishes.
 func (h *Handlers) proposeEvalPatch(w http.ResponseWriter, r *http.Request) {
-	es, err := h.requireEval()
-	if err != nil {
+	if _, err := h.requireEval(); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
@@ -312,8 +312,9 @@ func (h *Handlers) proposeEvalPatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("base_version_id is required"))
 		return
 	}
-	staged, err := es.ProposeAndStage(r.Context(), r.PathValue("id"), body.BaseVersionID, rt.Proposer)
-	writeJSON(w, staged, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobPropose,
+		Payload: service.EvalProposeJobPayload{BaseVersionID: body.BaseVersionID}})
 }
 
 func (h *Handlers) trainingStatus(w http.ResponseWriter, r *http.Request) {
