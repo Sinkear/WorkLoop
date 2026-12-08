@@ -557,3 +557,85 @@ func TestMigratedRootKeepsMaterialPinAcrossBranchMove(t *testing.T) {
 		t.Fatalf("migrated pin silently moved to branch tip: %q", b)
 	}
 }
+
+// Retry-state: the ID root already exists (4108942 or a crash) with stale
+// absolute marker dirs; a later MigrateScratchRoots must repair them and a
+// resumed goal must keep v1 after the branch moves.
+func TestRetryMigrationRepairsStaleMarkers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(home, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	dom, err := service.NewDomainService(st, events.NewBus()).Create(ctx, service.Domain{Type: "scratch", Name: "retry case"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := runGit(ctx, src, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(src, "data.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("v1\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
+	git("branch", "-M", "main")
+
+	realRoot := paths.ScratchDomain(dom.ID)
+	versionDir := filepath.Join(realRoot, "materials", "versions", "v1")
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, "data.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, service.ScratchRootOwnerMarker), []byte(dom.ID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staleDir := filepath.Join(paths.Runs(), "scratch", service.SanitizeDirName(dom.Name), "materials", "versions", "v1")
+	marker := map[string]any{
+		"git_url": "file://" + src, "ref": "main", "path": "data.md",
+		"dir": staleDir, "key": "v1", "sha": "oldsha",
+	}
+	body, _ := json.Marshal(marker)
+	for _, path := range []string{
+		filepath.Join(realRoot, "materials", materialsSourceMarker),
+		filepath.Join(realRoot, "goals", "g1", materialsSourceMarker),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := service.MigrateScratchRoots(ctx, st); err != nil {
+		t.Fatalf("retry migrate: %v", err)
+	}
+	write("v2\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2")
+	p := link.RunDispatchParams{
+		GoalID: "g1", ProjectID: dom.ID, DomainName: dom.Name,
+		Materials: &link.RunMaterials{GitURL: "file://" + src, Ref: "main", Path: "data.md"},
+	}
+	in, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("prepare after retry migration: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(in.MaterialsDir, "data.md")); string(b) != "v1\n" {
+		t.Fatalf("retry-migrated pin moved to branch tip: %q", b)
+	}
+}

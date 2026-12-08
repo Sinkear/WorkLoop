@@ -195,6 +195,12 @@ func MigrateScratchRoots(ctx context.Context, st *store.Store) error {
 		realRoot := ScratchDomainRoot(p.id)
 		oldRoot := filepath.Join(paths.Runs(), "scratch", SanitizeDirName(p.name))
 		if info, err := os.Stat(realRoot); err == nil && info.IsDir() {
+			// A previous migration (or a crash after rename) may have left the
+			// owner marker but stale absolute marker dirs. Repair them on every
+			// boot, using a basename fallback for a renamed project's old root.
+			if err := rewriteRootMarkers(realRoot, oldRoot, realRoot); err != nil {
+				return fmt.Errorf("scratch roots: repair markers: %w", err)
+			}
 			if err := ensureRootOwner(realRoot, p.id); err != nil {
 				return err
 			}
@@ -249,11 +255,13 @@ func ensureRootOwner(root, projectID string) error {
 // material markers after the root moved.
 func rewriteRootMarkers(root, oldRoot, newRoot string) error {
 	paths := []string{filepath.Join(root, "materials", ".workloop-materials.json")}
-	if goals, err := os.ReadDir(filepath.Join(root, "goals")); err == nil {
-		for _, g := range goals {
-			if g.IsDir() {
-				paths = append(paths, filepath.Join(root, "goals", g.Name(), ".workloop-materials.json"))
-			}
+	goals, err := os.ReadDir(filepath.Join(root, "goals"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, g := range goals {
+		if g.IsDir() {
+			paths = append(paths, filepath.Join(root, "goals", g.Name(), ".workloop-materials.json"))
 		}
 	}
 	for _, path := range paths {
@@ -281,10 +289,17 @@ func rewriteMarkerDir(path, oldRoot, newRoot string) error {
 		return nil
 	}
 	rel, err := filepath.Rel(oldRoot, filepath.Clean(dir))
-	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return nil // not under the old root: leave it
+	if err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		m["dir"] = filepath.Join(newRoot, rel)
+	} else {
+		// A renamed project's old root is unknown; map by the version dir's
+		// basename when that version exists under the new root.
+		candidate := filepath.Join(newRoot, "materials", "versions", filepath.Base(dir))
+		if info, serr := os.Stat(candidate); serr != nil || !info.IsDir() {
+			return nil
+		}
+		m["dir"] = candidate
 	}
-	m["dir"] = filepath.Join(newRoot, rel)
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
