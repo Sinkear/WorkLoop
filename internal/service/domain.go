@@ -113,6 +113,11 @@ func validateDomainMaterials(domainType string, m *DomainMaterials) (*DomainMate
 	if strings.Contains(path, "..") {
 		return nil, NewValidationError("materials.path 不能包含 ..")
 	}
+	for _, part := range strings.Split(path, "/") {
+		if part == ".git" {
+			return nil, NewValidationError("materials.path 不能指向 .git")
+		}
+	}
 	return &DomainMaterials{GitURL: url, Ref: ref, Path: path}, nil
 }
 
@@ -146,6 +151,33 @@ func decodeDomainMaterials(raw string) *DomainMaterials {
 	return &m
 }
 
+// validateScratchRootUnique rejects names that sanitize to the same scratch
+// directory as another project. The human-facing name stays free-form, but the
+// on-disk root is lossy; without this check two projects could share (and
+// delete) one materials/assets tree.
+func (s *DomainService) validateScratchRootUnique(ctx context.Context, selfID, name, typ string) error {
+	if typ != "scratch" {
+		return nil
+	}
+	want := SanitizeDirName(name)
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT id, name FROM domain WHERE type='scratch' AND id<>?`, selfID)
+	if err != nil {
+		return fmt.Errorf("check scratch root: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, other string
+		if err := rows.Scan(&id, &other); err != nil {
+			return err
+		}
+		if SanitizeDirName(other) == want {
+			return NewConflictError(fmt.Sprintf("项目名 %q 的 scratch 目录 %q 与项目 %q 冲突；请换一个名字", name, want, other))
+		}
+	}
+	return rows.Err()
+}
+
 func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 	if d.Name == "" {
 		return nil, NewFieldRequiredError("name")
@@ -173,6 +205,9 @@ func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 		return nil, err
 	}
 	d.Materials = materials
+	if err := s.validateScratchRootUnique(ctx, "", d.Name, d.Type); err != nil {
+		return nil, err
+	}
 	if d.DefaultBranch == "" {
 		d.DefaultBranch = "main"
 	}
@@ -470,6 +505,9 @@ func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domai
 	// UPDATE and surfaces Create's coded duplicate-name error.
 	if d.Name == "" {
 		d.Name = old.Name
+	}
+	if err := s.validateScratchRootUnique(ctx, old.ID, d.Name, d.Type); err != nil {
+		return nil, err
 	}
 	// Acceptance level round-trips like webhook_secret: an EMPTY incoming
 	// value means "unchanged", never "clear" — an unrelated edit must not

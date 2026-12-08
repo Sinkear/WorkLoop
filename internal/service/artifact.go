@@ -118,7 +118,10 @@ func (s *ArtifactService) SaveRunArtifacts(ctx context.Context, runID string, in
 	if err != nil {
 		return fmt.Errorf("load artifact node: %w", err)
 	}
-	specs := ParseResolvedArtifacts(resolved)
+	specs, perr := ParseResolvedArtifacts(resolved)
+	if perr != nil {
+		return NewValidationError("frozen artifact contract is malformed: " + perr.Error())
+	}
 	if len(specs) == 0 {
 		return nil
 	}
@@ -178,8 +181,22 @@ func (s *ArtifactService) SaveRunArtifacts(ctx context.Context, runID string, in
 	defer tx.Rollback()
 	ts := now()
 	for _, in := range kept {
+		// A snapshot is immutable: a retry may re-upload the SAME content, but
+		// it may never replace a frozen digest with different bytes.
+		var existingSHA string
+		qerr := tx.QueryRowContext(ctx,
+			`SELECT sha256 FROM run_artifact WHERE run_id=? AND name=?`, runID, in.Name).Scan(&existingSHA)
+		if qerr == nil {
+			if strings.EqualFold(existingSHA, in.SHA256) {
+				continue
+			}
+			return NewConflictError(fmt.Sprintf("artifact %q for run %s is already frozen with a different digest", in.Name, runID))
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return fmt.Errorf("check artifact %s: %w", in.Name, qerr)
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO run_artifact
+			`INSERT INTO run_artifact
 			   (id,project_id,run_id,goal_id,sub_goal_id,node_key,attempt,name,path,media_type,size,sha256,encoding,content,created_at)
 			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			newID(), projectID, runID, goalID, subGoalID, nodeKey, attempt, in.Name, in.Path,
@@ -235,7 +252,7 @@ func scanArtifact(row interface{ Scan(...any) error }) (*RunArtifact, error) {
 // content. This backs the task page's deliverable list.
 func (s *ArtifactService) ListByGoal(ctx context.Context, goalID string) ([]RunArtifact, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		artifactSelect+` WHERE goal_id=? ORDER BY node_key, attempt, created_at, name`, goalID)
+		artifactSelect+` WHERE goal_id=? ORDER BY node_key, attempt, created_at, name LIMIT 500`, goalID)
 	if err != nil {
 		return nil, fmt.Errorf("list artifacts: %w", err)
 	}
@@ -283,7 +300,7 @@ func (s *ArtifactService) ListByProject(ctx context.Context, projectID, goalID s
 		query += ` AND goal_id=?`
 		args = append(args, g)
 	}
-	query += ` ORDER BY goal_id, node_key, attempt, created_at, name`
+	query += ` ORDER BY goal_id, node_key, attempt, created_at, name LIMIT 500`
 	rows, err := s.st.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list project artifacts: %w", err)

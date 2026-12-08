@@ -71,6 +71,14 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate legacy project columns: %w", err)
 	}
+	// A short-lived dev schema had BOTH columns on project_asset_version
+	// (domain_id NOT NULL + UNIQUE(domain_id,version), plus project_id).
+	// Copying alone leaves the old NOT NULL/unique constraints active, so
+	// every new promotion would fail. Rebuild that one table when mixed.
+	if err := rebuildMixedProjectAssetVersion(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("rebuild mixed project_asset_version: %w", err)
+	}
 
 	if _, err := db.Exec(schemaSQL); err != nil {
 		db.Close()
@@ -527,6 +535,51 @@ func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
 		out[name] = true
 	}
 	return out, rows.Err()
+}
+
+// rebuildMixedProjectAssetVersion removes the old domain_id column and its
+// UNIQUE constraint from a mixed project_asset_version table by rebuilding it.
+// Rows are copied in one transaction; the old value wins only where the new
+// column is still empty.
+func rebuildMixedProjectAssetVersion(db *sql.DB) error {
+	cols, err := tableColumns(db, "project_asset_version")
+	if err != nil {
+		return err
+	}
+	if !cols["domain_id"] || !cols["project_id"] {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, _ = tx.Exec(`DROP TABLE IF EXISTS project_asset_version_new`)
+	if _, err := tx.Exec(`CREATE TABLE project_asset_version_new (
+		id          TEXT PRIMARY KEY,
+		project_id  TEXT NOT NULL,
+		version     INTEGER NOT NULL,
+		artifact_id TEXT NOT NULL DEFAULT '',
+		path        TEXT NOT NULL DEFAULT '',
+		note        TEXT NOT NULL DEFAULT '',
+		created_at  TEXT NOT NULL,
+		UNIQUE(project_id, version)
+	)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO project_asset_version_new
+		(id, project_id, version, artifact_id, path, note, created_at)
+		SELECT id, COALESCE(NULLIF(project_id,''), domain_id), version, artifact_id, path, note, created_at
+		  FROM project_asset_version`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE project_asset_version`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE project_asset_version_new RENAME TO project_asset_version`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func backfillEvalSuiteSquads(db *sql.DB) error {

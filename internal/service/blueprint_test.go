@@ -905,6 +905,7 @@ func TestValidateSpecTaskArtifacts(t *testing.T) {
 
 	bad := []SpecArtifact{
 		{Name: "", Path: "outputs/a.md"},
+		{Name: "root", Path: "."},
 		{Name: "abs", Path: "/etc/passwd"},
 		{Name: "up", Path: "../escape.md"},
 		{Name: "materials", Path: "materials/case/data.md"},
@@ -914,10 +915,30 @@ func TestValidateSpecTaskArtifacts(t *testing.T) {
 		{Name: "dupPath", Path: "outputs/a.md"},
 	}
 	probs := strings.Join(ValidateSpec(graph(bad)), "\n")
-	for _, want := range []string{"artifact[0].name is required", "inside the workspace", "must not write into materials/", "must not write into assets/", "duplicate artifact name", "duplicate artifact path"} {
+	for _, want := range []string{"artifact[0].name is required", "must name a file", "inside the workspace", "must not write into materials/", "must not write into assets/", "duplicate artifact name", "duplicate artifact path"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("missing expected problem %q in:\n%s", want, probs)
 		}
+	}
+}
+
+// TestGoalDomainIDTemplateAlias keeps pre-rename workflows publishable: the
+// old {{goal.domain_id}} / condition goal.domain_id is a deprecated alias for
+// project_id (not a silent unknown field).
+func TestGoalDomainIDTemplateAlias(t *testing.T) {
+	task := SpecNode{ID: "n1", Type: "task", Title: "make",
+		Task: &SpecTask{Assignee: "agent:w", Brief: "project {{goal.domain_id}}"}}
+	cond := SpecNode{ID: "n2", Type: "condition", Title: "check",
+		Condition: &SpecCond{Cases: []SpecCase{{ID: "yes", Test: `goal.domain_id == "p1"`}}}}
+	end := SpecNode{ID: "n9", Type: "end", Title: "fin"}
+	g := &SpecGraph{Name: "alias", Nodes: []SpecNode{task, cond, end},
+		Edges: []SpecEdge{
+			{Source: "n1", SourceHandle: "done", Target: "n2"},
+			{Source: "n2", SourceHandle: "yes", Target: "n9"},
+			{Source: "n2", SourceHandle: "else", Target: "n9"},
+		}}
+	if probs := ValidateSpec(g); len(probs) != 0 {
+		t.Fatalf("goal.domain_id alias rejected: %v", probs)
 	}
 }
 
@@ -925,17 +946,22 @@ func TestValidateSpecTaskArtifacts(t *testing.T) {
 // writes and a raw array (hand-authored/legacy) without losing fields.
 func TestParseResolvedArtifactsForms(t *testing.T) {
 	raw := `{"assignee_spec":"agent:w","artifacts":[{"name":"a","path":"outputs/a.md","required":true}]}`
-	got := ParseResolvedArtifacts(raw)
-	if len(got) != 1 || got[0].Name != "a" || !got[0].Required {
-		t.Fatalf("raw array form: %+v", got)
+	got, err := ParseResolvedArtifacts(raw)
+	if err != nil || len(got) != 1 || got[0].Name != "a" || !got[0].Required {
+		t.Fatalf("raw array form: %+v %v", got, err)
 	}
 	encoded := `{"assignee_spec":"agent:w","artifacts":"[{\"name\":\"a\",\"path\":\"outputs/a.md\",\"required\":true}]"}`
-	got = ParseResolvedArtifacts(encoded)
-	if len(got) != 1 || got[0].Path != "outputs/a.md" {
-		t.Fatalf("string-encoded form: %+v", got)
+	got, err = ParseResolvedArtifacts(encoded)
+	if err != nil || len(got) != 1 || got[0].Path != "outputs/a.md" {
+		t.Fatalf("string-encoded form: %+v %v", got, err)
 	}
-	if ParseResolvedArtifacts(`{"assignee_spec":"agent:w"}`) != nil {
-		t.Fatal("no artifacts key must parse to nil")
+	if got, err := ParseResolvedArtifacts(`{"assignee_spec":"agent:w"}`); got != nil || err != nil {
+		t.Fatalf("no artifacts key must parse to nil/nil, got %v/%v", got, err)
+	}
+	for _, bad := range []string{`{not json`, `{"artifacts":123}`, `{"artifacts":"not-json"}`} {
+		if _, err := ParseResolvedArtifacts(bad); err == nil {
+			t.Fatalf("malformed contract %q must error", bad)
+		}
 	}
 }
 
@@ -964,7 +990,10 @@ func TestCompileFreezesTaskArtifacts(t *testing.T) {
 	if _, err := gs.Activate(ctx, g.ID); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
-	arts := ParseResolvedArtifacts(resolvedConfigOf(t, st, g.ID, "n_make"))
+	arts, err := ParseResolvedArtifacts(resolvedConfigOf(t, st, g.ID, "n_make"))
+	if err != nil {
+		t.Fatalf("parse frozen artifacts: %v", err)
+	}
 	if len(arts) != 1 || arts[0].Name != "report" || !arts[0].Required || arts[0].Path != "outputs/report.md" {
 		t.Fatalf("artifact contract not frozen into resolved_config: %+v", arts)
 	}

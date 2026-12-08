@@ -85,8 +85,8 @@ func (h *Handlers) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if download {
 		disposition = "attachment"
 	}
-	if name != "" {
-		w.Header().Set("Content-Disposition", disposition+`; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
+	if disp := workspaceDisposition(disposition, name); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = w.Write(data)

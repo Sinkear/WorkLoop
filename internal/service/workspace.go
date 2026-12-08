@@ -83,7 +83,11 @@ func (s *WorkspaceService) ProjectRoot(ctx context.Context, projectID string) (s
 	if typ != "scratch" {
 		return "", ErrWorkspaceUnsupported
 	}
-	return ScratchDomainRoot(name), nil
+	root := ScratchDomainRoot(name)
+	if info, err := os.Lstat(root); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.IsDir()) {
+		return "", NewValidationError("项目工作区不是真实目录")
+	}
+	return root, nil
 }
 
 // goalWorkRoot resolves the goal's sandbox plus the project-level input dirs
@@ -109,9 +113,35 @@ func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (str
 		return "", nil, ErrWorkspaceUnsupported
 	}
 	root := ScratchGoalWorkDir(domainName, goalID)
+	projectRoot := ScratchDomainRoot(domainName)
+	realProject, err := filepath.EvalSymlinks(projectRoot)
+	if err != nil {
+		realProject = filepath.Clean(projectRoot)
+	}
+	// The sandbox itself must be a real directory at its canonical path. An
+	// agent can write inside work/, so a replaced work/ (or goals/<id>)
+	// symlink must not become an allowed read root.
+	if info, lerr := os.Lstat(root); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", nil, NewValidationError("工作区沙箱不是真实目录")
+		}
+		realRoot, rerr := filepath.EvalSymlinks(root)
+		wantRoot := filepath.Join(realProject, "goals", goalID, "work")
+		if rerr != nil || filepath.Clean(realRoot) != filepath.Clean(wantRoot) {
+			return "", nil, NewValidationError("工作区沙箱路径异常")
+		}
+	}
 	allowed := []string{root}
+	// The sandbox exposes materials/ and assets/ as links. Trust a link ONLY
+	// when it resolves inside this project's own version trees; never use the
+	// link target as an arbitrary read root.
 	for _, name := range []string{"materials", "assets"} {
-		if real, err := filepath.EvalSymlinks(filepath.Join(root, name)); err == nil {
+		real, lerr := filepath.EvalSymlinks(filepath.Join(root, name))
+		if lerr != nil {
+			continue
+		}
+		want := filepath.Join(realProject, name)
+		if real == want || strings.HasPrefix(real, want+string(os.PathSeparator)) {
 			allowed = append(allowed, real)
 		}
 	}

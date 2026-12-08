@@ -576,15 +576,21 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 			}
 		}
 	}
-	if p.Status == "completed" && (p.ArtifactsChecked || len(p.NodeArtifacts) > 0) {
+	if p.Status == "completed" {
 		// Freeze declared node outputs BEFORE branch adoption / goal
-		// reconcile. A required artifact the machine failed to upload is a
-		// failed run here too (the executor normally fails first; this is the
-		// daemon-side backstop for older CLIs / lost payloads).
+		// reconcile. This runs for EVERY completed run (the service no-ops
+		// when the run has no compiled contract): an older CLI that ignores
+		// ExpectedArtifacts must not turn a missing required output into a
+		// green run. ArtifactsChecked is kept on the wire for observability,
+		// not as an enforcement bypass.
 		if err := service.NewArtifactService(d.st).SaveRunArtifacts(ctx, p.RunID, artifactInputs(p.NodeArtifacts)); err != nil {
 			logging.Errorf("daemon: run %s artifacts: %v", p.RunID, err)
 			p.Status = "failed"
-			p.Summary = err.Error()
+			msg := err.Error()
+			if !p.ArtifactsChecked {
+				msg += " (machine CLI predates artifact contracts; upgrade the worker CLI)"
+			}
+			p.Summary = msg
 		}
 	}
 	if p.Status == "completed" {

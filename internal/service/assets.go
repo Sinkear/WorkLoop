@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sinkear/workloop/internal/store"
 )
@@ -87,16 +88,25 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 	defer s.mu.Unlock()
 
 	root := ScratchProjectAssetsDir(name)
-	current, currentDir, err := ensureCurrentAssets(root)
-	if err != nil {
-		return 0, err
-	}
-	next := current + 1
 	versions := filepath.Join(root, "versions")
 	if err := os.MkdirAll(versions, 0o755); err != nil {
 		return 0, fmt.Errorf("assets: create versions: %w", err)
 	}
-	tmp := filepath.Join(versions, ".tmp-"+strconv.Itoa(next))
+	// Derive the next version from BOTH the DB and the filesystem, so an
+	// orphan version left by a crash is never reused (which would wedge every
+	// later promotion on a non-empty destination).
+	current, err := s.maxAssetVersion(ctx, projectID, root)
+	if err != nil {
+		return 0, err
+	}
+	currentDir := filepath.Join(versions, strconv.Itoa(current))
+	if info, serr := os.Stat(currentDir); serr != nil || !info.IsDir() {
+		if err := os.MkdirAll(currentDir, 0o755); err != nil {
+			return 0, fmt.Errorf("assets: create v%d: %w", current, err)
+		}
+	}
+	next := current + 1
+	tmp := filepath.Join(versions, ".tmp-"+strconv.Itoa(next)+"-"+uniqueSuffix())
 	_ = os.RemoveAll(tmp)
 	if err := copyAssetTree(currentDir, tmp); err != nil {
 		_ = os.RemoveAll(tmp)
@@ -116,17 +126,76 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 		_ = os.RemoveAll(tmp)
 		return 0, fmt.Errorf("assets: publish v%d: %w", next, err)
 	}
-	markAssetTreeReadOnly(final)
-	if err := switchCurrent(root, next); err != nil {
-		return 0, err
-	}
+	// Record the version BEFORE exposing it through current. If the record
+	// fails, remove the directory so history and filesystem stay aligned.
 	if _, err := s.st.DB().ExecContext(ctx,
 		`INSERT INTO project_asset_version (id,project_id,version,artifact_id,path,note,created_at)
 		 VALUES (?,?,?,?,?,?,?)`,
 		newID(), projectID, next, artifactID, target, strings.TrimSpace(note), now()); err != nil {
-		return next, fmt.Errorf("assets: record v%d: %w", next, err)
+		removeAssetVersion(final)
+		return 0, fmt.Errorf("assets: record v%d: %w", next, err)
+	}
+	markAssetTreeReadOnly(final)
+	if err := switchCurrent(root, next); err != nil {
+		// Roll the record back; the version dir is removed as well.
+		_, _ = s.st.DB().ExecContext(ctx,
+			`DELETE FROM project_asset_version WHERE project_id=? AND version=?`, projectID, next)
+		removeAssetVersion(final)
+		return 0, err
 	}
 	return next, nil
+}
+
+// maxAssetVersion takes the maximum of the DB history and the on-disk version
+// directories, so a crash between rename and record cannot make the next
+// promotion collide with (or copy from) the wrong version.
+func (s *AssetService) maxAssetVersion(ctx context.Context, projectID, root string) (int, error) {
+	var dbMax int
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version),0) FROM project_asset_version WHERE project_id=?`, projectID).Scan(&dbMax); err != nil {
+		return 0, fmt.Errorf("assets: current version: %w", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "versions"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("assets: scan versions: %w", err)
+	}
+	fsMax := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		n, err := strconv.Atoi(e.Name())
+		if err == nil && n > fsMax {
+			fsMax = n
+		}
+	}
+	if fsMax > dbMax {
+		return fsMax, nil
+	}
+	return dbMax, nil
+}
+
+func removeAssetVersion(dir string) {
+	chmodAssetTreeWritable(dir)
+	_ = os.RemoveAll(dir)
+}
+
+func chmodAssetTreeWritable(root string) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		} else {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+}
+
+func uniqueSuffix() string {
+	return strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 // CurrentVersion returns the active asset version (0 when nothing has ever
@@ -216,7 +285,7 @@ func ensureCurrentAssets(root string) (int, string, error) {
 }
 
 func switchCurrent(root string, version int) error {
-	tmp := filepath.Join(root, ".current.tmp")
+	tmp := filepath.Join(root, ".current.tmp-"+uniqueSuffix())
 	_ = os.Remove(tmp)
 	if err := os.Symlink(filepath.Join("versions", strconv.Itoa(version)), tmp); err != nil {
 		return fmt.Errorf("assets: link current: %w", err)

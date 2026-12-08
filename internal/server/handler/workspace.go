@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -94,9 +95,28 @@ func serveWorkspaceFile(w http.ResponseWriter, r *http.Request, file *service.Wo
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		name = name[i+1:]
 	}
-	if name != "" {
-		w.Header().Set("Content-Disposition", disposition+`; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
+	if disp := workspaceDisposition(disposition, name); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
 	_, _ = w.Write(file.Data)
+}
+
+// workspaceDisposition encodes an untrusted filename safely. Control chars and
+// quotes/backslashes are dropped; RFC 2231 non-ASCII encoding comes from mime.
+func workspaceDisposition(kind, name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 || r == '"' || r == '\\' {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return kind
+	}
+	if v := mime.FormatMediaType(kind, map[string]string{"filename": name}); v != "" {
+		return v
+	}
+	return kind
 }

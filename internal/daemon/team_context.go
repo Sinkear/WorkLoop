@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/Sinkear/workloop/internal/service"
@@ -87,17 +88,19 @@ func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName
 	if domainType == "scratch" {
 		// The scratch contract (决策 6-16): the project directory IS the
 		// deliverable — files persist across turns, the feed is coordination.
-		b.WriteString("This is a scratch project (no git repository): your artifacts live in\n")
-		b.WriteString("the project directory (" + scratchGoalDir(domainName, goalID) + ") and\n")
-		b.WriteString("survive between turns; the comment feed is only for coordination. The\n")
-		b.WriteString("PARENT directory is user-maintained shared material: READ-ONLY. Write\n")
-		b.WriteString("only inside this goal's directory.\n")
+		work := filepath.Join(scratchGoalDir(domainName, goalID), "work")
+		b.WriteString("This is a scratch project (no git repository): you work inside the goal\n")
+		b.WriteString("sandbox (" + work + "). This sandbox is the ONLY writable area; it\n")
+		b.WriteString("survives between turns and the comment feed is only for coordination.\n")
+		b.WriteString("The project root owns read-only materials/ and promoted assets/; the\n")
+		b.WriteString("sandbox exposes them as read-only materials/ and assets/ links. Never\n")
+		b.WriteString("write outside the sandbox.\n")
 		// Durable reports (findings-watchdog W2): /tmp is not a deliverable.
 		// The report dir is inside the project directory and survives turns;
 		// the delivery evidence bundle embeds reports/manifest.json, so a
 		// version/artifact receipt written there is visible at delivery.
 		b.WriteString("REPORTS: write every report, log, and evidence file under reports/\n")
-		b.WriteString("inside the project directory (WORKLOOP_REPORT_DIR). NEVER leave the\n")
+		b.WriteString("inside the sandbox (WORKLOOP_REPORT_DIR). NEVER leave the\n")
 		b.WriteString("deliverable in /tmp — tmp files are lost between runs and cannot be\n")
 		b.WriteString("evidence. If the work has versioned artifacts, also write\n")
 		b.WriteString("reports/manifest.json: {\"versions\":{\"artifact\":\"...\",\"env\":\"...\",\n")

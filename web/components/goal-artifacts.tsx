@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Download, FileText, Image as ImageIcon, Loader2, Package, RefreshCw, Upload } from "lucide-react";
 import { Button, Empty, SectionCard, Skeleton } from "@/components/ui";
 import { useGoalArtifacts, usePromoteProjectAsset } from "@/lib/queries";
@@ -54,6 +54,7 @@ export function GoalArtifacts({
   const [promotePath, setPromotePath] = useState("");
   const [promoteNote, setPromoteNote] = useState("");
   const [promoteMsg, setPromoteMsg] = useState("");
+  const previewReq = useRef(0);
 
   const groups = useMemo<Group[]>(() => {
     const map = new Map<string, Group>();

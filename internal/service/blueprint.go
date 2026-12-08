@@ -234,7 +234,7 @@ var templateNodeRefRe = regexp.MustCompile(`\{\{\s*node\.([a-z][a-z0-9_]{0,63})\
 // goalTemplateFields is the V5 allowlist of {{goal.X}} interpolation fields.
 var goalTemplateFields = map[string]bool{
 	"id": true, "title": true, "description": true, "source_ref": true,
-	"category": true, "project_id": true, "connection_id": true,
+	"category": true, "project_id": true, "domain_id": true, "connection_id": true,
 	"execution_mode": true, "created_by_type": true,
 }
 
@@ -356,8 +356,8 @@ func validateTaskArtifacts(nodeID string, arts []SpecArtifact, add func(string, 
 			continue
 		}
 		clean := path.Clean(raw)
-		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-			add("node %q: artifact %q path must stay inside the workspace", nodeID, name)
+		if clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			add("node %q: artifact %q path must name a file inside the workspace", nodeID, name)
 			continue
 		}
 		if clean == "materials" || strings.HasPrefix(clean, "materials/") {
@@ -1982,7 +1982,7 @@ func (s *GoalService) compileBlueprintTx(ctx context.Context, tx *sql.Tx, goalID
 	}
 	goalFields := map[string]string{
 		"id": goalID, "title": title, "description": description, "source_ref": sourceRef,
-		"category": category, "project_id": projectID, "connection_id": connID,
+		"category": category, "project_id": projectID, "domain_id": projectID, "connection_id": connID,
 		"execution_mode": "", "created_by_type": createdByType,
 	}
 	// The goal's own squad — the vocabulary a capability:<slug> resolves
@@ -3687,7 +3687,7 @@ type PendingGate struct {
 	GoalID        string           `json:"goal_id"`
 	GoalTitle     string           `json:"goal_title"`
 	GoalStatus    string           `json:"goal_status"`
-	ProjectID      string           `json:"project_id"`
+	ProjectID     string           `json:"project_id"`
 	NodeKey       string           `json:"node_key"`
 	Title         string           `json:"title"`
 	Prompt        string           `json:"prompt"`
@@ -3962,31 +3962,31 @@ func mergeResolved(resolved string, extra map[string]string) (string, error) {
 // ParseResolvedArtifacts reads the artifact contract frozen into a compiled
 // node's resolved_config. mergeResolved stores values as JSON strings, so the
 // array may arrive string-encoded (legacy/current) or as a raw array.
-func ParseResolvedArtifacts(resolved string) []SpecArtifact {
+func ParseResolvedArtifacts(resolved string) ([]SpecArtifact, error) {
 	if strings.TrimSpace(resolved) == "" {
-		return nil
+		return nil, nil
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(resolved), &m); err != nil {
-		return nil
+		return nil, fmt.Errorf("resolved_config: %w", err)
 	}
 	raw, ok := m["artifacts"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	var encoded string
 	if err := json.Unmarshal(raw, &encoded); err == nil {
 		var out []SpecArtifact
 		if err := json.Unmarshal([]byte(encoded), &out); err != nil {
-			return nil
+			return nil, fmt.Errorf("artifacts: %w", err)
 		}
-		return out
+		return out, nil
 	}
 	var out []SpecArtifact
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
+		return nil, fmt.Errorf("artifacts: %w", err)
 	}
-	return out
+	return out, nil
 }
 
 // maxSpawnChildrenCap resolves a spawn node's effective fan-out cap (§11.4).

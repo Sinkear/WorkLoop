@@ -1572,6 +1572,7 @@ export interface WorkspaceListing {
 // 由机器校验并上传，daemon 按 attempt 冻结。工作区是可变现场，这里是审计层。
 export interface RunArtifact {
   id: string;
+  project_id: string;
   run_id: string;
   goal_id: string;
   sub_goal_id: string;

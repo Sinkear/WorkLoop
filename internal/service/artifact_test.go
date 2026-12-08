@@ -63,6 +63,16 @@ func TestArtifactServiceSaveListGet(t *testing.T) {
 	if !errors.As(err, &missing) || len(missing.Missing) != 1 || missing.Missing[0] != "outputs/report.md" {
 		t.Fatalf("wrong missing error: %+v", err)
 	}
+	// An older CLI uploads no artifacts at all: the required contract must
+	// still fail (the daemon now calls SaveRunArtifacts for every completed
+	// sub-goal, regardless of artifacts_checked).
+	{
+		var nilMissing *MissingArtifactsError
+		if err := svc.SaveRunArtifacts(ctx, "r-art", nil); !errors.As(err, &nilMissing) {
+			t.Fatalf("empty upload must fail the required contract, got %v", err)
+		}
+	}
+
 	// 3. A wrong hash is refused before any write.
 	if err := svc.SaveRunArtifacts(ctx, "r-art", []ArtifactInput{
 		{Name: "report", Path: "outputs/report.md", Content: report, Encoding: "utf8"},
@@ -76,6 +86,21 @@ func TestArtifactServiceSaveListGet(t *testing.T) {
 		{Name: "raw", Path: "outputs/raw.json", Encoding: "base64", Content: base64.StdEncoding.EncodeToString(bin), SHA256: mustSHA(t, bin)},
 	}); err != nil {
 		t.Fatalf("save pair: %v", err)
+	}
+
+	// Re-uploading identical content is a no-op; changing a frozen snapshot's
+	// bytes is refused.
+	if err := svc.SaveRunArtifacts(ctx, "r-art", []ArtifactInput{
+		{Name: "report", Path: "outputs/report.md", Content: report, Encoding: "utf8"},
+		{Name: "raw", Path: "outputs/raw.json", Encoding: "base64", Content: base64.StdEncoding.EncodeToString(bin), SHA256: mustSHA(t, bin)},
+	}); err != nil {
+		t.Fatalf("identical retry must be a no-op: %v", err)
+	}
+	if err := svc.SaveRunArtifacts(ctx, "r-art", []ArtifactInput{
+		{Name: "report", Path: "outputs/report.md", Content: "# changed\n", Encoding: "utf8"},
+		{Name: "raw", Path: "outputs/raw.json", Encoding: "base64", Content: base64.StdEncoding.EncodeToString(bin), SHA256: mustSHA(t, bin)},
+	}); err == nil {
+		t.Fatalf("different bytes for a frozen artifact must be refused")
 	}
 
 	list, err := svc.ListByGoal(ctx, "g-art")

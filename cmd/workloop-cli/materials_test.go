@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Sinkear/workloop/internal/link"
@@ -161,4 +162,92 @@ func chmodTreeWritable(root string) {
 		}
 		return nil
 	})
+}
+
+// materials.path must never select the cache's .git tree (credential-bearing
+// config) or any nested .git directory.
+func TestProjectInputsRejectsGitPath(t *testing.T) {
+	t.Setenv("WORKLOOP_HOME", t.TempDir())
+	ctx := context.Background()
+	src := t.TempDir()
+	if out, err := runGit(ctx, src, "init", "-q"); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGit(ctx, src, "-c", "user.name=t", "-c", "user.email=t@t", "add", "."); err != nil {
+		t.Fatalf("add: %v %s", err, out)
+	}
+	if out, err := runGit(ctx, src, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1"); err != nil {
+		t.Fatalf("commit: %v %s", err, out)
+	}
+	for _, path := range []string{".git", "a/.git", "a/.git/config"} {
+		p := link.RunDispatchParams{
+			GoalID: "g", DomainName: "p",
+			Materials: &link.RunMaterials{GitURL: "file://" + src, Path: path},
+		}
+		if _, err := prepareProjectInputs(ctx, p); err == nil {
+			t.Fatalf("materials.path %q must be rejected", path)
+		}
+	}
+}
+
+// A real directory at work/materials is not ours to delete; an old layout or
+// agent-created dir must fail the run instead of being replaced recursively.
+func TestLinkGoalInputsRefusesRealDir(t *testing.T) {
+	work := t.TempDir()
+	mats := t.TempDir()
+	assets := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(work, "materials"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "materials", "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := linkGoalInputs(work, &projectInputs{MaterialsDir: mats, AssetsDir: assets})
+	if err == nil {
+		t.Fatal("real materials dir must be refused")
+	}
+	if _, serr := os.Stat(filepath.Join(work, "materials", "keep.txt")); serr != nil {
+		t.Fatalf("real directory was deleted: %v", serr)
+	}
+}
+
+// Concurrent current-symlink switches must use unique temp names and leave a
+// valid final link, not fail on a shared .current.tmp.
+func TestUpdateCurrentSymlinkConcurrent(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"versions/1", "versions/2"} {
+		if err := os.MkdirAll(filepath.Join(root, v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			target := "versions/1"
+			if i%2 == 0 {
+				target = "versions/2"
+			}
+			if err := updateCurrentSymlink(root, target); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	target, err := os.Readlink(filepath.Join(root, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "versions/1" && target != "versions/2" {
+		t.Fatalf("current link corrupted: %q", target)
+	}
 }

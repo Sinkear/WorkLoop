@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -56,6 +56,7 @@ function MiniBrowser({
   const [sub, setSub] = useState("");
   const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [preview, setPreview] = useState<{ text: string; error: string } | null>(null);
+  const previewReq = useRef(0);
   const path = sub ? `${base}/${sub}` : base;
   const listing = useProjectWorkspace(projectId, path);
   const data = listing.data;
