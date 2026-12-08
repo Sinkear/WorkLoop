@@ -576,6 +576,17 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 			}
 		}
 	}
+	if p.Status == "completed" && (p.ArtifactsChecked || len(p.NodeArtifacts) > 0) {
+		// Freeze declared node outputs BEFORE branch adoption / goal
+		// reconcile. A required artifact the machine failed to upload is a
+		// failed run here too (the executor normally fails first; this is the
+		// daemon-side backstop for older CLIs / lost payloads).
+		if err := service.NewArtifactService(d.st).SaveRunArtifacts(ctx, p.RunID, artifactInputs(p.NodeArtifacts)); err != nil {
+			logging.Errorf("daemon: run %s artifacts: %v", p.RunID, err)
+			p.Status = "failed"
+			p.Summary = err.Error()
+		}
+	}
 	if p.Status == "completed" {
 		// Adopt the transferred branch and validate the pushed tip. The
 		// domain acceptance-policy verification is retired; the goal-level
@@ -1251,4 +1262,16 @@ func (d *Daemon) PushSkillUpdate(skillID string) {
 	for _, id := range d.SkillAgents(ctx, skillID) {
 		d.PushAgentSkills(ctx, id)
 	}
+}
+
+// artifactInputs maps the link transport shape to the service input shape.
+func artifactInputs(items []link.RunArtifact) []service.ArtifactInput {
+	out := make([]service.ArtifactInput, 0, len(items))
+	for _, a := range items {
+		out = append(out, service.ArtifactInput{
+			Name: a.Name, Path: a.Path, MediaType: a.MediaType, Required: a.Required,
+			Size: a.Size, SHA256: a.SHA256, Encoding: a.Encoding, Content: a.Content,
+		})
+	}
+	return out
 }

@@ -440,6 +440,33 @@ CREATE INDEX IF NOT EXISTS idx_run_goal ON run(goal_id);
 CREATE INDEX IF NOT EXISTS idx_run_agent ON run(agent_id);
 CREATE INDEX IF NOT EXISTS idx_run_status ON run(status);
 
+-- run_artifact: an immutable snapshot of one declared node output, frozen per
+-- run/attempt. The workspace is the live, mutable field; this table is the
+-- auditable deliverable — it survives worktree cleanup and workspace TTL, and
+-- it is the transfer channel for remote machines. Small text is inline;
+-- binary content is stored base64 in the same column for now (the executor
+-- caps inline artifacts at 1 MiB; blob storage is a later phase). No FK on
+-- run/goal on purpose: an artifact is evidence and must outlive row cleanup.
+CREATE TABLE IF NOT EXISTS run_artifact (
+    id          TEXT PRIMARY KEY,
+    run_id      TEXT NOT NULL,
+    goal_id     TEXT NOT NULL DEFAULT '',
+    sub_goal_id TEXT NOT NULL DEFAULT '',
+    node_key    TEXT NOT NULL DEFAULT '',
+    attempt     INTEGER NOT NULL DEFAULT 0,
+    name        TEXT NOT NULL,
+    path        TEXT NOT NULL,
+    media_type  TEXT NOT NULL DEFAULT '',
+    size        INTEGER NOT NULL DEFAULT 0,
+    sha256      TEXT NOT NULL DEFAULT '',
+    encoding    TEXT NOT NULL DEFAULT 'utf8',  -- utf8 | base64
+    content     TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    UNIQUE(run_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_run_artifact_goal ON run_artifact(goal_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_run_artifact_run ON run_artifact(run_id);
+
 -- sub_goal: a work item split off a goal (v2 model, 决策 6-1) — NOT a child
 -- goal: no parent recursion, no own deliver/verification terminal semantics.
 -- The goal stays the sole lifecycle authority; a sub-goal carries work

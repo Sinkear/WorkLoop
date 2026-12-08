@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -58,9 +59,21 @@ type SpecNode struct {
 }
 
 type SpecTask struct {
-	Assignee string      `json:"assignee"` // "agent:xx" | "squad:xx"
-	Brief    string      `json:"brief"`    // template: {{goal.<field>}} / {{node.<id>.output}}
-	Verify   *SpecVerify `json:"verify,omitempty"`
+	Assignee  string         `json:"assignee"` // "agent:xx" | "squad:xx"
+	Brief     string         `json:"brief"`    // template: {{goal.<field>}} / {{node.<id>.output}}
+	Verify    *SpecVerify    `json:"verify,omitempty"`
+	Artifacts []SpecArtifact `json:"artifacts,omitempty"` // declared node outputs (frozen snapshots)
+}
+
+// SpecArtifact is a node's declared output contract. Path is relative to the
+// run workspace (slash-separated); required means the run fails when it is
+// missing or empty. The executor snapshots each declared file per attempt,
+// and the web UI reads those snapshots instead of the mutable workspace.
+type SpecArtifact struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	MediaType string `json:"media_type,omitempty"`
+	Required  bool   `json:"required,omitempty"`
 }
 
 type SpecVerify struct {
@@ -209,6 +222,7 @@ type BlueprintNode struct {
 // ── validation ──
 
 var specNodeIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+var specArtifactNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var specAssigneeRe = regexp.MustCompile(`^(agent|squad|capability):[a-z0-9_.-]+$`)
 var capabilitySlugRe = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
@@ -310,6 +324,52 @@ func (n *SpecNode) mandatoryPorts() []string {
 // problem list (empty = valid). V6 (content hash) is a storage-layer concern
 // handled at write/read. V4 (assignee resolves to a registered agent/squad)
 // needs the DB and is layered on by the service.
+// validateTaskArtifacts checks the node output contract: names are stable
+// identifiers, paths are workspace-relative, and nothing may point at the
+// read-only materials tree.
+func validateTaskArtifacts(nodeID string, arts []SpecArtifact, add func(string, ...any)) {
+	if len(arts) > 64 {
+		add("node %q: at most 64 artifacts", nodeID)
+	}
+	names := map[string]bool{}
+	paths := map[string]bool{}
+	for i, a := range arts {
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			add("node %q: artifact[%d].name is required", nodeID, i)
+			continue
+		}
+		if !specArtifactNameRe.MatchString(name) {
+			add("node %q: artifact name %q must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$", nodeID, name)
+		}
+		if names[name] {
+			add("node %q: duplicate artifact name %q", nodeID, name)
+		}
+		names[name] = true
+		raw := strings.TrimSpace(a.Path)
+		if raw == "" {
+			add("node %q: artifact %q path is required", nodeID, name)
+			continue
+		}
+		if strings.Contains(raw, "\\") {
+			add("node %q: artifact %q path must use '/' separators", nodeID, name)
+			continue
+		}
+		clean := path.Clean(raw)
+		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			add("node %q: artifact %q path must stay inside the workspace", nodeID, name)
+			continue
+		}
+		if clean == "materials" || strings.HasPrefix(clean, "materials/") {
+			add("node %q: artifact %q must not write into materials/ (read-only inputs)", nodeID, name)
+		}
+		if paths[clean] {
+			add("node %q: duplicate artifact path %q", nodeID, clean)
+		}
+		paths[clean] = true
+	}
+}
+
 func ValidateSpec(g *SpecGraph) []string {
 	var problems []string
 	add := func(format string, args ...any) {
@@ -372,6 +432,7 @@ func ValidateSpec(g *SpecGraph) []string {
 					add("node %q: verify.mode must be domain_default|machine|agent", n.ID)
 				}
 			}
+			validateTaskArtifacts(n.ID, n.Task.Artifacts, add)
 		case "condition":
 			if n.Condition == nil {
 				add("node %q: condition body is required", n.ID)
@@ -2259,6 +2320,24 @@ func (s *GoalService) compileBlueprintTx(ctx context.Context, tx *sql.Tx, goalID
 		if err != nil {
 			return fmt.Errorf("encode resolved config %s: %w", n.ID, err)
 		}
+		// Freeze the node's output contract into the per-goal ledger: the
+		// dispatcher reads resolved_config (not the mutable blueprint
+		// document) so a later blueprint version cannot change what this
+		// goal's nodes owe.
+		if n.Type == "task" && len(n.Task.Artifacts) > 0 {
+			arts := make([]SpecArtifact, 0, len(n.Task.Artifacts))
+			for _, a := range n.Task.Artifacts {
+				a.Name = strings.TrimSpace(a.Name)
+				a.Path = path.Clean(strings.TrimSpace(a.Path))
+				a.MediaType = strings.TrimSpace(a.MediaType)
+				arts = append(arts, a)
+			}
+			if raw, err := json.Marshal(arts); err == nil {
+				if merged, err := mergeResolved(nodeResolved, map[string]string{"artifacts": string(raw)}); err == nil {
+					nodeResolved = merged
+				}
+			}
+		}
 		if n.Type == "spawn" {
 			// The materializer enforces the cap at verified time (§11.4):
 			// the plan JSON is untrusted LLM output, the cap here is law.
@@ -3875,6 +3954,36 @@ func mergeResolved(resolved string, extra map[string]string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// ParseResolvedArtifacts reads the artifact contract frozen into a compiled
+// node's resolved_config. mergeResolved stores values as JSON strings, so the
+// array may arrive string-encoded (legacy/current) or as a raw array.
+func ParseResolvedArtifacts(resolved string) []SpecArtifact {
+	if strings.TrimSpace(resolved) == "" {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(resolved), &m); err != nil {
+		return nil
+	}
+	raw, ok := m["artifacts"]
+	if !ok {
+		return nil
+	}
+	var encoded string
+	if err := json.Unmarshal(raw, &encoded); err == nil {
+		var out []SpecArtifact
+		if err := json.Unmarshal([]byte(encoded), &out); err != nil {
+			return nil
+		}
+		return out
+	}
+	var out []SpecArtifact
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // maxSpawnChildrenCap resolves a spawn node's effective fan-out cap (§11.4).

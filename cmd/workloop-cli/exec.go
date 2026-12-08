@@ -572,6 +572,17 @@ loop:
 		}
 		headSHA = sha
 	}
+	// Declared outputs are validated + frozen BEFORE the terminal report: a
+	// required file that was never produced is a failed run, not a green
+	// "completed" with missing evidence. Optional artifacts are collected
+	// when present. Uploaded content is the snapshot the daemon freezes.
+	nodeArtifacts, aerr := collectNodeArtifacts(workdir, p.ExpectedArtifacts)
+	if aerr != nil {
+		cliLogf("exec: run %s artifact contract failed: %v", p.RunID, aerr)
+		snapshot := captureWorktreeSnapshot(ctx, workdir, branch, p)
+		e.finishWithSnapshot(p, workdir, sessionID, "failed", "artifacts: "+aerr.Error(), snapshot)
+		return
+	}
 	// result.Output is empty for a completed agent run (the output stream is
 	// internal — chat_message; the agent communicates via goal comment). For
 	// a failed/cancelled run it carries the error/stderr (the platform stamps
@@ -580,7 +591,7 @@ loop:
 	// structured side effects, never agent stdout). Digest goal runs too:
 	// the dispatch lists the goal-directory files (manifest + articles) the
 	// daemon collects — same channel, not a processor run.
-	finishParams := link.RunFinishedParams{RunID: p.RunID, Status: status, Summary: result.Output, Token: p.Token, HeadSHA: headSHA, SessionID: sessionID, WorkDir: workdir}
+	finishParams := link.RunFinishedParams{RunID: p.RunID, Status: status, Summary: result.Output, Token: p.Token, HeadSHA: headSHA, SessionID: sessionID, WorkDir: workdir, NodeArtifacts: nodeArtifacts, ArtifactsChecked: len(p.ExpectedArtifacts) > 0}
 	if (p.Proc || len(p.ArtifactFiles) > 0) && status == "completed" {
 		finishParams.Artifacts = map[string]string{}
 		for _, f := range p.ArtifactFiles {

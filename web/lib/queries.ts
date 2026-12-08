@@ -87,6 +87,7 @@ import {
   listDomains,
   listSubGoals,
   listGoalWorkspace,
+  listGoalArtifacts,
   createSubGoal,
   listSubGoalVerifications,
   listGoalChanges,
@@ -193,6 +194,7 @@ export const qk = {
   goalTimeline: (goalId: string) => ["goals", goalId, "timeline"] as const,
   goalSubGoals: (goalId: string) => ["goals", goalId, "sub-goals"] as const,
   goalWorkspace: (goalId: string, path: string) => ["goals", goalId, "workspace", path] as const,
+  goalArtifacts: (goalId: string) => ["goals", goalId, "artifacts"] as const,
   goalChanges: (goalId: string) => ["goals", goalId, "changes"] as const,
   subGoalVerifications: (goalId: string, subGoalId: string) =>
     ["goals", goalId, "sub-goals", subGoalId, "verifications"] as const,
@@ -750,6 +752,15 @@ export function useGoalWorkspace(goalId: string, path: string) {
   return useQuery({
     queryKey: qk.goalWorkspace(goalId, path),
     queryFn: () => listGoalWorkspace(goalId, path),
+    refetchInterval: 5000,
+  });
+}
+
+// Frozen node outputs (declared artifact contract). Poll while the goal runs.
+export function useGoalArtifacts(goalId: string) {
+  return useQuery({
+    queryKey: qk.goalArtifacts(goalId),
+    queryFn: () => listGoalArtifacts(goalId),
     refetchInterval: 5000,
   });
 }

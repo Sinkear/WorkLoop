@@ -27,7 +27,7 @@ import type { WorkspaceEntry } from "@/lib/types";
 //
 // 这里只做「浏览 + 预览」，不做编辑。路径穿越在服务端拦截，前端只传相对路径。
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 function fmtSize(n?: number): string {
   if (!n || n < 0) return "—";

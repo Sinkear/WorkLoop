@@ -42,10 +42,14 @@ func (h *Handlers) getGoalWorkspaceFile(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, nil, err)
 		return
 	}
-	w.Header().Set("Content-Type", file.ContentType)
+	download := r.URL.Query().Get("download") == "1"
+	w.Header().Set("Content-Type", safeArtifactContentType(file.ContentType, download))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Agent output is untrusted: sandbox inline responses so an HTML/SVG file
+	// cannot run scripts in the platform's origin.
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	disposition := "inline"
-	if r.URL.Query().Get("download") == "1" {
+	if download {
 		disposition = "attachment"
 	}
 	name := file.Path

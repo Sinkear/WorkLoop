@@ -1566,3 +1566,22 @@ export interface WorkspaceListing {
   entries: WorkspaceEntry[];
   truncated?: boolean;
 }
+
+// ── 交付物（节点产出快照）──
+// 蓝图 task 声明 artifacts（name/path/media_type/required）；每次 run 完成
+// 由机器校验并上传，daemon 按 attempt 冻结。工作区是可变现场，这里是审计层。
+export interface RunArtifact {
+  id: string;
+  run_id: string;
+  goal_id: string;
+  sub_goal_id: string;
+  node_key: string;
+  attempt: number;
+  name: string;
+  path: string;
+  media_type: string;
+  size: number;
+  sha256: string;
+  encoding?: string;
+  created_at: string;
+}

@@ -93,6 +93,8 @@ type Handlers struct {
 	// Workspace reads a scratch goal's persistent project directory (materials
 	// in, outputs out). nil = endpoint unavailable (tests may omit it).
 	Workspace *service.WorkspaceService
+	// Artifacts stores the immutable snapshots of declared node outputs.
+	Artifacts *service.ArtifactService
 	// Hooks is the lifecycle-hooks registry + bus-subscribed executor
 	// (spec: tmp/hooks-spec.md v0.2). nil-safe: absent = hook endpoints
 	// return 500s and no lifecycle firing (tests may omit it).
@@ -146,6 +148,11 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	// repo-less counterpart of git branches). List one dir; read one file.
 	mux.HandleFunc("GET /goals/{id}/workspace", h.getGoalWorkspace)
 	mux.HandleFunc("GET /goals/{id}/workspace/file", h.getGoalWorkspaceFile)
+	// Declared node outputs: immutable snapshots per run/attempt. Metadata by
+	// goal/run; raw content by artifact id (ETag = sha256).
+	mux.HandleFunc("GET /goals/{id}/artifacts", h.listGoalArtifacts)
+	mux.HandleFunc("GET /runs/{id}/artifacts", h.listRunArtifacts)
+	mux.HandleFunc("GET /artifacts/{id}", h.getArtifact)
 	mux.HandleFunc("POST /goals/{id}/blueprint-gates/{nodeKey}", h.resolveBlueprintGate)
 	mux.HandleFunc("GET /goals/{id}/runs", h.listRuns)
 	// Loop 工作台 cost page: per-task cost + context rollup (run usage rows).
