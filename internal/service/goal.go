@@ -1719,6 +1719,22 @@ func (s *GoalService) reconcileOnRunEndOnce(ctx context.Context, rc goalRunConte
 	var pendingEvents []events.Event
 	var afterCommit []func()
 
+	// Agent-led RSI: the analysis run is the ONE decision authority for a
+	// training session. It runs after the goal is terminal, so it must be
+	// intercepted BEFORE ownRunByGoal/guest handling (otherwise it would be
+	// discarded as an orphan) and before the goal state machine. The decision
+	// is applied here; the run's reconciled_at is stamped only after that, so
+	// a crash replays the (idempotent) application instead of losing it.
+	if rc.Role == "analysis" {
+		if s.rsi == nil {
+			logging.Warnf("goal: analysis run %s has no RSI service wired", rc.RunID)
+		} else if err := s.rsi.OnAnalysisRunEnd(ctx, rc); err != nil {
+			return err
+		}
+		_, err := s.st.DB().ExecContext(ctx, `UPDATE run SET reconciled_at=? WHERE id=?`, now(), rc.RunID)
+		return err
+	}
+
 	// A consult run's report comment is the answer the requester was waiting
 	// for: back-fill consult_request.response_comment_id (BUG-4 gap: the
 	// column existed but was never written, so the timeline could not show

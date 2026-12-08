@@ -50,7 +50,7 @@ type Run struct {
 	AgentID   string `json:"agent_id"`
 	RunKind   string `json:"run_kind"` // worker|processor (platform-internal)
 	RunType   string `json:"run_type"` // processor tasks: intake|intake_web (M3)
-	ProjectID  string `json:"project_id"`
+	ProjectID string `json:"project_id"`
 	Prompt    string `json:"prompt"` // the assembled task message — processor runs: the processing instruction; worker runs: stored at dispatch so the human can inspect what the agent was told
 	SessionID string `json:"session_id"`
 	Workdir   string `json:"workdir"`
@@ -580,7 +580,7 @@ func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, projectID
 	ts := now()
 	r := Run{
 		ID:        newID(),
-		ProjectID:  projectID,
+		ProjectID: projectID,
 		AgentID:   agentID,
 		RunKind:   "processor",
 		RunType:   runType,
@@ -711,7 +711,11 @@ func (s *RunService) Claim(ctx context.Context, readyAgents []string) (*ClaimedR
 		          WHERE m.id = rt.machine_id AND m.status='connected'))
 		     AND (g.id IS NULL                              -- processor runs have no goal
 		          OR g.status = 'active'
-		          OR (g.status = 'review' AND r.role = 'review'))
+		          OR (g.status = 'review' AND r.role = 'review')
+		          -- Agent-led RSI: the analysis run is enqueued AFTER the
+		          -- training goal reaches its terminal state. It is the one
+		          -- run allowed to execute against a done/failed goal.
+		          OR (g.status IN ('done','failed') AND r.role = 'analysis'))
 		     -- Training isolation: probe goals (source_ref='rsi:training') are
 		     -- second-class citizens. They are claimable only while fewer than
 		     -- the configured cap are running, and only when no older
@@ -822,6 +826,7 @@ func (s *RunService) ClaimFriction(ctx context.Context, readyAgents []string) (i
 	            THEN 'machine offline: ' || rt.machine_id
 	          WHEN r.queued_at > ? THEN 'retry backoff until ' || r.queued_at
 	          WHEN g.id IS NOT NULL AND g.status NOT IN ('active','review')
+	            AND NOT (g.status IN ('done','failed') AND COALESCE(r.role,'') = 'analysis')
 	            THEN 'goal is ' || g.status
 	          WHEN g.id IS NOT NULL AND g.status = 'review' AND COALESCE(r.role,'') != 'review'
 	            THEN 'goal in review (only review runs pass the freeze)'
@@ -915,7 +920,7 @@ func (s *RunService) RecoverStuckRunningDetailed(ctx context.Context) ([]Recover
 	var out []RecoveredRun
 	rows, err := s.st.DB().QueryContext(ctx,
 		`UPDATE run SET status='cancelled', cancel_reason='goal_terminal', finished_at=?
-		 WHERE status='running'
+		 WHERE status='running' AND COALESCE(role,'') != 'analysis'
 		   AND goal_id IN (SELECT id FROM goal WHERE status IN ('done','failed','cancelled'))
 		 RETURNING id, COALESCE(goal_id,''), COALESCE(agent_id,'')`, now())
 	if err != nil {

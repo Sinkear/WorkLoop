@@ -890,6 +890,7 @@ export interface TimelineItem {
 // UI 对未知值原样显示，不崩、不误判。
 export type RsiSessionStatus = "waiting" | "analyzing" | "ready" | "failed" | "skipped";
 export type RsiContentCapture = "none" | "redacted" | "full";
+export type RsiAnalysisState = "" | "queued" | "running" | "done" | "failed";
 
 export interface RsiSession {
   id: string;
@@ -897,6 +898,11 @@ export interface RsiSession {
   goal_title: string; // 列表 join goal 标题（后端已拼好，前端不再二次请求）
   project_id: string;
   status: RsiSessionStatus;
+  // Agent-led RSI: '' = legacy/rules-only, queued|running|done|failed.
+  // Every freshly triggered analysis must reach done; failed means the
+  // analysis agent did not complete and the rule output is not a decision.
+  analysis_state: RsiAnalysisState;
+  analysis_run_id: string;
   content_capture: RsiContentCapture;
   sample_rate: number; // 0..1
   budget_usd: number;
@@ -925,6 +931,7 @@ export type RsiSeverity = "critical" | "warn" | "info";
 // 三级置信度（§4.3）：L1 单次观察 / L2 单 run 统计 / L3 跨 run 基线。
 export type RsiConfidence = "L1" | "L2" | "L3";
 export type RsiFindingStatus = "open" | "confirmed" | "dismissed";
+export type RsiFindingSource = "rule" | "agent";
 
 export interface RsiFinding {
   id: string;
@@ -941,6 +948,9 @@ export interface RsiFinding {
   evidence: string[];
   score: number; // 排序权重，越大越值得先看
   status: RsiFindingStatus;
+  // rule = deterministic candidate adjudicated by the agent; agent = a
+  // semantic finding the analysis run added itself.
+  source: RsiFindingSource;
   created_at?: string;
   // Phase C：这条发现已经转成的提案（'' = 还没有）。迭代详情据此显示"查看提案"
   // 或"生成提案" —— 不会给一个点下去只会重复建提案的按钮。
@@ -950,7 +960,7 @@ export interface RsiFinding {
 export interface RsiReport {
   id: string;
   session_id?: string;
-  status: string; // ready|failed
+  status: string; // analyzing|ready|failed
   summary: string;
   metrics: Record<string, unknown>;
   baseline: Record<string, unknown>;

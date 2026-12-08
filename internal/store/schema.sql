@@ -877,6 +877,12 @@ CREATE TABLE IF NOT EXISTS training_session (
     sample_rate     REAL NOT NULL DEFAULT 1,
     budget_usd      REAL NOT NULL DEFAULT 2,
     status          TEXT NOT NULL DEFAULT 'waiting',   -- waiting|analyzing|ready|failed|skipped
+    -- Agent-led RSI: deterministic rules produce facts/candidates first, then
+    -- an analysis run decides which candidates are adopted. analysis_state is
+    -- '' (legacy/rules-only), queued, running, done, failed.
+    analysis_state  TEXT NOT NULL DEFAULT '',
+    analysis_run_id TEXT NOT NULL DEFAULT '',
+    analysis_decision TEXT NOT NULL DEFAULT '',  -- raw structured decision written by the analysis run
     node_count       INTEGER NOT NULL DEFAULT 0,       -- frozen workflow summary (filled at analysis)
     critical_path_ms INTEGER NOT NULL DEFAULT 0,
     parallel_speedup REAL NOT NULL DEFAULT 0,
@@ -918,7 +924,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_edge_to ON workflow_edge(to_node);
 CREATE TABLE IF NOT EXISTS rsi_report (
     id            TEXT PRIMARY KEY,
     session_id    TEXT NOT NULL REFERENCES training_session(id),
-    status        TEXT NOT NULL DEFAULT 'ready',   -- ready|failed
+    status        TEXT NOT NULL DEFAULT 'ready',   -- analyzing|ready|failed
     summary       TEXT NOT NULL DEFAULT '',
     metrics_json  TEXT NOT NULL DEFAULT '{}',
     baseline_json TEXT NOT NULL DEFAULT '{}',
@@ -944,6 +950,7 @@ CREATE TABLE IF NOT EXISTS rsi_finding (
     suggestion  TEXT NOT NULL DEFAULT '',
     evidence_json TEXT NOT NULL DEFAULT '[]',
     score       REAL NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL DEFAULT 'rule',      -- rule|agent
     status      TEXT NOT NULL DEFAULT 'open',      -- open|confirmed|dismissed
     created_at  TEXT NOT NULL
 );

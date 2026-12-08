@@ -263,6 +263,13 @@ func (s *deadlineScheduler) execute(ctx context.Context, e schedEntry) {
 		s.set(deadlineDeliver, "", now.Add(deliverRecoveryInterval))
 	case deadlineRunaway:
 		d.reapRunawayRuns(ctx)
+		if d.rsi != nil {
+			if n, err := d.rsi.ReconcileStaleAnalysis(ctx); err != nil {
+				logging.Errorf("daemon: periodic reconcile stale analysis sessions: %v", err)
+			} else if n > 0 {
+				logging.Infof("daemon: reconciled %d stale analysis session(s)", n)
+			}
+		}
 		s.set(deadlineRunaway, "", now.Add(runawayScanInterval))
 	case deadlineStaleSchedule:
 		d.expireStaleScheduledRuns(ctx)

@@ -146,6 +146,7 @@ func main() {
 	}
 	rsiSvc := service.NewRSIService(st, bus)
 	goalSvc.SetRSI(rsiSvc)
+	rsiSvc.SetRunService(runSvc)
 	// Blueprint service (Phase A, docs/BLUEPRINT-PROPOSAL.md): versioned
 	// spec graphs — CRUD + publish gate. GoalService compiles a goal's
 	// pinned version inside Activate; the server exposes the blueprint

@@ -475,10 +475,10 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	if p.RunID == "" {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "run_id is required"}
 	}
-	var status, token, machineID, kind, runType, projectID string
+	var status, token, machineID, kind, runType, projectID, role string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT status, token, machine_id, run_kind, run_type, project_id FROM run WHERE id=?`,
-		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &projectID); err != nil {
+		`SELECT status, token, machine_id, run_kind, run_type, project_id, COALESCE(role,'') FROM run WHERE id=?`,
+		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &projectID, &role); err != nil {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "unknown run"}
 	}
 	if machineID != "" && machineID != mid {
@@ -521,14 +521,14 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	// next dispatch's write timed out. The guards above stay synchronous;
 	// everything below is safe to defer (Finish is conditional and the
 	// completion stamps are idempotent).
-	go d.finishMachineRun(context.Background(), p, kind, runType, projectID)
+	go d.finishMachineRun(context.Background(), p, kind, runType, projectID, role)
 	return nil
 }
 
 // finishMachineRun runs the completion pipeline for an accepted terminal
 // report: processor artifacts OR branch adoption + Finish. It must never run
 // on the link handler goroutine.
-func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, projectID string) {
+func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, projectID, role string) {
 	if kind == "processor" {
 		d.ingestProcessorFinished(ctx, p, runType, projectID)
 		return
@@ -574,6 +574,24 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 					logging.Errorf("daemon: fail import run %s: %v", p.RunID, err)
 				}
 			}
+		}
+	}
+	// Agent-led RSI: the decision artifact must be persisted BEFORE Finish,
+	// because Finish's reconcile is what applies it. A completed run without
+	// a usable artifact is a FAILED analysis, never a silent rules-only ready.
+	if role == "analysis" && p.Status == "completed" {
+		reason := ""
+		if d.rsi == nil {
+			reason = "RSI service not wired"
+		} else if payload := p.Artifacts[service.RsiDecisionFile]; strings.TrimSpace(payload) == "" {
+			reason = "analysis run finished without " + service.RsiDecisionFile
+		} else if err := d.rsi.RecordAnalysisDecision(ctx, p.RunID, payload); err != nil {
+			reason = "store analysis decision: " + err.Error()
+		}
+		if reason != "" {
+			logging.Warnf("machine: run %s: %s", p.RunID, reason)
+			p.Status = "failed"
+			p.Summary = reason
 		}
 	}
 	if p.Status == "completed" {
@@ -1001,7 +1019,7 @@ func (d *Daemon) processMachineRunCompletion(ctx context.Context, runID, headSHA
 	if domainType == "scratch" {
 		return "" // no repository and no transfer to adopt
 	}
-	if role == "consult" || role == "review" || role == "verify" {
+	if role == "consult" || role == "review" || role == "verify" || role == "analysis" {
 		return "" // read-only roles: nothing to adopt or record
 	}
 	subGoalRun := role == "subgoal"

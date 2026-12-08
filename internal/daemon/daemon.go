@@ -529,6 +529,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 	} else if n > 0 {
 		logging.Infof("daemon: replayed reconcile for %d unreconciled terminal run(s)", n)
 	}
+	// Agent-led RSI: runs terminalized outside Finish/reconcile (runaway
+	// reaper, human StopRun) leave a session queued/running with no failure
+	// signal. The sweep turns those into explicit failed sessions.
+	if d.rsi != nil {
+		if n, err := d.rsi.ReconcileStaleAnalysis(ctx); err != nil {
+			logging.Errorf("daemon: reconcile stale analysis sessions: %v", err)
+		} else if n > 0 {
+			logging.Infof("daemon: reconciled %d stale analysis session(s)", n)
+		}
+	}
 	// Issue #44: mention intents parked behind a run that finished while the
 	// daemon was down (or behind a goal that went terminal while they waited)
 	// are settled from DB truth: deliverable ones become a follow-up run, the
@@ -2064,14 +2074,14 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		d.runProcessorTask(ctx, q)
 		return
 	}
-	var title, desc, handoff, projectID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, nodeConfig, runtimeMachineID string
+	var title, desc, handoff, projectID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, nodeConfig, runtimeMachineID, storedPrompt string
 	var agentName, agentModel, agentType, rtModelsJSON, triggerAuthorName string
 	var triggerAuthor, triggerCommentID, triggerCommentContent, runRole, subGoalID, wakeNote, wakeAnchorID, reviewRequest string
 	var maxConcurrent, maxRunDuration int
 	err := d.st.DB().QueryRowContext(ctx,
 		`SELECT g.title, g.description, g.handoff_note, d.id, d.git_url, d.default_branch, COALESCE(d.type,''), COALESCE(d.name,''), a.system_prompt, a.name, a.model, COALESCE(a.type,''), d.git_identity, COALESCE(d.materials,''), COALESCE(bn.resolved_config,''),
 		        r.args, r.env, COALESCE(r.models,'[]'), COALESCE(r.machine_id,''), a.max_concurrent, d.max_run_duration,
-		        g.source_ref, d.git_credentials, COALESCE(g.review_request,''),
+		        g.source_ref, d.git_credentials, COALESCE(g.review_request,''), COALESCE(r2.prompt,''),
 		        r2.trigger_comment_id, COALESCE(c.author_type, ''), COALESCE(c.content, ''), COALESCE(ca.name,''), r2.role, r2.sub_goal_id, r2.wake_note, COALESCE(r2.wake_anchor,'')
 		 FROM run r2
 		 JOIN goal g ON g.id = r2.goal_id
@@ -2082,7 +2092,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		 LEFT JOIN comment c ON c.id = r2.trigger_comment_id
 		 LEFT JOIN agent ca ON ca.id = c.author_id
 		 WHERE r2.id = ?`, q.RunID).
-		Scan(&title, &desc, &handoff, &projectID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &nodeConfig, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
+		Scan(&title, &desc, &handoff, &projectID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &nodeConfig, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &storedPrompt, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
 	// Claim visibility: which run, which agent, which role — the panel's
 	// answer to "who is doing what right now". The TITLE travels with the
 	// id: ids are for the system, humans read titles. Emitted AFTER the Scan
@@ -2110,6 +2120,20 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		return
 	}
 	logging.Infof("run %s claimed: agent=%s role=%s goal=%q (%s)", q.RunID, q.AgentID, runRole, title, q.GoalID)
+	// Agent-led RSI: mark the session running at claim time so "queued for the
+	// analyst" is distinguishable from "the analyst is working". The analysis
+	// prompt was built and stored at enqueue; it is the task message verbatim.
+	if runRole == "analysis" {
+		if d.rsi == nil {
+			d.failRun(ctx, q, "RSI service not wired for an analysis run")
+			return
+		}
+		if strings.TrimSpace(storedPrompt) == "" {
+			d.failRun(ctx, q, "analysis run has no stored analysis prompt")
+			return
+		}
+		d.rsi.MarkAnalysisRunning(ctx, q.RunID)
+	}
 	// The agent's model config may be a BARE name while the runtime probe
 	// reported provider-qualified ids — qualify it here so the executor's
 	// session/set_config_option actually lands (bare names are rejected by
@@ -2255,16 +2279,19 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 				logging.Infof("daemon: lazily compiled blueprint plan for goal %s before dispatching %s run %s", q.GoalID, runRole, q.RunID)
 			}
 		}
-		machinePrompt := d.assemblePrompt(ctx, q, promptInputs{
-			agentName: agentName, systemPrompt: systemPrompt, runRole: runRole,
-			goalTitle: goalTitle, domainType: domainType, domainName: domainName,
-			triggerCommentID: triggerCommentID, triggerAuthor: triggerAuthor, triggerAuthorName: triggerAuthorName,
-			triggerCommentContent: triggerCommentContent, title: title, desc: desc, handoff: handoff,
-			wakeNote: wakeNote, wakeAnchorID: wakeAnchorID, subGoalID: subGoalID,
-			assigneeName:  assigneeName,
-			reviewRequest: reviewRequest,
-			consultRun:    consultRun, reviewRun: reviewRun, verifyRun: verifyRun, subGoalRun: subGoalRun,
-		})
+		machinePrompt := storedPrompt
+		if runRole != "analysis" {
+			machinePrompt = d.assemblePrompt(ctx, q, promptInputs{
+				agentName: agentName, systemPrompt: systemPrompt, runRole: runRole,
+				goalTitle: goalTitle, domainType: domainType, domainName: domainName,
+				triggerCommentID: triggerCommentID, triggerAuthor: triggerAuthor, triggerAuthorName: triggerAuthorName,
+				triggerCommentContent: triggerCommentContent, title: title, desc: desc, handoff: handoff,
+				wakeNote: wakeNote, wakeAnchorID: wakeAnchorID, subGoalID: subGoalID,
+				assigneeName:  assigneeName,
+				reviewRequest: reviewRequest,
+				consultRun:    consultRun, reviewRun: reviewRun, verifyRun: verifyRun, subGoalRun: subGoalRun,
+			})
+		}
 		// The stored prompt is the TASK message only — the fixed block and
 		// the team ride the workdir's AGENTS.md (buildRunProfile).
 		if _, err := d.st.DB().ExecContext(ctx,
@@ -2344,6 +2371,13 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 					Name: a.Name, Path: a.Path, MediaType: a.MediaType, Required: a.Required,
 				})
 			}
+		}
+
+		// The analysis run's only side effect is the decision artifact. The
+		// executor advertises its absolute directory and uploads it with
+		// run.finished — no commit and no push for this read-only role.
+		if runRole == "analysis" {
+			artifactFiles = append(artifactFiles, service.RsiDecisionFile)
 		}
 		d.dispatchToMachine(ctx, q, link.RunDispatchParams{
 			RunID: q.RunID, GoalID: q.GoalID, AgentID: q.AgentID,

@@ -27,11 +27,17 @@ import (
 // reviewable findings. RSI never changes executing behavior by itself — the
 // human decides what to adopt.
 type RsiSession struct {
-	ID             string  `json:"id"`
-	GoalID         string  `json:"goal_id"`
-	GoalTitle      string  `json:"goal_title"`
-	ProjectID       string  `json:"project_id"`
-	Status         string  `json:"status"` // waiting|analyzing|ready|failed|skipped
+	ID        string `json:"id"`
+	GoalID    string `json:"goal_id"`
+	GoalTitle string `json:"goal_title"`
+	ProjectID string `json:"project_id"`
+	Status    string `json:"status"` // waiting|analyzing|ready|failed|skipped
+	// Agent-led RSI: deterministic rules produce facts/candidates; an
+	// analysis run owns the decision. analysis_state is '' (legacy), queued,
+	// running, done, or failed. The run id links the session to the one
+	// analysis attempt that is allowed to finalize it.
+	AnalysisState  string  `json:"analysis_state"`
+	AnalysisRunID  string  `json:"analysis_run_id"`
 	ContentCapture string  `json:"content_capture"`
 	SampleRate     float64 `json:"sample_rate"`
 	BudgetUSD      float64 `json:"budget_usd"`
@@ -62,7 +68,7 @@ type RsiSession struct {
 type RsiReport struct {
 	ID         string         `json:"id"`
 	SessionID  string         `json:"session_id"`
-	Status     string         `json:"status"` // ready|failed
+	Status     string         `json:"status"` // analyzing|ready|failed
 	Summary    string         `json:"summary"`
 	Metrics    map[string]any `json:"metrics"`
 	Baseline   map[string]any `json:"baseline"`
@@ -85,7 +91,10 @@ type RsiFinding struct {
 	Evidence    []string `json:"evidence"`
 	Score       float64  `json:"score"`
 	Status      string   `json:"status"` // open|confirmed|dismissed
-	CreatedAt   string   `json:"created_at"`
+	// Source is rule|agent. Rule findings are candidates; agent findings are
+	// the analysis run's own semantic assertions.
+	Source    string `json:"source"`
+	CreatedAt string `json:"created_at"`
 	// ProposalID is the proposal this finding was already turned into ('' =
 	// none yet). Phase C: the review detail offers "生成提案" only when this is
 	// empty, and links to the proposal otherwise — so the UI never offers a
@@ -150,8 +159,9 @@ type RsiRound struct {
 // and the HTTP handler (read APIs). There is no live collection path: the
 // entity tables are already the record.
 type RSIService struct {
-	st  *store.Store
-	bus *events.Bus
+	st     *store.Store
+	bus    *events.Bus
+	runSvc *RunService
 
 	// blueprintSvc is wired from main (SetBlueprint, Phase C §12.4): the
 	// 3-isomorphism emergent draft needs the blueprint validator. Optional —
@@ -161,11 +171,20 @@ type RSIService struct {
 	// analyzeMu serializes analyses: analysis is fast (SQL + arithmetic) and
 	// a single lock keeps a retry from racing a terminal trigger.
 	analyzeMu sync.Mutex
+	// analysisApplyMu serializes decision application between the normal
+	// Finish→reconcile path and the periodic stale-session sweep.
+	analysisApplyMu sync.Mutex
 }
 
 func NewRSIService(st *store.Store, bus *events.Bus) *RSIService {
 	return &RSIService{st: st, bus: bus}
 }
+
+// SetRunService wires the run scheduler. When wired, Analyze becomes the
+// deterministic phase only; the final decision comes from an analysis run.
+// Tests and read-only builds that do not wire it keep the legacy rules-only
+// finalization path.
+func (s *RSIService) SetRunService(runSvc *RunService) { s.runSvc = runSvc }
 
 // EnsureSession creates the training session for a train-mode goal if it
 // does not exist. Sampling happens ONCE here: a sampled-out goal gets status
@@ -258,16 +277,17 @@ func (s *RSIService) runAnalysis(sessionID string) {
 	if err := s.Analyze(ctx, sessionID); err != nil {
 		logging.Infof("rsi: analyze %s: %v", sessionID, err)
 		_, _ = s.st.DB().ExecContext(context.Background(),
-			`UPDATE training_session SET status='failed', error=?, finished_at=? WHERE id=?`,
+			`UPDATE training_session SET status='failed', analysis_state='failed', error=?, finished_at=? WHERE id=?`,
 			err.Error(), now(), sessionID)
 	}
 }
 
 // Retry re-runs a failed (or completed) analysis.
 func (s *RSIService) Retry(ctx context.Context, sessionID string) error {
-	var status string
+	var status, goalStatus string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT status FROM training_session WHERE id=?`, sessionID).Scan(&status); err != nil {
+		`SELECT ts.status, COALESCE(g.status,'') FROM training_session ts
+		   JOIN goal g ON g.id=ts.goal_id WHERE ts.id=?`, sessionID).Scan(&status, &goalStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -278,11 +298,18 @@ func (s *RSIService) Retry(ctx context.Context, sessionID string) error {
 	if status != "failed" && status != "ready" && status != "waiting" {
 		return NewValidationError("session is not retryable (only waiting/failed/ready sessions can be re-analyzed)")
 	}
+	// The agent-led loop analyzes a FINISHED training workflow. A waiting
+	// session on an active/review goal would enqueue an analysis run that
+	// Claim can never pick up (terminal-goal gate) and leave it stranded.
+	if goalStatus != "done" && goalStatus != "failed" {
+		return NewValidationError("RSI analysis runs only after the training workflow reaches done/failed")
+	}
 	// Clear the previous round's headline numbers as well: while the new
 	// analysis runs, GetSession still returns the old report row, and stale
 	// node_count/speedup values leaked into the list/detail badges.
 	if _, err := s.st.DB().ExecContext(ctx,
 		`UPDATE training_session SET status='analyzing', error='', finished_at='',
+		 analysis_state='', analysis_run_id='', analysis_decision='',
 		 node_count=0, critical_path_ms=0, parallel_speedup=0, finding_count=0 WHERE id=?`, sessionID); err != nil {
 		return err
 	}
@@ -312,7 +339,7 @@ const (
 	workflowVersionSnapshotSQL = `COALESCE(NULLIF(ts.blueprint_version_id,''),COALESCE(g.blueprint_version_id,''))`
 )
 
-const sessionColumns = `ts.id,ts.goal_id,g.title,COALESCE(g.project_id,''),ts.status,ts.content_capture,ts.sample_rate,ts.budget_usd,
+const sessionColumns = `ts.id,ts.goal_id,g.title,COALESCE(g.project_id,''),ts.status,ts.analysis_state,ts.analysis_run_id,ts.content_capture,ts.sample_rate,ts.budget_usd,
 	` + squadSnapshotSQL + `,
 	COALESCE((SELECT sq.name FROM squad sq WHERE sq.id=` + squadSnapshotSQL + `),''),
 	` + workflowSnapshotSQL + `,
@@ -332,7 +359,7 @@ const sessionFrom = `FROM training_session ts
 
 func scanSession(sc func(...any) error) (*RsiSession, error) {
 	var x RsiSession
-	if err := sc(&x.ID, &x.GoalID, &x.GoalTitle, &x.ProjectID, &x.Status, &x.ContentCapture, &x.SampleRate, &x.BudgetUSD,
+	if err := sc(&x.ID, &x.GoalID, &x.GoalTitle, &x.ProjectID, &x.Status, &x.AnalysisState, &x.AnalysisRunID, &x.ContentCapture, &x.SampleRate, &x.BudgetUSD,
 		&x.SquadID, &x.SquadName, &x.BlueprintID, &x.BlueprintName, &x.BlueprintVersion, &x.WorkflowVersionID,
 		&x.NodeCount, &x.CriticalPathMS, &x.ParallelSpeedup,
 		&x.Error, &x.StartedAt, &x.SealedAt, &x.FinishedAt, &x.FindingCount); err != nil {
@@ -417,7 +444,7 @@ func (s *RSIService) GetSession(ctx context.Context, id string) (*RsiSession, *R
 	findings := []RsiFinding{}
 	if report != nil {
 		rows, err := s.st.DB().QueryContext(ctx,
-			`SELECT f.id,f.report_id,f.category,f.severity,f.confidence,f.title,f.explanation,f.suggestion,f.evidence_json,f.score,f.status,f.created_at,
+			`SELECT f.id,f.report_id,f.category,f.severity,f.confidence,f.title,f.explanation,f.suggestion,f.evidence_json,f.score,f.status,f.source,f.created_at,
 			        COALESCE((SELECT p.id FROM blueprint_proposal p WHERE p.finding_id=f.id AND p.status IN ('pending','approved','rejected') ORDER BY p.created_at DESC LIMIT 1),'')
 			 FROM rsi_finding f WHERE f.report_id=? ORDER BY f.score DESC, f.created_at ASC`, report.ID)
 		if err != nil {
@@ -427,7 +454,7 @@ func (s *RSIService) GetSession(ctx context.Context, id string) (*RsiSession, *R
 		for rows.Next() {
 			var f RsiFinding
 			var ev string
-			if err := rows.Scan(&f.ID, &f.ReportID, &f.Category, &f.Severity, &f.Confidence, &f.Title, &f.Explanation, &f.Suggestion, &ev, &f.Score, &f.Status, &f.CreatedAt, &f.ProposalID); err != nil {
+			if err := rows.Scan(&f.ID, &f.ReportID, &f.Category, &f.Severity, &f.Confidence, &f.Title, &f.Explanation, &f.Suggestion, &ev, &f.Score, &f.Status, &f.Source, &f.CreatedAt, &f.ProposalID); err != nil {
 				return nil, nil, nil, nil, err
 			}
 			f.Evidence = decodeStrings(ev)
