@@ -9,8 +9,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/link"
 	"github.com/Sinkear/workloop/internal/paths"
+	"github.com/Sinkear/workloop/internal/service"
+	"github.com/Sinkear/workloop/internal/store"
 )
 
 // TestProjectInputs covers the project→goal layering: a pinned materials
@@ -479,5 +482,78 @@ func TestMaterialsPathChangesVersionIdentity(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(b.MaterialsDir, "cases/b/data.md")); string(data) != "B\n" {
 		t.Fatalf("version B content: %q", data)
+	}
+}
+
+// A legacy name-keyed root migrated to the project-ID layout must keep its
+// material pin across a branch move; the absolute marker dir must be rewritten.
+func TestMigratedRootKeepsMaterialPinAcrossBranchMove(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(home, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	dom, err := service.NewDomainService(st, events.NewBus()).Create(ctx, service.Domain{Type: "scratch", Name: "migrated case"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := runGit(ctx, src, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(src, "data.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("v1\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
+	git("branch", "-M", "main")
+
+	oldRoot := filepath.Join(paths.Runs(), "scratch", service.SanitizeDirName(dom.Name))
+	versionDir := filepath.Join(oldRoot, "materials", "versions", "v1")
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, "data.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := map[string]any{
+		"git_url": "file://" + src, "ref": "main", "path": "data.md",
+		"dir": versionDir, "key": "v1", "sha": "oldsha",
+	}
+	body, _ := json.Marshal(marker)
+	if err := os.MkdirAll(filepath.Join(oldRoot, "materials"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "materials", materialsSourceMarker), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.MigrateScratchRoots(ctx, st); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	write("v2\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2")
+
+	p := link.RunDispatchParams{
+		GoalID: "g1", ProjectID: dom.ID, DomainName: dom.Name,
+		Materials: &link.RunMaterials{GitURL: "file://" + src, Ref: "main", Path: "data.md"},
+	}
+	in, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("prepare after migration: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(in.MaterialsDir, "data.md")); string(b) != "v1\n" {
+		t.Fatalf("migrated pin silently moved to branch tip: %q", b)
 	}
 }

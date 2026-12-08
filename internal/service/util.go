@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -194,7 +195,9 @@ func MigrateScratchRoots(ctx context.Context, st *store.Store) error {
 		realRoot := ScratchDomainRoot(p.id)
 		oldRoot := filepath.Join(paths.Runs(), "scratch", SanitizeDirName(p.name))
 		if info, err := os.Stat(realRoot); err == nil && info.IsDir() {
-			writeRootOwner(realRoot, p.id)
+			if err := ensureRootOwner(realRoot, p.id); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := os.Stat(oldRoot); err != nil || realRoot == oldRoot {
@@ -206,19 +209,91 @@ func MigrateScratchRoots(ctx context.Context, st *store.Store) error {
 		if err := os.Rename(oldRoot, realRoot); err != nil {
 			return fmt.Errorf("scratch roots: move %s -> %s: %w", oldRoot, realRoot, err)
 		}
-		writeRootOwner(realRoot, p.id)
+		// Material markers store an ABSOLUTE version dir. After the move that
+		// dir is stale; without rewriting it a resumed goal re-materializes and
+		// can silently move to the current branch tip.
+		if err := rewriteRootMarkers(realRoot, oldRoot, realRoot); err != nil {
+			return fmt.Errorf("scratch roots: rewrite markers: %w", err)
+		}
+		if err := ensureRootOwner(realRoot, p.id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func writeRootOwner(root, projectID string) {
-	_ = os.MkdirAll(root, 0o755)
+// ensureRootOwner writes the owner marker, refusing to adopt a root owned by
+// another project (a stale/foreign tree must not be inherited).
+func ensureRootOwner(root, projectID string) error {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("scratch roots: create %s: %w", root, err)
+	}
 	path := filepath.Join(root, ScratchRootOwnerMarker)
+	if b, err := os.ReadFile(path); err == nil {
+		if got := strings.TrimSpace(string(b)); got != projectID {
+			return fmt.Errorf("scratch root %s belongs to %q, not %q", root, got, projectID)
+		}
+		return nil
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(projectID), 0o644); err != nil {
-		return
+		return fmt.Errorf("scratch roots: write owner: %w", err)
 	}
-	_ = os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("scratch roots: publish owner: %w", err)
+	}
+	return nil
+}
+
+// rewriteRootMarkers updates the absolute `dir` stored in project and goal
+// material markers after the root moved.
+func rewriteRootMarkers(root, oldRoot, newRoot string) error {
+	paths := []string{filepath.Join(root, "materials", ".workloop-materials.json")}
+	if goals, err := os.ReadDir(filepath.Join(root, "goals")); err == nil {
+		for _, g := range goals {
+			if g.IsDir() {
+				paths = append(paths, filepath.Join(root, "goals", g.Name(), ".workloop-materials.json"))
+			}
+		}
+	}
+	for _, path := range paths {
+		if err := rewriteMarkerDir(path, oldRoot, newRoot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func rewriteMarkerDir(path, oldRoot, newRoot string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	dir, _ := m["dir"].(string)
+	if dir == "" {
+		return nil
+	}
+	rel, err := filepath.Rel(oldRoot, filepath.Clean(dir))
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil // not under the old root: leave it
+	}
+	m["dir"] = filepath.Join(newRoot, rel)
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // SanitizeDirName turns a domain name into a safe directory name — a
