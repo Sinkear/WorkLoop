@@ -52,6 +52,11 @@ const (
 type chatEntry struct {
 	machineID string
 	cwd       string // the machine-resolved absolute chat directory
+	// agentID/conversationID identify the chat's owner for the turn log;
+	// rec is nil when the client sent no conversation anchor (no recording).
+	agentID        string
+	conversationID string
+	rec            *chatTurnRecorder
 	// pump carries machine frames to the chat's ONE writer goroutine. The
 	// /connect readLoop dispatches every incoming frame on its own
 	// goroutine (peer.go: go dispatchRequest) — during an agent's reply
@@ -107,7 +112,10 @@ func (d *Daemon) chatSkills(ctx context.Context, skillsJSON string) []chatSkill 
 
 // OpenChatForAgent validates the agent's machine and spawns the
 // machine-side chat (the CLI process + ACP connection). Returns the chat id.
-func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, error) {
+// conversationID is the web conversation the chat belongs to ("" = no anchor):
+// it selects the turn-log continuity brief injected into this chat's AGENTS.md
+// and the key the relay records turns under.
+func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID, conversationID string) (string, error) {
 	var machineID, argsJSON, envJSON, agentName, agentType, skillsJSON string
 	if err := d.st.DB().QueryRowContext(ctx,
 		`SELECT r.machine_id, r.args, r.env, a.name, a.type, a.skills
@@ -148,6 +156,14 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	// system_prompt after the prefix, so DB edits remain an addendum rather
 	// than the platform identity.
 	chatBrief := buildChatBrief(agentName, agentType == "steward", d.chatSkills(ctx, skillsJSON), skillsDir)
+	// Host product attribution (Issue #4): this chat IS the host product, so a
+	// "file an Issue/VOD" request must land on workloop's Issues without the
+	// generic product-selection gate.
+	chatBrief += buildHostProductBrief(ctx, d.hostProduct)
+	// Continuation brief (Issue #4): the server-side turn log makes a NEW ACP
+	// session open WITH the prior conversation — a reopened page, a reconnected
+	// machine or tomorrow's turn no longer starts blank.
+	chatBrief += d.continuationBrief(ctx, conversationID, agentID)
 	personaPrefix := stewardPersonaPrefix(agentType)
 	if agentType == "steward" {
 		chatBrief += stewardChatBriefAppendix()
@@ -177,15 +193,16 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 	defer cancel()
 	var res link.ChatOpenResult
 	if err := peer.Call(callCtx, link.MethodChatOpen, link.ChatOpenParams{
-		ChatID:        chatID,
-		AgentID:       agentID,
-		ACPSpawn:      args,
-		Env:           rtEnv,
-		McpServers:    mcpServers,
-		ChatBrief:     chatBrief,
-		PersonaPrefix: personaPrefix,
-		APIToken:      apiToken,
-		SkillsDir:     skillsDir,
+		ChatID:         chatID,
+		AgentID:        agentID,
+		ConversationID: conversationID,
+		ACPSpawn:       args,
+		Env:            rtEnv,
+		McpServers:     mcpServers,
+		ChatBrief:      chatBrief,
+		PersonaPrefix:  personaPrefix,
+		APIToken:       apiToken,
+		SkillsDir:      skillsDir,
 		// Cwd is omitted — the MACHINE resolves its own chat directory
 		// (~/.workloop/chat/<agentID>/); the path is machine-local.
 	}, &res); err != nil {
@@ -216,10 +233,13 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID string) (string, 
 		d.chat.chats = map[string]*chatEntry{}
 	}
 	d.chat.chats[res.ChatID] = &chatEntry{
-		machineID: machineID,
-		cwd:       res.Cwd,
-		pump:      make(chan queuedFrame, 256),
-		done:      make(chan struct{}),
+		machineID:      machineID,
+		cwd:            res.Cwd,
+		agentID:        agentID,
+		conversationID: conversationID,
+		rec:            newChatTurnRecorder(d.chatTurns, conversationID, agentID),
+		pump:           make(chan queuedFrame, 256),
+		done:           make(chan struct{}),
 	}
 	d.chat.mu.Unlock()
 	logging.Infof("chat: %s opened for agent %s on machine %s", res.ChatID, agentID, machineID)
@@ -391,6 +411,9 @@ func (d *Daemon) ChatWrite(chatID string, frame []byte) error {
 	if !ok {
 		return fmt.Errorf("unknown chat %s", chatID)
 	}
+	// Turn log (Issue #4): copy the user's turn before forwarding. The frame is
+	// untouched — the relay stays pass-through.
+	e.rec.observeWebFrame(frame)
 	peer := d.MachinePeer(e.machineID)
 	if peer == nil {
 		return fmt.Errorf("machine offline")
@@ -528,6 +551,10 @@ func (d *Daemon) MachineChatFrame(p link.ChatFrameParams) {
 		return
 	}
 	logChatFrame("machine→web", p.Frame)
+	// Turn log (Issue #4): copy the agent's reply chunks (read-only) before the
+	// frame goes to the web. Recording failure is WARN-only, never a dropped
+	// frame.
+	e.rec.observeMachineFrame(p.Frame)
 	select {
 	case e.pump <- queuedFrame{seq: p.Seq, data: append([]byte(nil), p.Frame...)}:
 	case <-e.done:
@@ -553,11 +580,13 @@ func (d *Daemon) MachineChatClosed(p link.ChatClosedParams) {
 		e.closedReason = p.Reason
 		e.closeOnce.Do(func() { close(e.done) })
 		d.chat.mu.Unlock()
+		e.rec.flush()
 		logging.Infof("chat: %s closed (machine-side) before sink bind: %s", p.ChatID, p.Reason)
 		return
 	}
 	delete(d.chat.chats, p.ChatID)
 	d.chat.mu.Unlock()
+	e.rec.flush()
 	logging.Infof("chat: %s closed (machine-side): %s", p.ChatID, p.Reason)
 	e.closeOnce.Do(func() { close(e.done) })
 	e.close(p.Reason)
@@ -620,6 +649,7 @@ func (d *Daemon) CloseChat(chatID string, expect *chatEntry) {
 	}
 	delete(d.chat.chats, chatID)
 	d.chat.mu.Unlock()
+	expect.rec.flush()
 	expect.closeOnce.Do(func() { close(expect.done) })
 	if peer := d.MachinePeer(expect.machineID); peer != nil {
 		_ = peer.Notify(context.Background(), link.MethodChatClose, link.ChatCloseParams{ChatID: chatID})

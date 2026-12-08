@@ -28,6 +28,7 @@ import { useStickToBottom } from "@/lib/use-stick-to-bottom";
 import {
   deleteChatConversation,
   getChatConversation,
+  getChatTurnReplay,
   listChatConversations,
   listSkills,
   saveChatConversation,
@@ -681,10 +682,30 @@ export function ChatWorkbench({ className, shownTick = 0 }: { className?: string
       });
       const host = window.location.host;
       const promise = (async () => {
+        // Issue #4：把对话 id 带给 daemon，服务端才能把本轮回合落到 chat_turn
+        // 并在下次开聊时注入续聊简报（页面重开 / 跨天都能接上上文）。
+        const convId = activeIdRef.current;
+        const qs = convId ? `?conversation_id=${encodeURIComponent(convId)}` : "";
         await client.connect(
-          `ws${window.location.protocol === "https:" ? "s" : ""}://${host}/backend/agents/${agent.id}/acp`
+          `ws${window.location.protocol === "https:" ? "s" : ""}://${host}/backend/agents/${agent.id}/acp${qs}`
         );
-        const sessionId = await client.newSession();
+        let sessionId = "";
+        let resumed = false;
+        // 续聊优先复用服务端记录的 ACP 会话锚点；仅在本段正文为空时尝试，
+        // 否则 session/load 会把历史再回放一遍，和本地正文重复。
+        if (convId && messagesRef.current.length === 0) {
+          try {
+            const replay = await getChatTurnReplay(convId, { agentId: agent.id, limit: 1 });
+            if (replay.session_id) {
+              await client.loadSession(replay.session_id, "");
+              sessionId = replay.session_id;
+              resumed = true;
+            }
+          } catch {
+            /* 会话已过期 / CLI 不支持 session/load：落到 session/new */
+          }
+        }
+        if (!resumed) sessionId = await client.newSession();
         // 智能体配了模型就尝试切到该模型；CLI 不支持 session/set_model 时
         // 保持它自己的默认模型，不影响这一轮对话。
         if (agent.model) {

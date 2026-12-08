@@ -696,6 +696,26 @@ CREATE TABLE IF NOT EXISTS chat_conversation (
 
 CREATE INDEX IF NOT EXISTS idx_chat_conversation_updated ON chat_conversation(updated_at DESC);
 
+-- chat_turn: the server-side, replayable turn log for one conversation.
+-- chat_conversation.messages is an opaque client-owned blob (the browser's
+-- ChatMsg array): the server cannot replay it, so a reopened page / a new
+-- ACP session / the next day starts with no context. chat_turn is the
+-- server's own copy: one row per completed turn (user or assistant), ordered
+-- by seq per conversation, plus at most ONE role='summary' row (seq=0) that
+-- holds the folded, bounded digest of the turns that fell out of the window.
+CREATE TABLE IF NOT EXISTS chat_turn (
+    conversation_id TEXT NOT NULL,
+    seq             INTEGER NOT NULL,          -- 1.. per conversation; summary row = 0
+    agent_id        TEXT NOT NULL DEFAULT '',  -- the ACP agent that produced the turn
+    session_id      TEXT NOT NULL DEFAULT '',  -- the ACP session the turn ran in
+    role            TEXT NOT NULL,             -- user|assistant|system|summary
+    text            TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL DEFAULT 0 -- unix ms
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_turn_conv_seq ON chat_turn(conversation_id, seq);
+CREATE INDEX IF NOT EXISTS idx_chat_turn_conv_agent ON chat_turn(conversation_id, agent_id, seq);
+
 -- Append-only audit trail. Handoffs, child creations, squad evaluations, ...
 CREATE TABLE IF NOT EXISTS activity_log (
     id         TEXT PRIMARY KEY,

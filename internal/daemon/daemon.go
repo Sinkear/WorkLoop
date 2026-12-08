@@ -189,6 +189,13 @@ type Daemon struct {
 	skillSvc      *service.SkillService      // intake: skill CRUD (NL-driven)
 	blueprintSvc  *service.BlueprintService  // intake: blueprint creation (NL-driven)
 	rsi           *service.RSIService        // trace collection + training analysis (optional)
+	// chatTurns is the server-side replayable chat turn log (Issue #4): the
+	// relay copies user/assistant turns here so a reopened page or a new ACP
+	// session can resume with the prior context instead of starting blank.
+	chatTurns *service.ChatTurnService
+	// hostProduct resolves the chat surface's host product attribution
+	// (Issue #4, defect 2): workloop, never the generic collector gate.
+	hostProduct *service.HostProductService
 
 	mu          sync.Mutex
 	workers     map[string]*agentRunner // agentID → per-agent scheduler
@@ -303,6 +310,8 @@ func New(st *store.Store, bus *events.Bus, addr string, protoReg *proto.Registry
 		machinePollWake:   make(map[string]chan struct{}),
 		machineLastEvent:  make(map[string]time.Time),
 	}
+	d.chatTurns = service.NewChatTurnService(st)
+	d.hostProduct = service.NewHostProductService(st)
 	d.dispatchWake = make(chan struct{}, 1)
 	d.sched = newDeadlineScheduler(d)
 	d.watchdogs = make(map[string]*watchdogState)
