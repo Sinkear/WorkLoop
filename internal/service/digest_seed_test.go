@@ -189,7 +189,7 @@ func TestBuiltInGuardsBlockUpdateAndDelete(t *testing.T) {
 
 	// Identity edits stay rejected: a renamed or reassigned body is refused
 	// even when it echoes the rest of the row.
-	if _, err := schedSvc.Update(context.Background(), id, Schedule{Name: "renamed", TitleTemplate: "x", AssigneeID: id, DomainID: schs[0].DomainID, CronExpression: "* * * * *"}); err == nil {
+	if _, err := schedSvc.Update(context.Background(), id, Schedule{Name: "renamed", TitleTemplate: "x", AssigneeID: id, ProjectID: schs[0].ProjectID, CronExpression: "* * * * *"}); err == nil {
 		t.Fatalf("Update on built-in schedule was not rejected")
 	}
 	if err := schedSvc.Delete(context.Background(), id); err == nil {
@@ -221,7 +221,7 @@ func TestBuiltInGuardsBlockUpdateAndDelete(t *testing.T) {
 	// A non-built-in schedule is unaffected by the guard.
 	other, err := schedSvc.Create(context.Background(), Schedule{
 		Name: "user-task", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: id,
-		DomainID: schs[0].DomainID, CronExpression: "0 9 * * *",
+		ProjectID: schs[0].ProjectID, CronExpression: "0 9 * * *",
 	})
 	if err != nil {
 		// AssigneeID must be a real agent — use the steward's id.
@@ -231,7 +231,7 @@ func TestBuiltInGuardsBlockUpdateAndDelete(t *testing.T) {
 		}
 		other, err = schedSvc.Create(context.Background(), Schedule{
 			Name: "user-task", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: steward.ID,
-			DomainID: schs[0].DomainID, CronExpression: "0 9 * * *",
+			ProjectID: schs[0].ProjectID, CronExpression: "0 9 * * *",
 		})
 		if err != nil {
 			t.Fatalf("create user schedule: %v", err)

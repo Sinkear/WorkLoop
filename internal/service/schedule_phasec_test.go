@@ -56,7 +56,7 @@ func TestScheduleWorkflowPinPersistsAndProjects(t *testing.T) {
 
 	sch, err := svc.Create(ctx, Schedule{
 		Name: "weekly", TitleTemplate: "weekly {{date}}", Description: "d",
-		AssigneeType: "squad", AssigneeID: sqA, DomainID: dom,
+		AssigneeType: "squad", AssigneeID: sqA, ProjectID: dom,
 		CronExpression: "0 9 * * 1", Timezone: "UTC", Category: "hitl",
 		BlueprintVersionID: versionID,
 		ExecutionMode:      "train",
@@ -115,7 +115,7 @@ func TestSchedulePhaseCDefaultsNormalize(t *testing.T) {
 	// readable row: infer / redacted / 1 / 2 (the same defaults GoalService uses).
 	sch, err := svc.Create(ctx, Schedule{
 		Name: "legacy-shape", TitleTemplate: "t", AssigneeType: "squad", AssigneeID: sqA,
-		DomainID: dom, CronExpression: "0 9 * * *", Timezone: "UTC",
+		ProjectID: dom, CronExpression: "0 9 * * *", Timezone: "UTC",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -139,7 +139,7 @@ func TestSchedulePinRefusalsAreRealErrors(t *testing.T) {
 	st, _, sqA, sqB, leaderA, dom, versionID, draftID := phaseCScheduleFixture(t)
 	svc := NewScheduleService(st, events.NewBus())
 	base := Schedule{
-		Name: "n", TitleTemplate: "t", DomainID: dom,
+		Name: "n", TitleTemplate: "t", ProjectID: dom,
 		CronExpression: "0 9 * * *", Timezone: "UTC",
 	}
 
@@ -232,7 +232,7 @@ func TestScheduleUpdateCarriesAndClearsPin(t *testing.T) {
 
 	sch, err := svc.Create(ctx, Schedule{
 		Name: "auto", TitleTemplate: "t", AssigneeType: "squad", AssigneeID: sqA,
-		DomainID: dom, CronExpression: "0 9 * * *", Timezone: "UTC", Category: "hitl",
+		ProjectID: dom, CronExpression: "0 9 * * *", Timezone: "UTC", Category: "hitl",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -414,12 +414,12 @@ func TestDraftProposalFromFindingRefusesWithoutWorkflow(t *testing.T) {
 	// The translator fixture already seeded "test-domain"; reuse that project
 	// instead of creating a second one with the same name.
 	var dom string
-	if err := st.DB().QueryRowContext(ctx, `SELECT domain_id FROM goal WHERE id=?`, goalID).Scan(&dom); err != nil {
+	if err := st.DB().QueryRowContext(ctx, `SELECT project_id FROM goal WHERE id=?`, goalID).Scan(&dom); err != nil {
 		t.Fatalf("fixture domain: %v", err)
 	}
 	gID := newID()
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,execution_mode,content_capture,budget_usd,sample_rate,blueprint_version_id)
+		`INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,execution_mode,content_capture,budget_usd,sample_rate,blueprint_version_id)
 		 VALUES (?,?,?,?,'agent',?,'active','hitl','','human','',?,'train','redacted',2,1,'')`,
 		gID, "auto", "", dom, agent, now()); err != nil {
 		t.Fatalf("insert goal: %v", err)

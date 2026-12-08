@@ -22,7 +22,7 @@ import (
 // it: training is refused rather than pretending the constraint holds.
 type Constraint struct {
 	ID        string `json:"id"`
-	DomainID  string `json:"domain_id"`
+	ProjectID  string `json:"project_id"`
 	Text      string `json:"text"`
 	CheckRef  string `json:"check_ref"`
 	Enforced  bool   `json:"enforced"`
@@ -33,13 +33,13 @@ type Constraint struct {
 // AddConstraint records a rule. System-sourced constraints default to
 // unenforced: only a check_ref that something actually runs can flip it.
 func (s *EvalService) AddConstraint(ctx context.Context, c Constraint) (*Constraint, error) {
-	if c.DomainID == "" {
-		return nil, NewFieldRequiredError("domain_id")
+	if c.ProjectID == "" {
+		return nil, NewFieldRequiredError("project_id")
 	}
 	if strings.TrimSpace(c.Text) == "" {
 		return nil, NewFieldRequiredError("text")
 	}
-	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, c.DomainID, "domain"); err != nil {
+	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, c.ProjectID, "domain"); err != nil {
 		return nil, err
 	}
 	if c.Source == "" {
@@ -59,17 +59,17 @@ func (s *EvalService) AddConstraint(ctx context.Context, c Constraint) (*Constra
 	c.ID = newID()
 	c.CreatedAt = nowRFC3339()
 	if _, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO eval_constraint (id,domain_id,text,check_ref,enforced,source,created_at) VALUES (?,?,?,?,?,?,?)`,
-		c.ID, c.DomainID, c.Text, c.CheckRef, c.Enforced, c.Source, c.CreatedAt); err != nil {
+		`INSERT INTO eval_constraint (id,project_id,text,check_ref,enforced,source,created_at) VALUES (?,?,?,?,?,?,?)`,
+		c.ID, c.ProjectID, c.Text, c.CheckRef, c.Enforced, c.Source, c.CreatedAt); err != nil {
 		return nil, fmt.Errorf("add constraint: %w", err)
 	}
 	return &c, nil
 }
 
 // ListConstraints returns a project's constraints, newest first.
-func (s *EvalService) ListConstraints(ctx context.Context, domainID string) ([]Constraint, error) {
+func (s *EvalService) ListConstraints(ctx context.Context, projectID string) ([]Constraint, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,domain_id,text,check_ref,enforced,source,created_at FROM eval_constraint WHERE domain_id=? ORDER BY created_at DESC`, domainID)
+		`SELECT id,project_id,text,check_ref,enforced,source,created_at FROM eval_constraint WHERE project_id=? ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list constraints: %w", err)
 	}
@@ -77,7 +77,7 @@ func (s *EvalService) ListConstraints(ctx context.Context, domainID string) ([]C
 	out := []Constraint{}
 	for rows.Next() {
 		var c Constraint
-		if err := rows.Scan(&c.ID, &c.DomainID, &c.Text, &c.CheckRef, &c.Enforced, &c.Source, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Text, &c.CheckRef, &c.Enforced, &c.Source, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan constraint: %w", err)
 		}
 		out = append(out, c)
@@ -90,8 +90,8 @@ func (s *EvalService) ListConstraints(ctx context.Context, domainID string) ([]C
 func (s *EvalService) SetConstraintEnforced(ctx context.Context, id string, enforced bool) (*Constraint, error) {
 	var c Constraint
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,domain_id,text,check_ref,enforced,source,created_at FROM eval_constraint WHERE id=?`, id).Scan(
-		&c.ID, &c.DomainID, &c.Text, &c.CheckRef, &c.Enforced, &c.Source, &c.CreatedAt)
+		`SELECT id,project_id,text,check_ref,enforced,source,created_at FROM eval_constraint WHERE id=?`, id).Scan(
+		&c.ID, &c.ProjectID, &c.Text, &c.CheckRef, &c.Enforced, &c.Source, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -116,8 +116,8 @@ func (s *EvalService) SetConstraintEnforced(ctx context.Context, id string, enfo
 // TrainingGate answers "may this project open an RSI training session?" It
 // returns the unenforced constraints (empty = allowed). Per D8 the answer is
 // computed at declaration time, not discovered mid-round.
-func (s *EvalService) TrainingGate(ctx context.Context, domainID string) ([]Constraint, error) {
-	all, err := s.ListConstraints(ctx, domainID)
+func (s *EvalService) TrainingGate(ctx context.Context, projectID string) ([]Constraint, error) {
+	all, err := s.ListConstraints(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}

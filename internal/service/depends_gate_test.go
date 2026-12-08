@@ -31,7 +31,7 @@ func TestDependsOnGatesFirstRun(t *testing.T) {
 	a := seedAgent(t, st, "a")
 	b := seedAgent(t, st, "b")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestDependsOnValidation(t *testing.T) {
 	a := seedAgent(t, st, "a")
 	b := seedAgent(t, st, "b")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -137,7 +137,7 @@ func gatingTestGoal(t *testing.T, gs *GoalService, st *store.Store) *Goal {
 	owner := seedAgent(t, st, "owner")
 	domID := seedHootlDomain(t, st)
 	g, err := gs.Create(context.Background(), Goal{
-		Title: "gating goal", Description: "depends_on liveness", DomainID: domID,
+		Title: "gating goal", Description: "depends_on liveness", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "active",
 	})
 	if err != nil {

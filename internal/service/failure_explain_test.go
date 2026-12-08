@@ -102,7 +102,7 @@ func TestFailedOwnerRunLeavesFeedTrace(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "a")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestNonRetryableFailureGoesTerminalImmediately(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "a")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

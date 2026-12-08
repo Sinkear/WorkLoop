@@ -90,7 +90,7 @@ D2 的默认值来源建议：`squad.default_workflow_id`（新增，可空）�
 
 ### 2.1 项目为首层：方向对，但“首层”不等于“唯一入口”
 
-**你对的地方。** 数据上项目已经是归属：`goal.domain_id`、`schedule.domain_id`；非 human 的任务必须挂项目（`internal/service/goal.go:300-390`）。但界面完全没有把这条关系讲出来。用户看到的是一张全局任务板，卡片上连项目名都没有。
+**你对的地方。** 数据上项目已经是归属：`goal.project_id`、`schedule.project_id`；非 human 的任务必须挂项目（`internal/service/goal.go:300-390`）。但界面完全没有把这条关系讲出来。用户看到的是一张全局任务板，卡片上连项目名都没有。
 
 **要补的两个缺口：**
 
@@ -135,9 +135,9 @@ D2 的默认值来源建议：`squad.default_workflow_id`（新增，可空）�
 
 ### 2.4 小队作为公共资源：模型已经是，问题是双轨关系
 
-**模型现状。** 旧模型把 `connection(squad_id, domain_id, provider, repo, events, webhook_path, secret)` 当作“项目 ↔ 小队”的服务关系；但 connection 同时承担仓库/webhook 绑定，导致“想让小队为项目干活”必须先配仓库和事件。
+**模型现状。** 旧模型把 `connection(squad_id, project_id, provider, repo, events, webhook_path, secret)` 当作“项目 ↔ 小队”的服务关系；但 connection 同时承担仓库/webhook 绑定，导致“想让小队为项目干活”必须先配仓库和事件。
 
-**已落地的解耦。** `project_squad(domain_id, squad_id, created_at)` 是唯一“谁为项目工作”的协作关系；加入小队不再要求仓库/事件。仓库事件改为项目级：`domain.issue_assignee/pull_assignee` + `/webhooks/{provider}` 把 Issue/PR 派给项目里选定的智能体或小队；项目详情在有 `issue_repo` 时显示「接入」页。小队级 `connection` 作为旧路径保留：项目接入页检测到旧连接时会提示并支持一次性迁移，迁移后删除旧连接。
+**已落地的解耦。** `project_squad(project_id, squad_id, created_at)` 是唯一“谁为项目工作”的协作关系；加入小队不再要求仓库/事件。仓库事件改为项目级：`domain.issue_assignee/pull_assignee` + `/webhooks/{provider}` 把 Issue/PR 派给项目里选定的智能体或小队；项目详情在有 `issue_repo` 时显示「接入」页。小队级 `connection` 作为旧路径保留：项目接入页检测到旧连接时会提示并支持一次性迁移，迁移后删除旧连接。
 
 **建议。**
 - 项目详情显示 `project_squad` 成员；“仓库已接入/仅协作”是成员卡上的状态，不是准入条件。
@@ -307,8 +307,8 @@ domain  1 ── N infer_shape             (squad_id 有列，但收敛只按 do
 
 | # | 关系 | 现状 | 问题 | 目标 |
 |---|---|---|---|---|
-| 1 | 项目 → 任务 | `goal.domain_id` 存在 | 任务板不显示项目、不能按项目筛；根路径直接跳全局任务板 | 项目成为可进入的上下文；任务卡显示项目 |
-| 2 | 项目 → 定时任务 | `schedule.domain_id` 存在 | 定时任务没有工作流/复盘字段，触发后永远是 infer | 定时任务继承“工作流 + 复盘”两轴 |
+| 1 | 项目 → 任务 | `goal.project_id` 存在 | 任务板不显示项目、不能按项目筛；根路径直接跳全局任务板 | 项目成为可进入的上下文；任务卡显示项目 |
+| 2 | 项目 → 定时任务 | `schedule.project_id` 存在 | 定时任务没有工作流/复盘字段，触发后永远是 infer | 定时任务继承“工作流 + 复盘”两轴 |
 | 3 | 项目 ↔ 小队 | 已拆成 `project_squad`（协作）+ `connection`（仓库事件） | 旧 `domain.issue_assignee`/`pull_assignee` 仅回填；connection 仍无 FK，删项目/小队会留孤儿 | `project_squad` 唯一协作关系；connection 只管仓库事件；旧字段迁移或标 Legacy；补 FK/清理孤儿 |
 | 4 | 工作流 → 小队 | **没有 `squad_id`**；`blueprint.name` 全局唯一 | 工作流没有归属，提案/指标/版本没有责任主体 | `squad_id`（先 `DEFAULT ''` 哨兵）→ `UNIQUE(squad_id, name)` + spec 校验器 |
 | 5 | 任务 × 工作流 × 负责人 | 只校验 pin 是 published | pin 可选（D2）；但 pin 非空时可能指向别队的工作流；Agent 负责人也能 pin | **pin 非空 ⇒** `assignee_type='squad'` 且 `assignee_id == workflow.squad_id`；Agent 任务不可 pin；编译期兜底 |
@@ -760,7 +760,7 @@ D2 之后，执行方式不是“工作流 vs 自动拆解”的二选一，而�
 | 定时任务 | `blueprint_version_id` / `execution_mode` / capture / sample / budget；保存时钉版本 | 定时任务进入闭环 | 落后版本要提示 |
 | 复盘聚合 | `training_session` 冗余 `squad_id` / `blueprint_id` | 历史不悬空 | 旧会话归历史桶，不回填 |
 | 固化 | 写 `squad_id`；`(squad_id, signature)` 去重；per-squad cap | 草稿有家 | 单干不再固化 |
-| 收敛 | `infer_shape` 按 `(domain_id, squad_id)` 查，加索引 | 队间不混 | 空 squad 归“单干桶” |
+| 收敛 | `infer_shape` 按 `(project_id, squad_id)` 查，加索引 | 队间不混 | 空 squad 归“单干桶” |
 | 提案 | 不改表；补来源链接 | 提案有主 | UI 为主 |
 | 实践包 | 实践库 manifest（JSON/Git 都可），记录来源/验证/要求 | 验证徽章可信 | 可后置 |
 

@@ -16,11 +16,11 @@ func queueCluster(t *testing.T) (*GoalService, *RunService, *store.Store, string
 }
 
 func queuedRun(t *testing.T, gs *GoalService, rs *RunService, st *store.Store,
-	agentID, domainID, sourceRef, title, queuedAt string) string {
+	agentID, projectID, sourceRef, title, queuedAt string) string {
 	t.Helper()
 	ctx := context.Background()
 	g, err := gs.Create(ctx, Goal{
-		Title: title, DomainID: domainID, AssigneeType: "agent", AssigneeID: agentID,
+		Title: title, ProjectID: projectID, AssigneeType: "agent", AssigneeID: agentID,
 		Status: "active", SourceRef: sourceRef, ExecutionContext: probeContextFor(sourceRef),
 	})
 	if err != nil {

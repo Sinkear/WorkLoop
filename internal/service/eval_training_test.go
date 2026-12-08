@@ -57,7 +57,7 @@ func trainingCluster(t *testing.T, n, smokeCount int) (*EvalService, *EvalSuite,
 	if err != nil {
 		t.Fatalf("candidate: %v", err)
 	}
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "base"})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestRoundAdmitsSignificantPairedWin(t *testing.T) {
 func TestSmokeSelectionReservesMinPairs(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "base"})
 	cases := addValidatedCases(t, es, su.ID, 8)
 	smoke, err := es.selectSmokeCases(ctx, su.ID, cases, 10, 5)
 	if err != nil {
@@ -209,8 +209,8 @@ func TestExecutorInputCarriesNoRubric(t *testing.T) {
 func TestRoundBlockedByUnenforcedConstraint(t *testing.T) {
 	es, su, _, candidate := trainingCluster(t, 7, 2)
 	ctx := context.Background()
-	dom := su.DomainID
-	if _, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "must not touch tests", Source: "system"}); err != nil {
+	dom := su.ProjectID
+	if _, err := es.AddConstraint(ctx, Constraint{ProjectID: dom, Text: "must not touch tests", Source: "system"}); err != nil {
 		t.Fatalf("constraint: %v", err)
 	}
 	ex := &scriptedExecutor{passByVersion: map[string]map[string]bool{"base": {}, "cand": {}}}

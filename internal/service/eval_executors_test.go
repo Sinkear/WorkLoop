@@ -222,7 +222,7 @@ func TestLiveExecutorUsesStampedProjectOverField(t *testing.T) {
 	if _, err := ex.RunCase(ctx, CaseInput{CaseID: "c-1", BlueprintVersionID: "bpv-1", Prompt: "p"}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := fr.reqs[0].DomainID; got != "dom-stamped" {
+	if got := fr.reqs[0].ProjectID; got != "dom-stamped" {
 		t.Fatalf("stamped project must win over the field, got %q", got)
 	}
 }

@@ -243,7 +243,7 @@ export default function SchedulesPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
                     <span>负责人 {assigneeLabel(s)}</span>
-                    <span>项目 {domainName(s.domain_id)}</span>
+                    <span>项目 {domainName(s.project_id)}</span>
                     <span>创建于 {relTime(s.created_at)}</span>
                   </div>
                 </div>
@@ -424,7 +424,7 @@ function ScheduleDetail({
         <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm text-ink-2">
           <span><span className="text-ink-3 text-xs">Cron：</span><code className="text-xs bg-surface-2 px-1.5 py-0.5 rounded">{schedule.cron_expression}</code>（{schedule.timezone || "UTC"}）</span>
           <span><span className="text-ink-3 text-xs">负责人：</span>{assigneeLabel}</span>
-          <span><span className="text-ink-3 text-xs">项目：</span>{domainName(schedule.domain_id)}</span>
+          <span><span className="text-ink-3 text-xs">项目：</span>{domainName(schedule.project_id)}</span>
           <span>
             <span className="text-ink-3 text-xs">状态：</span>
             <Badge status={schedule.enabled ? "running" : "cancelled"} className="scale-90" />
@@ -493,7 +493,7 @@ function ScheduleFormFields({
 }) {
   // 验收分类从项目派生（RSI-SCOPE-2026-12 D1）：只读展示，提交值由表单
   // 在 domain 变化时对齐，避免用旧值撞后端的一致性检查。
-  const projectLevel = domains?.find((d) => d.id === form.domain_id)?.acceptance_level;
+  const projectLevel = domains?.find((d) => d.id === form.project_id)?.acceptance_level;
   // 可选工作流 = 本队已发布的版本（latest_version_id 就是最新发布版本的 id）。
   // 没发布过的队只给「自动拆解」，不给一个钉上去必然 400 的选项。
   const squadId = form.assignee_type === "squad" ? form.assignee_id : "";
@@ -576,7 +576,7 @@ function ScheduleFormFields({
         </Field>
       )}
       <Field label="所属项目" hint="必填，每次触发时在此项目的仓库上执行（验收策略 + worktree 来自该项目）">
-        <select value={form.domain_id} onChange={(e) => set({ domain_id: e.target.value })} className={inputCls} required>
+        <select value={form.project_id} onChange={(e) => set({ project_id: e.target.value })} className={inputCls} required>
           <option value="">选择…</option>
           {domains?.map((d) => (
             <option key={d.id} value={d.id}>{d.name}</option>
@@ -685,7 +685,7 @@ function ScheduleFormFields({
           从项目继承，这里只读展示。 */}
       <Field
         label="验收分类（继承自项目）"
-        hint={projectLevel === "hootl" ? "触发出来的任务免复检——由项目决定" : projectLevel === "hitl" ? "触发出来的任务结束前进入 review——由项目决定" : form.domain_id ? "项目未设置验收级别 → 按 HITL" : "选择项目后继承；未选项目按 HITL"}
+        hint={projectLevel === "hootl" ? "触发出来的任务免复检——由项目决定" : projectLevel === "hitl" ? "触发出来的任务结束前进入 review——由项目决定" : form.project_id ? "项目未设置验收级别 → 按 HITL" : "选择项目后继承；未选项目按 HITL"}
       >
         <div className={`${inputCls} flex items-center`}>
           {form.category === "hootl" ? "HOOTL · 免复检" : "HITL · 人工验收"}
@@ -717,7 +717,7 @@ type ScheduleFormState = {
   description: string;
   assignee_type: string;
   assignee_id: string;
-  domain_id: string;
+  project_id: string;
   cron_expression: string;
   timezone: string;
   category: string; // hitl | hootl
@@ -747,20 +747,20 @@ function NewScheduleForm({
   const createSchedule = useCreateSchedule();
   const [form, setForm] = useState<ScheduleFormState>({
     name: "", title_template: "", description: "",
-    assignee_type: "agent", assignee_id: "", domain_id: "",
+    assignee_type: "agent", assignee_id: "", project_id: "",
     cron_expression: "", timezone: "UTC", category: "hitl",
     blueprint_version_id: "", blueprint_name: "",
     execution_mode: "infer", content_capture: "redacted",
     sample_rate: 1, budget_usd: 2,
   });
   const set = (patch: Partial<ScheduleFormState>) => setForm((f) => ({ ...f, ...patch }));
-  const projectLevel = domains?.find((d) => d.id === form.domain_id)?.acceptance_level;
+  const projectLevel = domains?.find((d) => d.id === form.project_id)?.acceptance_level;
   // 项目变了，派生值跟着变（提交的值必须与项目一致，否则后端 400）。
   useEffect(() => {
-    if (!form.domain_id) return;
+    if (!form.project_id) return;
     const derived = projectLevel === "hootl" ? "hootl" : "hitl";
     if (form.category !== derived) set({ category: derived });
-  }, [form.domain_id, projectLevel, form.category]);
+  }, [form.project_id, projectLevel, form.category]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -821,7 +821,7 @@ function EditScheduleDialog({
     description: schedule.description,
     assignee_type: schedule.assignee_type || "agent",
     assignee_id: schedule.assignee_id,
-    domain_id: schedule.domain_id,
+    project_id: schedule.project_id,
     cron_expression: schedule.cron_expression,
     timezone: schedule.timezone || "UTC",
     category: schedule.category || "hitl",
@@ -835,18 +835,18 @@ function EditScheduleDialog({
     budget_usd: typeof schedule.budget_usd === "number" ? schedule.budget_usd : 2,
   });
   const set = (patch: Partial<ScheduleFormState>) => setForm((f) => ({ ...f, ...patch }));
-  const projectLevel = domains?.find((d) => d.id === form.domain_id)?.acceptance_level;
+  const projectLevel = domains?.find((d) => d.id === form.project_id)?.acceptance_level;
   // 项目改了验收级别（或换项目）后，这里必须对齐再提交：PUT 是全量替换，
   // 带着旧 category 会被后端的一致性检查拒绝。
   useEffect(() => {
-    if (!form.domain_id) return;
+    if (!form.project_id) return;
     const derived = projectLevel === "hootl" ? "hootl" : "hitl";
     if (form.category !== derived) set({ category: derived });
-  }, [form.domain_id, projectLevel, form.category]);
+  }, [form.project_id, projectLevel, form.category]);
 
   // assignee/domain 与原值不同时显示"仅影响后续触发"提示。
   const assigneeChanged = form.assignee_id !== schedule.assignee_id || form.assignee_type !== schedule.assignee_type;
-  const domainChanged = form.domain_id !== schedule.domain_id;
+  const domainChanged = form.project_id !== schedule.project_id;
   const pinChanged = form.blueprint_version_id !== (schedule.blueprint_version_id || "");
   const reviewChanged = form.execution_mode !== (schedule.execution_mode || "infer");
   // 该工作流已发布更新的版本时，给一个「固定到最新」的入口（D3）。

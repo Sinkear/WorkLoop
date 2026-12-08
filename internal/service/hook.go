@@ -606,7 +606,7 @@ func (s *HookService) BindGoal(ctx context.Context, goalID, hookID, event string
 
 // BindDomain attaches a hook as a domain-level default (inherited by every
 // goal of the domain; a goal-level binding of the same hook+event overrides).
-func (s *HookService) BindDomain(ctx context.Context, domainID, hookID, event string, seq int, params map[string]string) (*HookBinding, error) {
+func (s *HookService) BindDomain(ctx context.Context, projectID, hookID, event string, seq int, params map[string]string) (*HookBinding, error) {
 	if !validHookEvent(event) {
 		return nil, NewValidationError("unknown hook event " + event)
 	}
@@ -617,13 +617,13 @@ func (s *HookService) BindDomain(ctx context.Context, domainID, hookID, event st
 		return nil, err
 	}
 	var n int
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM domain WHERE id=?`, domainID).Scan(&n); err != nil {
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM domain WHERE id=?`, projectID).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.insertBinding(ctx, "domain", domainID, hookID, event, seq, params)
+	return s.insertBinding(ctx, "domain", projectID, hookID, event, seq, params)
 }
 
 func (s *HookService) insertBinding(ctx context.Context, scope, scopeID, hookID, event string, seq int, params map[string]string) (*HookBinding, error) {
@@ -664,8 +664,8 @@ func (s *HookService) UnbindGoal(ctx context.Context, goalID, bindingID string) 
 }
 
 // UnbindDomain removes a domain-scope binding (checked against the domain).
-func (s *HookService) UnbindDomain(ctx context.Context, domainID, bindingID string) error {
-	return s.unbindScoped(ctx, "domain", domainID, bindingID)
+func (s *HookService) UnbindDomain(ctx context.Context, projectID, bindingID string) error {
+	return s.unbindScoped(ctx, "domain", projectID, bindingID)
 }
 
 func (s *HookService) unbindScoped(ctx context.Context, scope, scopeID, bindingID string) error {
@@ -685,8 +685,8 @@ func (s *HookService) unbindScoped(ctx context.Context, scope, scopeID, bindingI
 // domain on the same (hook, event). Used by the executor and GET
 // /goals/{id}/hooks.
 func (s *HookService) GoalEffectiveHooks(ctx context.Context, goalID string) ([]HookBinding, error) {
-	var domainID, status string
-	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(domain_id,''), status FROM goal WHERE id=?`, goalID).Scan(&domainID, &status)
+	var projectID, status string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(project_id,''), status FROM goal WHERE id=?`, goalID).Scan(&projectID, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -694,9 +694,9 @@ func (s *HookService) GoalEffectiveHooks(ctx context.Context, goalID string) ([]
 		return nil, err
 	}
 	out := []HookBinding{}
-	if domainID != "" {
+	if projectID != "" {
 		rows, err := s.st.DB().QueryContext(ctx, `SELECT id,hook_id,scope,scope_id,event,seq,params,created_at
-			FROM hook_binding WHERE scope='domain' AND scope_id=? ORDER BY event, seq, created_at`, domainID)
+			FROM hook_binding WHERE scope='domain' AND scope_id=? ORDER BY event, seq, created_at`, projectID)
 		if err != nil {
 			return nil, err
 		}
@@ -748,9 +748,9 @@ func (s *HookService) GoalEffectiveHooks(ctx context.Context, goalID string) ([]
 }
 
 // DomainHooks lists the domain-scope bindings.
-func (s *HookService) DomainHooks(ctx context.Context, domainID string) ([]HookBinding, error) {
+func (s *HookService) DomainHooks(ctx context.Context, projectID string) ([]HookBinding, error) {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT id,hook_id,scope,scope_id,event,seq,params,created_at
-		FROM hook_binding WHERE scope='domain' AND scope_id=? ORDER BY event, seq, created_at`, domainID)
+		FROM hook_binding WHERE scope='domain' AND scope_id=? ORDER BY event, seq, created_at`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -787,11 +787,11 @@ func scanBinding(row interface{ Scan(dest ...any) error }) (*HookBinding, error)
 // effectiveBindingsFor resolves the ordered binding list for one event of one
 // goal: domain-level first (seq asc), then goal-level (seq asc), goal
 // overriding domain on the same hook.
-func (s *HookService) effectiveBindingsFor(ctx context.Context, domainID, goalID, event string) ([]HookBinding, error) {
+func (s *HookService) effectiveBindingsFor(ctx context.Context, projectID, goalID, event string) ([]HookBinding, error) {
 	out := []HookBinding{}
-	if domainID != "" {
+	if projectID != "" {
 		rows, err := s.st.DB().QueryContext(ctx, `SELECT id,hook_id,scope,scope_id,event,seq,params,created_at
-			FROM hook_binding WHERE scope='domain' AND scope_id=? AND event=? ORDER BY seq, created_at`, domainID, event)
+			FROM hook_binding WHERE scope='domain' AND scope_id=? AND event=? ORDER BY seq, created_at`, projectID, event)
 		if err != nil {
 			return nil, err
 		}
@@ -857,13 +857,13 @@ func (s *HookService) onLifecycleEvent(e events.Event) {
 	if hookEvent == "" {
 		return
 	}
-	title, domainID, status, createdByType, err := s.goalRow(ctx, goalID)
+	title, projectID, status, createdByType, err := s.goalRow(ctx, goalID)
 	if err != nil {
 		// Goal deleted concurrently — nothing to fire for.
 		logging.Debugf("hooks: goal %s lookup: %v", goalID, err)
 		return
 	}
-	bindings, err := s.effectiveBindingsFor(ctx, domainID, goalID, hookEvent)
+	bindings, err := s.effectiveBindingsFor(ctx, projectID, goalID, hookEvent)
 	if err != nil {
 		logging.Errorf("hooks: effective bindings for goal %s: %v", goalID, err)
 		return
@@ -873,7 +873,7 @@ func (s *HookService) onLifecycleEvent(e events.Event) {
 	}
 	logging.Infof("hooks: event %s for goal %s fires %d binding(s)", hookEvent, goalID, len(bindings))
 	for _, b := range bindings {
-		s.fireBinding(ctx, b, hookEvent, goalID, domainID, title, status, createdByType, m)
+		s.fireBinding(ctx, b, hookEvent, goalID, projectID, title, status, createdByType, m)
 	}
 }
 
@@ -887,16 +887,16 @@ func topicToHookEvent(topic string) string {
 }
 
 // goalRow loads the display fields the stdin payload needs (title/domain).
-func (s *HookService) goalRow(ctx context.Context, goalID string) (title, domainID, status, createdByType string, err error) {
+func (s *HookService) goalRow(ctx context.Context, goalID string) (title, projectID, status, createdByType string, err error) {
 	err = s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(title,''), COALESCE(domain_id,''), COALESCE(status,''), COALESCE(created_by_type,'') FROM goal WHERE id=?`,
-		goalID).Scan(&title, &domainID, &status, &createdByType)
+		`SELECT COALESCE(title,''), COALESCE(project_id,''), COALESCE(status,''), COALESCE(created_by_type,'') FROM goal WHERE id=?`,
+		goalID).Scan(&title, &projectID, &status, &createdByType)
 	return
 }
 
 // fireBinding runs (or skips) one binding for one event, recording a
 // hook_run either way.
-func (s *HookService) fireBinding(ctx context.Context, b HookBinding, hookEvent, goalID, domainID, title, goalStatus, createdByType string, busPayload map[string]any) {
+func (s *HookService) fireBinding(ctx context.Context, b HookBinding, hookEvent, goalID, projectID, title, goalStatus, createdByType string, busPayload map[string]any) {
 	runID := newID()
 	hook, err := s.Get(ctx, b.HookID)
 	if err != nil {
@@ -918,7 +918,7 @@ func (s *HookService) fireBinding(ctx context.Context, b HookBinding, hookEvent,
 	}
 	// Run-time params: binding overrides shallow-merged over hook defaults.
 	merged := mergeHookParams(hook.Params, b.Params)
-	payload := s.buildPayload(hookEvent, goalID, title, domainID, createdByType, busPayload, merged)
+	payload := s.buildPayload(hookEvent, goalID, title, projectID, createdByType, busPayload, merged)
 	rec := &runRecord{ID: runID, Hook: hook, BindingID: b.ID, GoalID: goalID, Event: hookEvent, StartedAt: now()}
 	if err := s.insertRunningRun(ctx, rec); err != nil {
 		logging.Errorf("hooks: insert run %s: %v", runID, err)
@@ -938,16 +938,16 @@ func (s *HookService) fireBinding(ctx context.Context, b HookBinding, hookEvent,
 
 // buildPayload assembles the stdin JSON contract (spec §2): a fixed envelope
 // plus the event-specific fields forwarded from the bus payload. The existing
-// topic payloads are untouched — this layer adds title/domain_id/timestamp.
+// topic payloads are untouched — this layer adds title/project_id/timestamp.
 // merged params (if any) ride along as a top-level "params" object.
-func (s *HookService) buildPayload(hookEvent, goalID, title, domainID, createdByType string, m map[string]any, params map[string]string) map[string]any {
+func (s *HookService) buildPayload(hookEvent, goalID, title, projectID, createdByType string, m map[string]any, params map[string]string) map[string]any {
 	p := map[string]any{
 		"platform":        "workloop",
 		"hook_schema":     1,
 		"hook_event_name": hookEvent,
 		"goal_id":         goalID,
 		"title":           title,
-		"domain_id":       domainID,
+		"project_id":       projectID,
 		"timestamp":       now(),
 	}
 	if len(params) > 0 {
@@ -1083,7 +1083,7 @@ func (s *HookService) executeScript(ctx context.Context, hook *Hook, runID, hook
 	}
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = hookEnv(hookEvent, runID, hook, payload["goal_id"], payload["domain_id"], params)
+	cmd.Env = hookEnv(hookEvent, runID, hook, payload["goal_id"], payload["project_id"], params)
 	cmd.Stdin = bytes.NewReader(payloadJSON)
 	out := newTailWriter(hookMaxOutput)
 	cmd.Stdout = out
@@ -1134,13 +1134,13 @@ func (s *HookService) executeScript(ctx context.Context, hook *Hook, runID, hook
 // and must not impersonate a run identity. Params reach the script three
 // ways: the whole merged set as JSON (WORKLOOP_HOOK_PARAMS), each key
 // flattened (WORKLOOP_PARAM_<KEY>), and inside the stdin payload.
-func hookEnv(hookEvent, runID string, hook *Hook, goalID, domainID any, params map[string]string) []string {
+func hookEnv(hookEvent, runID string, hook *Hook, goalID, projectID any, params map[string]string) []string {
 	env := []string{
 		"WORKLOOP_HOOK_EVENT=" + hookEvent,
 		"WORKLOOP_HOOK_RUN_ID=" + runID,
 		"WORKLOOP_HOOK_NAME=" + hook.Name,
 		"WORKLOOP_HOOK_GOAL_ID=" + stringOf(goalID),
-		"WORKLOOP_DOMAIN_ID=" + stringOf(domainID),
+		"WORKLOOP_DOMAIN_ID=" + stringOf(projectID),
 	}
 	if len(params) > 0 {
 		env = append(env, "WORKLOOP_HOOK_PARAMS="+encodeParams(params))
@@ -1229,7 +1229,7 @@ func (s *HookService) TestHook(ctx context.Context, hookID, event string) (*Hook
 		"hook_event_name": event,
 		"goal_id":         "test-goal",
 		"title":           "Hook test run (synthetic payload)",
-		"domain_id":       "",
+		"project_id":       "",
 		"status":          "done",
 		"summary":         "synthetic payload generated by POST /hooks/{id}/test",
 		"created_by_type": "human",

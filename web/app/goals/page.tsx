@@ -103,7 +103,7 @@ function GoalsPageInner() {
     agents?.find((a) => a.id === aid)?.name ?? (aid ? (agents ? "已删除智能体" : aid) : "");
   const squadName = (sid: string) => squads?.find((s) => s.id === sid)?.name ?? sid;
 
-  const projectGoals = goals?.filter((g) => !projectId || g.domain_id === projectId) ?? [];
+  const projectGoals = goals?.filter((g) => !projectId || g.project_id === projectId) ?? [];
   const filtered = projectGoals.filter((g) => filter === "all" || g.status === filter);
 
   // 多选批量操作（决策 7-6）：Set<goal id>，跨 tab 切换持久（Gmail 式），
@@ -268,7 +268,7 @@ function GoalsPageInner() {
                   <p className="mt-1.5 text-xs text-purple-300 line-clamp-1">{g.review_request}</p>
                 )}
                 <div className="mt-1.5 text-[11px] text-ink-3">
-                  {(domains ?? []).find((d) => d.id === g.domain_id)?.name || "未归属项目"}
+                  {(domains ?? []).find((d) => d.id === g.project_id)?.name || "未归属项目"}
                 </div>
                 {/* 元信息：谁在干 / 负责人 · 时间 */}
                 <div className="mt-3 flex items-center gap-x-4 gap-y-1 flex-wrap text-xs text-ink-3">

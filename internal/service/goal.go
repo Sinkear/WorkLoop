@@ -26,7 +26,7 @@ type Goal struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	Description  string `json:"description"`
-	DomainID     string `json:"domain_id"`     // owning domain (required for agent/squad goals — v2)
+	ProjectID     string `json:"project_id"`     // owning domain (required for agent/squad goals — v2)
 	AssigneeType string `json:"assignee_type"` // agent | squad | human
 	AssigneeID   string `json:"assignee_id"`
 	Status       string `json:"status"` // backlog|active|done|failed|review|cancelled
@@ -292,13 +292,13 @@ func (s *GoalService) SetRSI(r *RSIService) { s.rsi = r }
 // legacy/garbage data all fall back to hitl. The read happens inline on the
 // same DB handle as the create, so no extra connection or transaction is
 // involved. Explicit task-level categories never reach this helper.
-func (s *GoalService) inheritAcceptanceCategory(ctx context.Context, domainID string) string {
-	if domainID == "" {
+func (s *GoalService) inheritAcceptanceCategory(ctx context.Context, projectID string) string {
+	if projectID == "" {
 		return "hitl"
 	}
 	var level string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT acceptance_level FROM domain WHERE id=?`, domainID).Scan(&level); err != nil {
+		`SELECT acceptance_level FROM domain WHERE id=?`, projectID).Scan(&level); err != nil {
 		// A missing domain is validated separately (mustExist) for agent/squad
 		// goals and is optional for human goals; either way a failed read must
 		// not change the platform default.
@@ -349,7 +349,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 	// rather than silently overridden. An agreeing value is still accepted so
 	// old clients keep working. A project left unset ("") behaves as hitl —
 	// the human checkpoint is the safe default.
-	level, domainFound, err := effectiveDomainLevel(ctx, s.st.DB(), g.DomainID)
+	level, domainFound, err := effectiveDomainLevel(ctx, s.st.DB(), g.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -398,10 +398,10 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 	// the worktree and execution config (DESIGN.md §2). Human/backlog goals
 	// may be domain-less.
 	if g.AssigneeType != "human" {
-		if g.DomainID == "" {
-			return nil, NewFieldRequiredError("domain_id")
+		if g.ProjectID == "" {
+			return nil, NewFieldRequiredError("project_id")
 		}
-		if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, g.DomainID, "domain"); err != nil {
+		if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, g.ProjectID, "domain"); err != nil {
 			return nil, err
 		}
 	}
@@ -500,7 +500,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 				// squad republishes. Drop the default instead (auto-decompose)
 				// — same degradation the schedule firer uses — and say so.
 				logging.Warnf("goal: hootl project %s cannot use squad %s's gate-bearing default workflow %s — creating without a workflow",
-					g.DomainID, g.AssigneeID, g.BlueprintVersionID)
+					g.ProjectID, g.AssigneeID, g.BlueprintVersionID)
 				g.BlueprintVersionID = ""
 				// No pin, no subject to optimise: train without a workflow
 				// would open an RSI session that never sees a spec.
@@ -538,7 +538,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 		if g.AssigneeType != "squad" || g.AssigneeID == "" || g.BlueprintVersionID == "" {
 			return nil, NewValidationError("a Loop task needs a squad and a pinned workflow — select the squad's workflow before starting a training round")
 		}
-		status, version, err := loopSuiteForWorkflow(ctx, s.st.DB(), g.AssigneeID, g.DomainID, g.BlueprintVersionID)
+		status, version, err := loopSuiteForWorkflow(ctx, s.st.DB(), g.AssigneeID, g.ProjectID, g.BlueprintVersionID)
 		if err != nil {
 			return nil, err
 		}
@@ -570,14 +570,14 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 	}
 	defer tx.Rollback()
 
-	var domainID any
-	if g.DomainID != "" {
-		domainID = g.DomainID
+	var projectID any
+	if g.ProjectID != "" {
+		projectID = g.ProjectID
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,source_ref,connection_id,execution_mode,content_capture,budget_usd,sample_rate,iteration_focus,blueprint_version_id,execution_context)
+		`INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,source_ref,connection_id,execution_mode,content_capture,budget_usd,sample_rate,iteration_focus,blueprint_version_id,execution_context)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		g.ID, g.Title, g.Description, domainID, g.AssigneeType, g.AssigneeID, g.Status, g.Category, g.HandoffNote, g.CreatedByType, g.CreatedByID, g.CreatedAt, g.SourceRef, g.ConnectionID, g.ExecutionMode, g.ContentCapture, g.BudgetUSD, g.SampleRate, g.IterationFocus, g.BlueprintVersionID, g.ExecutionContext); err != nil {
+		g.ID, g.Title, g.Description, projectID, g.AssigneeType, g.AssigneeID, g.Status, g.Category, g.HandoffNote, g.CreatedByType, g.CreatedByID, g.CreatedAt, g.SourceRef, g.ConnectionID, g.ExecutionMode, g.ContentCapture, g.BudgetUSD, g.SampleRate, g.IterationFocus, g.BlueprintVersionID, g.ExecutionContext); err != nil {
 		return nil, fmt.Errorf("insert goal: %w", err)
 	}
 	// The creation activity carries the category: the UI timeline reads this
@@ -685,7 +685,7 @@ func (s *GoalService) Create(ctx context.Context, g Goal) (*Goal, error) {
 
 func (s *GoalService) List(ctx context.Context) ([]Goal, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
+		`SELECT g.id,g.title,g.description,g.project_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
 		        (SELECT r.agent_id FROM run r WHERE r.goal_id = g.id AND r.status IN ('running','queued') ORDER BY r.created_at DESC LIMIT 1),
 		        CASE WHEN g.status != 'review' THEN ''
 		     WHEN (SELECT COUNT(*) FROM run r WHERE r.goal_id=g.id AND r.role='review' AND r.status IN ('queued','running')) = 0 THEN 'awaiting_approval'
@@ -702,11 +702,11 @@ func (s *GoalService) List(ctx context.Context) ([]Goal, error) {
 	out := []Goal{}
 	for rows.Next() {
 		var g Goal
-		var domainID, currentAgent sql.NullString
-		if err := rows.Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion); err != nil {
+		var projectID, currentAgent sql.NullString
+		if err := rows.Scan(&g.ID, &g.Title, &g.Description, &projectID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion); err != nil {
 			return nil, err
 		}
-		g.DomainID = domainID.String
+		g.ProjectID = projectID.String
 		g.CurrentAgentID = currentAgent.String
 		out = append(out, g)
 	}
@@ -857,9 +857,9 @@ func (s *GoalService) Timeline(ctx context.Context, goalID string) ([]TimelineIt
 
 func (s *GoalService) Get(ctx context.Context, id string) (*Goal, error) {
 	var g Goal
-	var domainID, currentAgent sql.NullString
+	var projectID, currentAgent sql.NullString
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT g.id,g.title,g.description,g.domain_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
+		`SELECT g.id,g.title,g.description,g.project_id,g.assignee_type,g.assignee_id,g.status,g.category,g.handoff_note,g.review_request,g.human_iterations,g.created_by_type,g.created_by_id,g.created_at,g.source_ref,g.connection_id,g.attention,g.execution_mode,g.content_capture,g.budget_usd,g.sample_rate,g.iteration_focus,g.blueprint_version_id,g.execution_context,
 		        (SELECT r.agent_id FROM run r WHERE r.goal_id = g.id AND r.status IN ('running','queued') ORDER BY r.created_at DESC LIMIT 1),
 		        CASE WHEN g.status != 'review' THEN ''
 		     WHEN (SELECT COUNT(*) FROM run r WHERE r.goal_id=g.id AND r.role='review' AND r.status IN ('queued','running')) = 0 THEN 'awaiting_approval'
@@ -869,14 +869,14 @@ func (s *GoalService) Get(ctx context.Context, id string) (*Goal, error) {
 		        COALESCE((SELECT b.name FROM blueprint_version bv JOIN blueprint b ON b.id=bv.blueprint_id WHERE bv.id=g.blueprint_version_id),''),
 		        COALESCE((SELECT bv.version FROM blueprint_version bv WHERE bv.id=g.blueprint_version_id),0)
 		 FROM goal g WHERE g.id=?`, id).
-		Scan(&g.ID, &g.Title, &g.Description, &domainID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion)
+		Scan(&g.ID, &g.Title, &g.Description, &projectID, &g.AssigneeType, &g.AssigneeID, &g.Status, &g.Category, &g.HandoffNote, &g.ReviewRequest, &g.HumanIterations, &g.CreatedByType, &g.CreatedByID, &g.CreatedAt, &g.SourceRef, &g.ConnectionID, &g.Attention, &g.ExecutionMode, &g.ContentCapture, &g.BudgetUSD, &g.SampleRate, &g.IterationFocus, &g.BlueprintVersionID, &g.ExecutionContext, &currentAgent, &g.ReviewPhase, &g.BlueprintID, &g.BlueprintName, &g.BlueprintVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	g.DomainID = domainID.String
+	g.ProjectID = projectID.String
 	g.CurrentAgentID = currentAgent.String
 	return &g, nil
 }
@@ -930,7 +930,7 @@ func (s *GoalService) Assign(ctx context.Context, goalID, assigneeType, assignee
 	// owns the worktree. Assigning a domain-less goal to an agent would
 	// produce a run with no worktree and no deliver (the scratch-dir dead
 	// path).
-	if assigneeType != "human" && g.DomainID == "" {
+	if assigneeType != "human" && g.ProjectID == "" {
 		return nil, NewValidationError("cannot assign to agent/squad: the goal has no domain (attach a domain first)")
 	}
 
@@ -1404,10 +1404,10 @@ func (s *GoalService) Delete(ctx context.Context, goalID string) error {
 	// rows. The deleted event carries these so the daemon can clean the goal's
 	// git branch (决策 7-4) and scratch dir — by the time the handler runs the
 	// rows are gone. git_url/git_credentials feed the remote branch delete.
-	var goalTitle, domainID, domainType, domainName, gitURL, gitCredentials string
+	var goalTitle, projectID, domainType, domainName, gitURL, gitCredentials string
 	_ = s.st.DB().QueryRowContext(ctx,
-		`SELECT g.title, d.id, COALESCE(d.type,''), COALESCE(d.name,''), COALESCE(d.git_url,''), COALESCE(d.git_credentials,'') FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).
-		Scan(&goalTitle, &domainID, &domainType, &domainName, &gitURL, &gitCredentials)
+		`SELECT g.title, d.id, COALESCE(d.type,''), COALESCE(d.name,''), COALESCE(d.git_url,''), COALESCE(d.git_credentials,'') FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).
+		Scan(&goalTitle, &projectID, &domainType, &domainName, &gitURL, &gitCredentials)
 	runningRows, err := s.st.DB().QueryContext(ctx,
 		`SELECT id FROM run WHERE goal_id=? AND status='running'`, goalID)
 	if err != nil {
@@ -1459,7 +1459,7 @@ func (s *GoalService) Delete(ctx context.Context, goalID string) error {
 	s.bus.Publish(ctx, events.Event{Topic: "goal:deleted", Payload: map[string]any{
 		"goal_id": goalID, "run_ids": runningRunIDs,
 		"goal_title": goalTitle,
-		"domain_id":  domainID, "domain_type": domainType, "domain_name": domainName,
+		"project_id":  projectID, "domain_type": domainType, "domain_name": domainName,
 		"git_url": gitURL, "git_credentials": gitCredentials,
 	}})
 	return nil
@@ -2601,7 +2601,7 @@ func (s *GoalService) ResolveReview(ctx context.Context, goalID, runID, decision
 // platform uses to act on it). ok=false when the goal is not issue-sourced.
 func (s *GoalService) IssueSource(ctx context.Context, goalID string) (ref, token string, ok bool, err error) {
 	err = s.st.DB().QueryRowContext(ctx,
-		`SELECT g.source_ref, d.git_credentials FROM goal g JOIN domain d ON d.id=g.domain_id WHERE g.id=?`, goalID).
+		`SELECT g.source_ref, d.git_credentials FROM goal g JOIN domain d ON d.id=g.project_id WHERE g.id=?`, goalID).
 		Scan(&ref, &token)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -3860,16 +3860,16 @@ func mustExist(ctx context.Context, st *store.Store, query, id, label string) er
 // workflow. The exact pinned version wins, but a frozen suite from an earlier
 // version of the same workflow also counts: it supplies the baseline that a
 // newer round measures against. Drafts never satisfy the Loop guard.
-func loopSuiteForWorkflow(ctx context.Context, db *sql.DB, squadID, domainID, blueprintVersionID string) (status string, version int, err error) {
+func loopSuiteForWorkflow(ctx context.Context, db *sql.DB, squadID, projectID, blueprintVersionID string) (status string, version int, err error) {
 	err = db.QueryRowContext(ctx,
 		`SELECT s.status, s.version
 		   FROM eval_suite s
 		   JOIN blueprint_version pv ON pv.blueprint_id = s.blueprint_id
-		  WHERE s.squad_id = ? AND s.domain_id = ? AND pv.id = ?
+		  WHERE s.squad_id = ? AND s.project_id = ? AND pv.id = ?
 		  ORDER BY CASE s.status WHEN 'frozen' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END,
 		           CASE WHEN s.blueprint_version_id = ? THEN 0 ELSE 1 END,
 		           s.version DESC
-		  LIMIT 1`, squadID, domainID, blueprintVersionID, blueprintVersionID).
+		  LIMIT 1`, squadID, projectID, blueprintVersionID, blueprintVersionID).
 		Scan(&status, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil

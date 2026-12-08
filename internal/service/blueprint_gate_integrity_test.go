@@ -134,7 +134,7 @@ func TestReviveFailedGateReholdsInsteadOfRun(t *testing.T) {
 	domID := seedDomain(t, st)
 	v := seedPublishedContent(t, bs, "gate-bp", gateJSON(worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "gate goal", Description: "d", DomainID: domID,
+		Title: "gate goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -233,7 +233,7 @@ func TestResolveBlueprintGateRefusesPreHoldDecision(t *testing.T) {
 	domID := seedDomain(t, st)
 	v := seedPublishedContent(t, bs, "gate-bp", gateJSON(worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "pre-hold goal", Description: "d", DomainID: domID,
+		Title: "pre-hold goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})

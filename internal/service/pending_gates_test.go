@@ -12,7 +12,7 @@ import (
 func TestPendingGatesSkipsTerminalGoalsAndCancelClearsGate(t *testing.T) {
 	ctx := context.Background()
 	gs, _, _, st := newTestCluster(t)
-	domainID := seedDomain(t, st)
+	projectID := seedDomain(t, st)
 
 	content := gateJSON("a1")
 	mustExec(t, st, `INSERT INTO blueprint (id,name,created_at) VALUES (?,?,?)`,
@@ -22,8 +22,8 @@ func TestPendingGatesSkipsTerminalGoalsAndCancelClearsGate(t *testing.T) {
 
 	addGoal := func(id, status, held string) {
 		t.Helper()
-		mustExec(t, st, `INSERT INTO goal (id,title,domain_id,status,assignee_type,created_at,blueprint_version_id) VALUES (?,?,?,?,'agent',?,?)`,
-			id, "goal-"+id, domainID, status, now(), "bv-pending")
+		mustExec(t, st, `INSERT INTO goal (id,title,project_id,status,assignee_type,created_at,blueprint_version_id) VALUES (?,?,?,?,'agent',?,?)`,
+			id, "goal-"+id, projectID, status, now(), "bv-pending")
 		mustExec(t, st, `INSERT INTO blueprint_node (id,goal_id,node_key,node_type,state,resolved_config,created_at) VALUES (?,?,?,?,?,?,?)`,
 			"bn-"+id, id, "n_gate", "gate", "running",
 			`{"held_since":"`+held+`","timeout_after":"24h"}`, now())

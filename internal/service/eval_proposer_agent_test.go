@@ -84,7 +84,7 @@ func TestProposalCannotTargetADraftSuite(t *testing.T) {
 	worker := seedAgent(t, st, "worker")
 	dom := seedLevelDomain(t, st, "p-propose", AcceptanceHITL)
 	v := seedPublishedBlueprint(t, bs, worker, "demo", "brief")
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintVersionID: v.ID})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintVersionID: v.ID})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}

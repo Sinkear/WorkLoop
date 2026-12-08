@@ -36,7 +36,7 @@ func machineRunWorkdir(runID string) string {
 // ensureBareRepo clones the domain repo ONCE per machine (bare, mirrors
 // remote branches into refs/remotes/origin/*) and fetches fresh state.
 func ensureBareRepo(ctx context.Context, p link.RunDispatchParams) (string, error) {
-	repo := paths.RepoDir(p.DomainID)
+	repo := paths.RepoDir(p.ProjectID)
 	url := gitutil.CloneURL(p.GitURL, p.GitCredentials)
 	// Existence alone is not "cloned": a half-written dir from a crashed
 	// clone would pass os.Stat and then fail every fetch. A git repo has a

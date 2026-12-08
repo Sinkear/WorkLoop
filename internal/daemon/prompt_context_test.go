@@ -39,7 +39,7 @@ func seedCtx(t *testing.T) (*Daemon, *store.Store, string, string) {
 	}
 	gs := service.NewGoalService(st, events.NewBus())
 	gs.SetRunService(service.NewRunService(st, events.NewBus()))
-	g, err := gs.Create(context.Background(), service.Goal{Title: "g", Description: "desc", AssigneeType: "agent", AssigneeID: agentB.ID, Status: "active", DomainID: dom.ID})
+	g, err := gs.Create(context.Background(), service.Goal{Title: "g", Description: "desc", AssigneeType: "agent", AssigneeID: agentB.ID, Status: "active", ProjectID: dom.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

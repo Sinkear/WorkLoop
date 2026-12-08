@@ -38,7 +38,7 @@ func TestClaimSerializesMutatingRunsPerAgent(t *testing.T) {
 	gs, rs, _, st := newTestCluster(t)
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 1)
-	g, err := gs.Create(ctx, Goal{Title: "serialize", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "serialize", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestClaimAllowsParallelMutatingRunsWithMaxConcurrent(t *testing.T) {
 	gs, rs, _, st := newTestCluster(t)
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 2)
-	g, err := gs.Create(ctx, Goal{Title: "parallel", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "parallel", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestMentionDedupeSkipsRedundantConsult(t *testing.T) {
 	agentA := seedExecutorAgent(t, st, "A", 1)
 	other := seedExecutorAgent(t, st, "B", 1)
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "dedupe", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "dedupe", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestMentionDedupeSkipsRedundantConsult(t *testing.T) {
 
 	// Same mention on an agent with NO live run dispatches normally. Use a
 	// second goal so agentA's finished-run history does not confuse the check.
-	g2, err := gs.Create(ctx, Goal{Title: "dedupe2", AssigneeType: "agent", AssigneeID: other, Status: "active", DomainID: domID})
+	g2, err := gs.Create(ctx, Goal{Title: "dedupe2", AssigneeType: "agent", AssigneeID: other, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create second goal: %v", err)
 	}

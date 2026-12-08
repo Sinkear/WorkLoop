@@ -181,13 +181,13 @@ func (s *RSIService) Analyze(ctx context.Context, sessionID string) error {
 	// a delta compares the same workflow's topology across projects. An
 	// auto-decomposed session has no workflow, so its cohort stays the project
 	// — grouping those by squad would compare unrelated shapes.
-	var squadID, workflowID, domainID string
+	var squadID, workflowID, projectID string
 	_ = tx.QueryRowContext(ctx,
-		`SELECT `+squadSnapshotSQL+`, `+workflowSnapshotSQL+`, COALESCE(g.domain_id,'')
+		`SELECT `+squadSnapshotSQL+`, `+workflowSnapshotSQL+`, COALESCE(g.project_id,'')
 		 FROM training_session ts JOIN goal g ON g.id=ts.goal_id
 		 LEFT JOIN blueprint_version gbv ON gbv.id=g.blueprint_version_id
-		 WHERE ts.id=?`, sessionID).Scan(&squadID, &workflowID, &domainID)
-	scope, scopeArgs := roundScope(squadID, workflowID, domainID)
+		 WHERE ts.id=?`, sessionID).Scan(&squadID, &workflowID, &projectID)
+	scope, scopeArgs := roundScope(squadID, workflowID, projectID)
 	var prevNo, sessionRounds int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(r.round_no),0) FROM rsi_round r
@@ -302,13 +302,13 @@ func (s *RSIService) goalIterationFocus(ctx context.Context, goalID string) stri
 // the run used a workflow; the project when it auto-decomposed. Historical
 // rounds keep the round_no assigned under the old per-domain rule — a
 // renumbering would silently rewrite history the review already showed.
-func roundScope(squadID, workflowID, domainID string) (string, []any) {
+func roundScope(squadID, workflowID, projectID string) (string, []any) {
 	if workflowID != "" {
 		return squadSnapshotSQL + `=? AND ` + workflowSnapshotSQL + `=?`,
 			[]any{squadID, workflowID}
 	}
-	return `COALESCE(g.domain_id,'')=? AND ` + workflowSnapshotSQL + `=''`,
-		[]any{domainID}
+	return `COALESCE(g.project_id,'')=? AND ` + workflowSnapshotSQL + `=''`,
+		[]any{projectID}
 }
 
 func computeRoundDelta(prev, cur map[string]any) map[string]any {
@@ -887,8 +887,8 @@ func (s *RSIService) baseline(ctx context.Context, sessionID string) map[string]
 		 JOIN training_session ts ON ts.id=rp.session_id
 		 JOIN goal g ON g.id=ts.goal_id
 		 WHERE rp.status='ready' AND rp.session_id!=?
-		   AND COALESCE(g.domain_id,'')=(
-		     SELECT COALESCE(g2.domain_id,'') FROM training_session t2 JOIN goal g2 ON g2.id=t2.goal_id WHERE t2.id=?)
+		   AND COALESCE(g.project_id,'')=(
+		     SELECT COALESCE(g2.project_id,'') FROM training_session t2 JOIN goal g2 ON g2.id=t2.goal_id WHERE t2.id=?)
 		 ORDER BY rp.created_at DESC LIMIT 20`, sessionID, sessionID)
 	if err != nil {
 		return map[string]any{}

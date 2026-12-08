@@ -132,7 +132,7 @@ func (s *EvalService) RejudgeSuite(ctx context.Context, suiteID, versionID strin
 	if err != nil {
 		return nil, 0, err
 	}
-	ctx = WithEvalDomain(ctx, su.DomainID)
+	ctx = WithEvalDomain(ctx, su.ProjectID)
 	ctx = WithIterationFocus(ctx, s.currentIterationFocus(ctx, su))
 	if su.Status != SuiteFrozen {
 		return nil, 0, NewValidationError("only a frozen case set has recorded evidence to re-judge")
@@ -161,7 +161,7 @@ func (s *EvalService) RejudgeSuite(ctx context.Context, suiteID, versionID strin
 		if err != nil {
 			return nil, 0, err
 		}
-		newV, err := judge.JudgeCase(WithEvalDomain(ctx, su.DomainID), in, out.Artifact, c.Points)
+		newV, err := judge.JudgeCase(WithEvalDomain(ctx, su.ProjectID), in, out.Artifact, c.Points)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -187,7 +187,7 @@ func (s *EvalService) RejudgeSuite(ctx context.Context, suiteID, versionID strin
 // WorkflowRequest is what the platform asks a runner to execute. It carries no
 // rubric: the executor sees the task and the attachments, never the grading.
 type WorkflowRequest struct {
-	DomainID           string
+	ProjectID           string
 	BlueprintVersionID string
 	Title              string
 	Prompt             string
@@ -231,14 +231,14 @@ type EvalRuntime struct {
 // LiveExecutor adapts a WorkflowRunner to the CaseExecutor contract.
 type LiveExecutor struct {
 	Runner      WorkflowRunner
-	DomainID    string
+	ProjectID    string
 	BudgetUSD   float64
 	TitlePrefix string
 	Now         func() time.Time
 }
 
-func NewLiveExecutor(runner WorkflowRunner, domainID string, budgetUSD float64) *LiveExecutor {
-	return &LiveExecutor{Runner: runner, DomainID: domainID, BudgetUSD: budgetUSD, TitlePrefix: "rsi: ", Now: time.Now}
+func NewLiveExecutor(runner WorkflowRunner, projectID string, budgetUSD float64) *LiveExecutor {
+	return &LiveExecutor{Runner: runner, ProjectID: projectID, BudgetUSD: budgetUSD, TitlePrefix: "rsi: ", Now: time.Now}
 }
 
 func (e *LiveExecutor) RunCase(ctx context.Context, in CaseInput) (CaseOutput, error) {
@@ -246,7 +246,7 @@ func (e *LiveExecutor) RunCase(ctx context.Context, in CaseInput) (CaseOutput, e
 	// project, and one executor serves many suites). A per-call stamp beats a
 	// mutable field: SetDomain on a shared executor is a data race across
 	// concurrent round/validate requests.
-	domain := e.DomainID
+	domain := e.ProjectID
 	if d := EvalDomainFrom(ctx); d != "" {
 		domain = d
 	}
@@ -264,7 +264,7 @@ func (e *LiveExecutor) RunCase(ctx context.Context, in CaseInput) (CaseOutput, e
 		title += " (degraded probe)"
 	}
 	req := WorkflowRequest{
-		DomainID:           domain,
+		ProjectID:           domain,
 		BlueprintVersionID: in.BlueprintVersionID,
 		Title:              title,
 		Prompt:             in.Prompt,
@@ -347,7 +347,7 @@ func (r *GoalWorkflowRunner) RunWorkflow(ctx context.Context, req WorkflowReques
 	goal, err := r.Goals.Create(ctx, Goal{
 		Title:              req.Title,
 		Description:        description,
-		DomainID:           req.DomainID,
+		ProjectID:           req.ProjectID,
 		BlueprintVersionID: req.BlueprintVersionID,
 		AssigneeType:       r.AssigneeType,
 		AssigneeID:         r.AssigneeID,

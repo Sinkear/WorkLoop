@@ -20,7 +20,7 @@ func TestCreateWritesAssignmentComment(t *testing.T) {
 	g, err := gs.Create(ctx, Goal{
 		Title:         "add string utils",
 		Description:   "作为 dev-team leader：给 test-repo 添加 string_utils.py + 对应测试",
-		DomainID:      domID,
+		ProjectID:      domID,
 		AssigneeType:  "agent",
 		AssigneeID:    agentA,
 		Status:        "active",
@@ -69,7 +69,7 @@ func TestCreateCommentDoesNotDispatchMentions(t *testing.T) {
 	g, err := gs.Create(ctx, Goal{
 		Title:        "work with review",
 		Description:  "做完后把审查交给 [@reviewer](mention://agent/" + agentB + ")",
-		DomainID:     domID,
+		ProjectID:     domID,
 		AssigneeType: "agent",
 		AssigneeID:   agentA,
 		Status:       "active",
@@ -119,7 +119,7 @@ func TestCreateCommentWithTitleOnly(t *testing.T) {
 
 	g, err := gs.Create(ctx, Goal{
 		Title:        "just a title",
-		DomainID:     domID,
+		ProjectID:     domID,
 		AssigneeType: "agent",
 		AssigneeID:   agentA,
 		Status:       "active",
@@ -150,7 +150,7 @@ func TestCreateNoDispatchIsPureComment(t *testing.T) {
 	agentB := seedAgent(t, st, "other")
 	domID := seedDomain(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 
 	// The OWNER posts a pure comment carrying a mention URI.
 	if _, err := cs.CreateNoDispatch(ctx, Comment{
@@ -204,7 +204,7 @@ func TestAgentCommentAutoThreadsToTrigger(t *testing.T) {
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	enqueueFirst(t, rs, g)
 
 	trigger, err := cs.Create(ctx, Comment{GoalID: g.ID, AuthorType: "human", AuthorID: "ui", Content: "[@B](mention://agent/" + agentB + ") 请审查"})

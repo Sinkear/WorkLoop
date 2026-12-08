@@ -38,7 +38,7 @@ func newRSITestEnv(t *testing.T) (*store.Store, *GoalService, *RSIService) {
 
 func mkRSIGoal(t *testing.T, gsvc *GoalService, title, mode string) *Goal {
 	t.Helper()
-	g, err := gsvc.Create(context.Background(), Goal{ID: newID(), Title: title, Status: "active", DomainID: "dom-1",
+	g, err := gsvc.Create(context.Background(), Goal{ID: newID(), Title: title, Status: "active", ProjectID: "dom-1",
 		AssigneeType: "agent", AssigneeID: "ag-1", ExecutionMode: mode,
 		ContentCapture: "redacted", SampleRate: 1, BudgetUSD: 2})
 	if err != nil {

@@ -64,7 +64,7 @@ ValidateAgainstAcceptance(spec, acceptanceLevel) []string
 1. **goal 绑定版本时**（`GoalService.Create`）：挡「hootl 项目钉了含 gate 的版本」，让 goal 根本建不出来；
 2. **激活/编译时**（`compileBlueprintTx`，覆盖 Activate 与 active 创建）：挡「先建成 hitl、之后项目翻成 hootl」的竞态与历史数据。
 
-> **P0 实现偏离（已定，代码为准）**：原计划第 1 处是「发布/写版本」（`validateContent` 之后），但 `blueprint` 表没有 `domain_id` 列（`internal/store/store.go:234-244`，蓝图归 squad 所有）——发布期无法知道蓝图会被哪个项目使用，那条检查在 owner 模型下没有定义。故 V7 落在上述两个**可判定点**；发布期只保留 V1–V6。
+> **P0 实现偏离（已定，代码为准）**：原计划第 1 处是「发布/写版本」（`validateContent` 之后），但 `blueprint` 表没有 `project_id` 列（`internal/store/store.go:234-244`，蓝图归 squad 所有）——发布期无法知道蓝图会被哪个项目使用，那条检查在 owner 模型下没有定义。故 V7 落在上述两个**可判定点**；发布期只保留 V1–V6。
 
 错误信息必须带**可执行修复建议**（换蓝图 / 改项目标签 / 去掉 gate 后重新发布），而不是只报 code。
 
@@ -108,7 +108,7 @@ ValidateAgainstAcceptance(spec, acceptanceLevel) []string
 ### 3.1 数据模型（新增 4 表 + 2 处加列）
 
 ```
-eval_suite   id, domain_id, squad_id, blueprint_id?, version, source(conversation|history),
+eval_suite   id, project_id, squad_id, blueprint_id?, version, source(conversation|history),
              status(draft|frozen|retired), case_count, content_hash, created_at, frozen_at
 eval_case    id, suite_id, title, prompt, attachments_json, domain_tags_json,
              smoke(0/1), holdout(0/1), status(draft|validated|rejected),
@@ -118,7 +118,7 @@ eval_point   id, case_id, kind(functional|constraint|efficiency), text,
 eval_run     id, suite_id, case_id, blueprint_version_id, phase(smoke|full),
              repeat_idx, seed, status, cost_ms, cost_usd, result_json, judge_json, created_at
 
-constraint   id, domain_id, text, check_ref, enforced(0/1),
+constraint   id, project_id, text, check_ref, enforced(0/1),
              source(user|system), created_at
 ```
 
@@ -126,7 +126,7 @@ constraint   id, domain_id, text, check_ref, enforced(0/1),
 - `rsi_round`：`suite_version`、`quality_delta_json`、`convergence_state(none|structural|quality|converged)`、`rejected_novel_count`；
 - `training_session`：`eval_suite_id`、`round_no`、`patch_status(none|smoke|full|admitted|rejected)`。
 
-`eval_suite.content_hash` 与 `blueprint_version.content_hash` 同构：冻结后不可改，改 = 新 version。评测集归属小队（`squad_id` 由钉住的工作流派生并校验），`domain_id` 只决定用例在哪里执行；建集时省略 `domain_id` 且小队只有一个项目会自动带入。
+`eval_suite.content_hash` 与 `blueprint_version.content_hash` 同构：冻结后不可改，改 = 新 version。评测集归属小队（`squad_id` 由钉住的工作流派生并校验），`project_id` 只决定用例在哪里执行；建集时省略 `project_id` 且小队只有一个项目会自动带入。
 
 ### 3.2 建集流程（对话式）
 
@@ -241,9 +241,9 @@ escalate = any(unknown) ∨ any(constraint unenforced)
       - 队列隔离扩展到判读 goal（`rsi:judge:` 与 `rsi:training:` 同属二等公民，共享 `rsi.max_training_runs` 上限并让位生产）。
       - 界面：`/training/eval` 增加「让 agent 提案」（冻结套件可用）与三方配置状态；提案结果直接显示预期效果/重测计划。
     - **界面改版（2026-12-03）**：`/training/eval` 从"上下堆叠的单列"改为「左版本列表 + 右版本详情」主从布局；状态统一为描边 Pill（草稿/已冻结/已校验/校验未过），版本列表带选中态与钉住版本摘要；用例改成卡片行（评分点、mandatory、规则引用各自成 chip），被拒用例的 `validation_json` 折进 `<details>`；运行记录改为右对齐成本/时间的表格；训练配置改为三栏（各自显示就绪/缺失原因），接口不可用时显示「—」而不是伪装成 0/3。
-    - **评测集归属与配置（2026-12-04）**：进入 `/training/eval` 默认展示全部小队/版本，不再先选项目；新建套件按「小队 → 本队工作流 → 已发布版本 → 执行项目」组织，`squad_id` 随钉住工作流落库（`domain_id` 可从小队唯一项目自动带入）。「快速配置」允许三角色复用同一 agent，但提供「一键填入三个不同 agent」并在复用或未配齐时给出明确指引；配置即时重建 eval runtime，无需重启。
+    - **评测集归属与配置（2026-12-04）**：进入 `/training/eval` 默认展示全部小队/版本，不再先选项目；新建套件按「小队 → 本队工作流 → 已发布版本 → 执行项目」组织，`squad_id` 随钉住工作流落库（`project_id` 可从小队唯一项目自动带入）。「快速配置」允许三角色复用同一 agent，但提供「一键填入三个不同 agent」并在复用或未配齐时给出明确指引；配置即时重建 eval runtime，无需重启。
     - **Loop 入口守卫 + 迭代侧重 + Agent 出题（2026-12-04）**：
-      - `POST /goals` 新增 transient `require_eval_suite`（不落库）：Loop 任务在解析完小队默认工作流之后，要求同一 `(squad_id, domain_id, blueprint)` 至少存在一套 `frozen` 评测集；没有则 400 并指向「Loop → 评测集」。草稿只能提示先冻结，不能开训练。前端工作流卡把 `squad_id/project/最新已发布版本` 带入新建表单，并在表单顶部先展示评测集前置检查。
+      - `POST /goals` 新增 transient `require_eval_suite`（不落库）：Loop 任务在解析完小队默认工作流之后，要求同一 `(squad_id, project_id, blueprint)` 至少存在一套 `frozen` 评测集；没有则 400 并指向「Loop → 评测集」。草稿只能提示先冻结，不能开训练。前端工作流卡把 `squad_id/project/最新已发布版本` 带入新建表单，并在表单顶部先展示评测集前置检查。
       - 每轮 `goal.iteration_focus` ∈ `balanced|token|tool|speed|pass_rate|quality`（train 默认 `balanced`，infer 拒绝该字段）表示**当前 Loop 轮次方向**，属于轮次而不是评测集：创建 comment 把方向与边界写进 agent 可见指令；执行器、判读器和提案器在轮次相关调用中通过上下文自动继承同一方向，不需要在评测集页重复选择。`/training/lifecycle` 回传用于轮次卡展示，下一轮继承上一轮方向。分析阶段按方向把最能推动该目标的 finding 排在前面（分数不改写），确定性提案转换也随该顺序先生成；方向只改优先级，不放宽 mandatory / judge / 质量门。
       - `POST /eval/suites/{id}/generate-cases`：人只给开发者 `direction`（+可选 `count` 1–12），用例作者复用 proposer agent，读钉住工作流的 spec、开发者方向与现有标题，输出严格 JSON（闭集 rule 引用 + 每 case 至少一个 mandatory functional）。出题不读取 Loop 轮次方向，避免把“这一轮先优化什么”误解成对评测集的额外要求。整批校验失败则整批不落库；成功也只落 `draft`，仍需逐条双向校验与人工冻结。`/training/eval` 增加方向表单、逐条校验与「校验全部草稿」，未配 proposer 时直接给快速配置入口。
       - **训练进度上移（2026-12-04）**：`/training` 的每轮流水线收敛为「评测集 → 发起任务 → 迭代发现 → 采纳 → 下一轮」，不再重复展示与发现阶段同形的「执行进度」卡。`/training/lifecycle` 增补 `sub_goal_total/sub_goal_done/active_runs`，消息中心 `/dashboard` 用它们渲染「训练进度」看板：所有执行中、等待分析、分析中的轮次各一条进度条，按节点验收数推进并直达任务/会话。
@@ -360,7 +360,7 @@ converged ≡
 - `domain.acceptance_level`：`""`=待定/`hitl`/`hootl`（`internal/store/schema.sql`，校验 `internal/service/domain.go:66`）。
 - `goal.category`：默认 `hitl`，注释即“人工检查点 / 无人工评审收尾”。
 - 蓝图节点类型：`task / condition / router / gate / spawn / end`；`gate` 有 `actions` 与 `auto` 逃生口（`SpecGate`，`internal/service/blueprint.go:92-111`）——**仍以人工决策为默认**，故 HOOTL 下整体禁止。
-- 校验：`ValidateSpec` = V1–V5（`internal/service/blueprint.go:309`），V6 是 hash 存储层，接口在 `validateContent:901`。V7 因蓝图无 `domain_id` 而挂在 goal 创建（`pinnedVersionAcceptanceProblem`）与 `compileBlueprintTx` 两处。
+- 校验：`ValidateSpec` = V1–V5（`internal/service/blueprint.go:309`），V6 是 hash 存储层，接口在 `validateContent:901`。V7 因蓝图无 `project_id` 而挂在 goal 创建（`pinnedVersionAcceptanceProblem`）与 `compileBlueprintTx` 两处。
 - 创建：`skills/workloop-chat-create/SKILL.md` 现行“只问缺失字段，一次问全”。
 - 收敛现状：`docs/BLUEPRINT-PROPOSAL.md` §14.1（L0/L1 双层签名）、§14.2（`rsi.max_auto_rounds` 默认 10）、§12.4（3 次同构固化）。
 - 评测集现状：§14.3 方案未实施（`eval_goals` + `mode=eval` 复测 + 集合均值/符号检验）。

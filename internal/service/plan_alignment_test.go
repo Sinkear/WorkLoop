@@ -16,7 +16,7 @@ func TestPlanAlignmentMapsCompiledSpec(t *testing.T) {
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "align-bp", strings.ReplaceAll(bpJSON("align", "second"), "agent:WORKER", "agent:"+worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "align", DomainID: domID, AssigneeType: "agent", AssigneeID: owner,
+		Title: "align", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner,
 		Status: "backlog", Category: "hitl", BlueprintVersionID: v.ID,
 	})
 	if err != nil {
@@ -49,7 +49,7 @@ func TestPlanAlignmentFlagsConsultOnlyExecution(t *testing.T) {
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "incident-bp", strings.ReplaceAll(bpJSON("incident", "second"), "agent:WORKER", "agent:"+owner))
 	g, err := gs.Create(ctx, Goal{
-		Title: "incident", DomainID: domID, AssigneeType: "agent", AssigneeID: owner,
+		Title: "incident", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner,
 		Status: "backlog", Category: "hitl", BlueprintVersionID: v.ID,
 	})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestEnsurePlanMaterializedIsLazyAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "lazy-bp", strings.ReplaceAll(bpJSON("lazy", "second"), "agent:WORKER", "agent:"+owner))
 	g, err := gs.Create(ctx, Goal{
-		Title: "lazy", DomainID: domID, AssigneeType: "agent", AssigneeID: owner,
+		Title: "lazy", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner,
 		Status: "backlog", Category: "hitl", BlueprintVersionID: v.ID,
 	})
 	if err != nil {
@@ -122,7 +122,7 @@ func TestConsultResponseBackfill(t *testing.T) {
 	agent := seedAgent(t, st, "consultee")
 	domID := seedDomain(t, st)
 	ctx := context.Background()
-	g, err := gs.Create(ctx, Goal{Title: "c", DomainID: domID, AssigneeType: "agent", AssigneeID: agent})
+	g, err := gs.Create(ctx, Goal{Title: "c", ProjectID: domID, AssigneeType: "agent", AssigneeID: agent})
 	if err != nil {
 		t.Fatal(err)
 	}

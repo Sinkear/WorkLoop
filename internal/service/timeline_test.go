@@ -19,7 +19,7 @@ func TestTimelineMergesRunsActionsAndDecisions(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestTimelineRunsCarryExecutionWindow(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st) // no gates → completes straight to done
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	r := enqueueFirst(t, rs, g)
 	// Simulate the daemon claiming the run (queued → running sets started_at).
 	if _, err := st.DB().ExecContext(ctx, `UPDATE run SET status='running', started_at=? WHERE id=?`, now(), r.ID); err != nil {
@@ -109,7 +109,7 @@ func TestTimelineRejectCarriesReviewDuration(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 	// Simulate a realistic review wait: backdate the review entry 5 minutes.

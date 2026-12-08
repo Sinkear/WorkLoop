@@ -62,19 +62,19 @@ function Dot({ tone }: { tone: "green" | "amber" | "muted" }) {
 // The delivery log is the ground truth "is it actually connected?" — it works
 // even when the token lacks hook-management permission.
 export function WebhookPanel({
-  domainId,
+  projectId,
   provider,
   repo,
 }: {
-  domainId: string;
+  projectId: string;
   provider: string;
   repo: string;
 }) {
   // Hooks stay unconditional: `repo` is the dialog's live form value and may
   // flip between renders; `enabled` gates the request instead.
-  const q = useDomainWebhook(domainId, !!repo);
-  const register = useRegisterDomainWebhook(domainId);
-  const saveSecret = useSetDomainWebhookSecret(domainId);
+  const q = useDomainWebhook(projectId, !!repo);
+  const register = useRegisterDomainWebhook(projectId);
+  const saveSecret = useSetDomainWebhookSecret(projectId);
   const [origin, setOrigin] = useState("");
   const [copied, setCopied] = useState(false);
   const [registered, setRegistered] = useState(false);

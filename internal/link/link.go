@@ -379,7 +379,7 @@ type RunDispatchParams struct {
 	// branch to the remote as workloop/<branch> (中转, Phase 3).
 	Scratch        bool   `json:"scratch"`
 	DomainName     string `json:"domain_name,omitempty"`
-	DomainID       string `json:"domain_id,omitempty"`
+	ProjectID       string `json:"project_id,omitempty"`
 	GitURL         string `json:"git_url,omitempty"`
 	GitCredentials string `json:"git_credentials,omitempty"`
 	DefaultBranch  string `json:"default_branch,omitempty"`

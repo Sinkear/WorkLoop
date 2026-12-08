@@ -25,7 +25,7 @@ func TestWakeNoteSurvivesReconcile(t *testing.T) {
 	gs, _, _, st := newTestCluster(t)
 	ctx := context.Background()
 	owner := seedAgent(t, st, "owner")
-	g, err := gs.Create(ctx, Goal{Title: "看看README有没有问题", Description: "看看README有没有问题", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "看看README有没有问题", Description: "看看README有没有问题", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestWakeNoteRecoveryAndReadyEnglish(t *testing.T) {
 	gs, _, _, st := newTestCluster(t)
 	ctx := context.Background()
 	owner := seedAgent(t, st, "owner")
-	g, err := gs.Create(ctx, Goal{Title: "Fix the auth flow", Description: "Make login work", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "Fix the auth flow", Description: "Make login work", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ func TestWorkspaceLayering(t *testing.T) {
 		t.Fatalf("create domain: %v", err)
 	}
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at)
 		 VALUES ('goal-ws','跑一条','`+dom.ID+`','squad','sq','active','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatalf("insert goal: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestWorkspaceLayering(t *testing.T) {
 	// Repo projects have no workspace view.
 	repo, _ := NewDomainService(st, events.NewBus()).Create(ctx, Domain{Name: "代码项目", GitURL: "https://github.com/acme/repo.git"})
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at)
 		 VALUES ('goal-repo','改代码','`+repo.ID+`','squad','sq','active','t')`); err != nil {
 		t.Fatal(err)
 	}

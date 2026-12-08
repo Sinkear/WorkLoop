@@ -166,7 +166,7 @@ func BinDir() string { return filepath.Join(Home(), "bin") }
 
 // RepoDir is the machine-side bare repo mirror for a domain. The daemon keeps
 // its own copy under Runs/repos; a remote machine has this one.
-func RepoDir(domainID string) string { return filepath.Join(Home(), "repos", domainID) }
+func RepoDir(projectID string) string { return filepath.Join(Home(), "repos", projectID) }
 
 // HookRuns is the root for hook execution scratch dirs.
 func HookRuns() string { return filepath.Join(Runs(), "hooks") }

@@ -250,14 +250,14 @@ func TestBuildDigestCard(t *testing.T) {
 	// run rows reference agent; agent references runtime — seed both.
 	seedAgentRow(t, ctx, st)
 	// A goal parked in review + one done.
-	reviewing, err := gs.Create(ctx, service.Goal{Title: "待审任务", DomainID: dom.ID, AssigneeType: "human"})
+	reviewing, err := gs.Create(ctx, service.Goal{Title: "待审任务", ProjectID: dom.ID, AssigneeType: "human"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.DB().ExecContext(ctx, `UPDATE goal SET status='review', review_request='merge: 必审' WHERE id=?`, reviewing.ID); err != nil {
 		t.Fatal(err)
 	}
-	done, err := gs.Create(ctx, service.Goal{Title: "昨日完成", DomainID: dom.ID, AssigneeType: "human"})
+	done, err := gs.Create(ctx, service.Goal{Title: "昨日完成", ProjectID: dom.ID, AssigneeType: "human"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func seedStewardRow(t *testing.T, ctx context.Context, st *store.Store) {
 // TestIntakeStewardResolution: the intake pipeline resolves the parser
 // agent via GetSteward (type='steward'), not the old platform.m3 setting.
 // Enqueue must fail when no steward exists (setup hint) and succeed when
-// one does. The run row is platform-level: domain_id is "".
+// one does. The run row is platform-level: project_id is "".
 func TestIntakeStewardResolution(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -380,14 +380,14 @@ func TestIntakeStewardResolution(t *testing.T) {
 		t.Fatalf("steward present must enqueue, got %v", err)
 	}
 
-	// The run row is platform-level: domain_id is "" (not the msgID).
-	var domainID string
+	// The run row is platform-level: project_id is "" (not the msgID).
+	var projectID string
 	if err := st.DB().QueryRowContext(ctx,
-		`SELECT domain_id FROM run WHERE run_kind='processor' AND run_type='intake'`).Scan(&domainID); err != nil {
+		`SELECT project_id FROM run WHERE run_kind='processor' AND run_type='intake'`).Scan(&projectID); err != nil {
 		t.Fatalf("query intake run: %v", err)
 	}
-	if domainID != "" {
-		t.Fatalf("intake run domain_id must be empty (platform-level), got %q", domainID)
+	if projectID != "" {
+		t.Fatalf("intake run project_id must be empty (platform-level), got %q", projectID)
 	}
 }
 

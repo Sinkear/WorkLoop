@@ -50,7 +50,7 @@ type Run struct {
 	AgentID   string `json:"agent_id"`
 	RunKind   string `json:"run_kind"` // worker|processor (platform-internal)
 	RunType   string `json:"run_type"` // processor tasks: intake|intake_web (M3)
-	DomainID  string `json:"domain_id"`
+	ProjectID  string `json:"project_id"`
 	Prompt    string `json:"prompt"` // the assembled task message — processor runs: the processing instruction; worker runs: stored at dispatch so the human can inspect what the agent was told
 	SessionID string `json:"session_id"`
 	Workdir   string `json:"workdir"`
@@ -265,7 +265,7 @@ func (s *RunService) enqueueTx(ctx context.Context, tx *sql.Tx, goalID, agentID 
 		CreatedAt:        ts,
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,domain_id,session_id,workdir,status,role,attempt,result_summary,trigger_comment_id,wake_note,wake_anchor,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,project_id,session_id,workdir,status,role,attempt,result_summary,trigger_comment_id,wake_note,wake_anchor,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.GoalID, r.AgentID, "worker", "", "", "", "", r.Status, r.Role, r.Attempt, r.ResultSummary, r.TriggerCommentID, r.WakeNote, r.WakeAnchor, leaderFlag, r.SquadID, r.QueuedAt, r.StartedAt, r.FinishedAt, r.CreatedAt); err != nil {
 		return nil, nil, fmt.Errorf("insert run: %w", err)
@@ -464,7 +464,7 @@ func (s *RunService) enqueueSubGoalRunTx(ctx context.Context, tx *sql.Tx, subGoa
 		CreatedAt:        ts,
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,domain_id,session_id,workdir,status,role,sub_goal_id,attempt,result_summary,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,project_id,session_id,workdir,status,role,sub_goal_id,attempt,result_summary,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.GoalID, r.AgentID, "worker", "", "", "", "", r.Status, r.Role, r.SubGoalID, r.Attempt, "", r.TriggerCommentID, 0, "", r.QueuedAt, "", "", r.CreatedAt); err != nil {
 		return nil, nil, fmt.Errorf("insert sub-goal run: %w", err)
@@ -540,7 +540,7 @@ func (s *RunService) enqueueVerifyRunTx(ctx context.Context, tx *sql.Tx, subGoal
 		CreatedAt: ts,
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,domain_id,session_id,workdir,status,role,sub_goal_id,attempt,result_summary,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,project_id,session_id,workdir,status,role,sub_goal_id,attempt,result_summary,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.GoalID, r.AgentID, "worker", "", "", "", "", r.Status, r.Role, r.SubGoalID, r.Attempt, "", "", 0, "", r.QueuedAt, "", "", r.CreatedAt); err != nil {
 		return nil, nil, fmt.Errorf("insert verify run: %w", err)
@@ -556,7 +556,7 @@ func (s *RunService) enqueueVerifyRunTx(ctx context.Context, tx *sql.Tx, subGoal
 // subsystem. Coalesces: if the same (run_type, domain/agent) already has a
 // queued/running processor run, it is returned instead of duplicating (a
 // backlog of intake runs on the same agent would duplicate work).
-func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, domainID, agentID, prompt string) (*Run, error) {
+func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, projectID, agentID, prompt string) (*Run, error) {
 	if runType != "intake" && runType != "intake_web" {
 		return nil, NewValidationError("processor run type must be intake or intake_web")
 	}
@@ -568,10 +568,10 @@ func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, domainID,
 
 	var existing string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM run WHERE run_kind='processor' AND run_type=? AND domain_id=? AND agent_id=? AND status IN ('queued','running') LIMIT 1`,
-		runType, domainID, agentID).Scan(&existing)
+		`SELECT id FROM run WHERE run_kind='processor' AND run_type=? AND project_id=? AND agent_id=? AND status IN ('queued','running') LIMIT 1`,
+		runType, projectID, agentID).Scan(&existing)
 	if err == nil {
-		return &Run{ID: existing, DomainID: domainID, AgentID: agentID, Status: "queued"}, nil
+		return &Run{ID: existing, ProjectID: projectID, AgentID: agentID, Status: "queued"}, nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("check pending processor run: %w", err)
@@ -580,7 +580,7 @@ func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, domainID,
 	ts := now()
 	r := Run{
 		ID:        newID(),
-		DomainID:  domainID,
+		ProjectID:  projectID,
 		AgentID:   agentID,
 		RunKind:   "processor",
 		RunType:   runType,
@@ -590,9 +590,9 @@ func (s *RunService) EnqueueProcessorRun(ctx context.Context, runType, domainID,
 		CreatedAt: ts,
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,domain_id,prompt,session_id,workdir,status,role,attempt,result_summary,evidence,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
+		`INSERT INTO run (id,goal_id,agent_id,run_kind,run_type,project_id,prompt,session_id,workdir,status,role,attempt,result_summary,evidence,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, "", r.AgentID, r.RunKind, r.RunType, r.DomainID, r.Prompt, "", "", r.Status, "", 1, "", "", "", 0, "", r.QueuedAt, "", "", r.CreatedAt); err != nil {
+		r.ID, "", r.AgentID, r.RunKind, r.RunType, r.ProjectID, r.Prompt, "", "", r.Status, "", 1, "", "", "", 0, "", r.QueuedAt, "", "", r.CreatedAt); err != nil {
 		return nil, fmt.Errorf("insert processor run: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1229,7 +1229,7 @@ func (s *RunService) ReconcilePendingTerminal(ctx context.Context) (int, error) 
 
 func (s *RunService) List(ctx context.Context, goalID string) ([]Run, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,goal_id,agent_id,run_kind,run_type,domain_id,prompt,session_id,workdir,status,role,attempt,result_summary,cancel_reason,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at,context_used,context_size,tokens_in,tokens_out,tokens_total,tokens_est
+		`SELECT id,goal_id,agent_id,run_kind,run_type,project_id,prompt,session_id,workdir,status,role,attempt,result_summary,cancel_reason,trigger_comment_id,is_leader_run,squad_id,queued_at,started_at,finished_at,created_at,context_used,context_size,tokens_in,tokens_out,tokens_total,tokens_est
 		 FROM run WHERE goal_id=? ORDER BY queued_at`, goalID)
 	if err != nil {
 		return nil, err
@@ -1239,7 +1239,7 @@ func (s *RunService) List(ctx context.Context, goalID string) ([]Run, error) {
 	for rows.Next() {
 		var r Run
 		var leaderFlag int
-		if err := rows.Scan(&r.ID, &r.GoalID, &r.AgentID, &r.RunKind, &r.RunType, &r.DomainID, &r.Prompt, &r.SessionID, &r.Workdir, &r.Status, &r.Role, &r.Attempt, &r.ResultSummary, &r.CancelReason, &r.TriggerCommentID, &leaderFlag, &r.SquadID, &r.QueuedAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &r.ContextUsed, &r.ContextSize, &r.TokensIn, &r.TokensOut, &r.TokensTotal, &r.TokensEst); err != nil {
+		if err := rows.Scan(&r.ID, &r.GoalID, &r.AgentID, &r.RunKind, &r.RunType, &r.ProjectID, &r.Prompt, &r.SessionID, &r.Workdir, &r.Status, &r.Role, &r.Attempt, &r.ResultSummary, &r.CancelReason, &r.TriggerCommentID, &leaderFlag, &r.SquadID, &r.QueuedAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &r.ContextUsed, &r.ContextSize, &r.TokensIn, &r.TokensOut, &r.TokensTotal, &r.TokensEst); err != nil {
 			return nil, err
 		}
 		r.IsLeaderRun = leaderFlag != 0

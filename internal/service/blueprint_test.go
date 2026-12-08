@@ -115,7 +115,7 @@ func compileFixture(t *testing.T, gs *GoalService, bs *BlueprintService, st *sto
 	domID := seedHootlDomain(t, st)
 	v := seedPublishedBlueprint(t, bs, worker, "demo", brief2)
 	g, err := gs.Create(ctx, Goal{
-		Title: "bp goal", Description: "d", DomainID: domID,
+		Title: "bp goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -350,7 +350,7 @@ func TestBlueprintConditionPrunesAtCompile(t *testing.T) {
 	}
 	// Category hitl → the 'hot' case matches → t_cold must be pruned.
 	g, err := gs.Create(ctx, Goal{
-		Title: "hot goal", DomainID: domID, Category: "hitl",
+		Title: "hot goal", ProjectID: domID, Category: "hitl",
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -458,7 +458,7 @@ func TestInferGoalUnaffectedByBlueprintHooks(t *testing.T) {
 	a := seedAgent(t, st, "a")
 	b := seedAgent(t, st, "b")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "infer", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "infer", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -527,7 +527,7 @@ func TestBlueprintSquadAssigneeCompilesToLeader(t *testing.T) {
 	domain := seedDomain(t, st)
 	g, err := gs.Create(ctx, Goal{
 		Title: "multi squad", AssigneeType: "agent", AssigneeID: owner,
-		Status: "backlog", DomainID: domain, BlueprintVersionID: versions[0].ID,
+		Status: "backlog", ProjectID: domain, BlueprintVersionID: versions[0].ID,
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -762,7 +762,7 @@ func TestSquadDeleteRefusesPinnedDefaultWorkflow(t *testing.T) {
 	}
 	dom := seedDomain(t, st)
 	g, err := gs.Create(ctx, Goal{
-		Title: "handoff keeps pin", DomainID: dom,
+		Title: "handoff keeps pin", ProjectID: dom,
 		AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
 	})
 	if err != nil {
@@ -826,7 +826,7 @@ func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
 	t.Run("refused delete keeps squad, blueprint and version", func(t *testing.T) {
 		squadSvc, sq, bp, ver, dom, st := setup(t, "回滚队")
 		g, err := NewGoalService(st, events.NewBus()).Create(context.Background(), Goal{
-			Title: "pin", DomainID: dom, AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
+			Title: "pin", ProjectID: dom, AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
 		})
 		if err != nil {
 			t.Fatalf("create goal: %v", err)
@@ -844,7 +844,7 @@ func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
 		squadSvc, sq, bp, ver, dom, st := setup(t, "排程钉队")
 		worker := seedAgent(t, st, "排程执行者")
 		if _, err := st.DB().Exec(
-			`INSERT INTO schedule (id,name,title_template,assignee_type,assignee_id,domain_id,cron_expression,blueprint_version_id,enabled,created_at)
+			`INSERT INTO schedule (id,name,title_template,assignee_type,assignee_id,project_id,cron_expression,blueprint_version_id,enabled,created_at)
 			 VALUES ('sch-1','s','t','agent',?,?, '0 9 * * *', ?,0,'t')`, worker, dom, ver.ID); err != nil {
 			t.Fatalf("insert schedule: %v", err)
 		}
@@ -857,7 +857,7 @@ func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
 	t.Run("eval suite reference blocks", func(t *testing.T) {
 		squadSvc, sq, bp, ver, dom, st := setup(t, "评测钉队")
 		if _, err := st.DB().Exec(
-			`INSERT INTO eval_suite (id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,created_at)
+			`INSERT INTO eval_suite (id,project_id,squad_id,blueprint_id,blueprint_version_id,version,created_at)
 			 VALUES ('suite-1',?,?,?,?,1,'t')`, dom, sq.ID, bp.ID, ver.ID); err != nil {
 			t.Fatalf("insert suite: %v", err)
 		}
@@ -870,7 +870,7 @@ func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
 	t.Run("later connection guard rolls default cleanup back", func(t *testing.T) {
 		squadSvc, sq, bp, ver, dom, st := setup(t, "回滚连接队")
 		if _, err := st.DB().Exec(
-			`INSERT INTO connection (id,squad_id,domain_id,provider,repo,created_at)
+			`INSERT INTO connection (id,squad_id,project_id,provider,repo,created_at)
 			 VALUES ('conn-1',?,?, 'github','acme/repo','t')`, sq.ID, dom); err != nil {
 			t.Fatalf("insert connection: %v", err)
 		}
@@ -956,7 +956,7 @@ func TestCompileFreezesTaskArtifacts(t *testing.T) {
   "edges": [{"source":"n_make","source_handle":"done","target":"n_end"}]
 }`
 	v := seedPublishedContent(t, bs, "artifact-bp", spec)
-	g, err := gs.Create(ctx, Goal{Title: "art goal", DomainID: domID,
+	g, err := gs.Create(ctx, Goal{Title: "art goal", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog", BlueprintVersionID: v.ID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)

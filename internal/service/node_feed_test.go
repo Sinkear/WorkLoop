@@ -125,7 +125,7 @@ func TestNodeFeedCompletedWithoutVerifier(t *testing.T) {
 	owner := seedAgent(t, st, "owner")
 	worker := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestNodeFeedVerifierVerdictThreadsToReport(t *testing.T) {
 	worker := seedAgent(t, st, "worker")
 	qa := seedAgent(t, st, "qa")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestNodeFeedFailedTerminal(t *testing.T) {
 	owner := seedAgent(t, st, "owner")
 	worker := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestNodeFeedCancelledSubGoalStillReports(t *testing.T) {
 	owner := seedAgent(t, st, "owner")
 	worker := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -496,7 +496,7 @@ func routerFeedComment(t *testing.T, summary string) (Comment, *SubGoal, string)
 	domID := seedDomain(t, st)
 	v := seedPublishedContent(t, bs, "router-bp", routerJSON(worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "router goal", Description: "d", DomainID: domID,
+		Title: "router goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})

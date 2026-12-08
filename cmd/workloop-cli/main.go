@@ -1269,7 +1269,7 @@ func buildCreateAction(kind string, args []string) map[string]any {
 		fs.StringVar(&s7, "blueprint", "", "pinned workflow version id")
 		fs.StringVar(&s8, "category", "", "assertion only: the project's acceptance level (hitl|hootl); a disagreement is rejected")
 		fs.Parse(args)
-		goal := map[string]any{"title": s1, "description": s2, "assignee_id": s3, "assignee_type": s4, "domain_id": s5}
+		goal := map[string]any{"title": s1, "description": s2, "assignee_id": s3, "assignee_type": s4, "project_id": s5}
 		if s6 != "" {
 			goal["execution_mode"] = s6
 		}
@@ -1328,7 +1328,7 @@ func buildCreateAction(kind string, args []string) map[string]any {
 		fs.StringVar(&s7, "domain", "", "domain id or name (required)")
 		fs.StringVar(&s8, "category", "", "hitl (default) | hootl (skip human recheck)")
 		fs.Parse(args)
-		return map[string]any{"intent": intent, "schedule": map[string]any{"name": s1, "title": s2, "description": s3, "cron": s4, "assignee_id": s5, "assignee_type": s6, "domain_id": s7, "category": s8}}
+		return map[string]any{"intent": intent, "schedule": map[string]any{"name": s1, "title": s2, "description": s3, "cron": s4, "assignee_id": s5, "assignee_type": s6, "project_id": s7, "category": s8}}
 	case "team":
 		fs.StringVar(&s1, "url", "", "git repo URL (required)")
 		fs.StringVar(&s2, "branch", "", "branch (default: repo default)")

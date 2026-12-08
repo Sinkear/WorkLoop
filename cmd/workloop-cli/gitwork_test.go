@@ -50,7 +50,7 @@ func TestGitWorkdirAndTransferPush(t *testing.T) {
 	url := seedRepo(t)
 	p := link.RunDispatchParams{
 		RunID: "run-1", GoalID: "goal-1", AgentID: "a",
-		DomainID: "dom-1", GitURL: url, DefaultBranch: "master",
+		ProjectID: "dom-1", GitURL: url, DefaultBranch: "master",
 		GitIdentity: "workloop[bot] <bot@local>",
 	}
 
@@ -148,7 +148,7 @@ func TestPersistentGoalWorkdir(t *testing.T) {
 	url := seedRepo(t)
 	p := link.RunDispatchParams{
 		RunID: "run-1", GoalID: "goal-1", AgentID: "agent-a",
-		DomainID: "dom-1", GitURL: url, DefaultBranch: "master",
+		ProjectID: "dom-1", GitURL: url, DefaultBranch: "master",
 		Role: "owner",
 	}
 	wt1, _, branch1, cleanup1, err := ensureGitWorkdir(ctx, p)

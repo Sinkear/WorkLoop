@@ -14,7 +14,7 @@ import (
 // frontend renders it with the existing workflow-graph component.
 
 // listBlueprints returns workflows, optionally scoped to ?squad_id= and/or
-// ?domain_id=. domain_id applies the hootl selection filter: a project that
+// ?project_id=. project_id applies the hootl selection filter: a project that
 // runs without a human reviewer is not offered gate-bearing workflows, since
 // binding one would be rejected by V7 anyway.
 func (h *Handlers) listBlueprints(w http.ResponseWriter, r *http.Request) {
@@ -25,8 +25,8 @@ func (h *Handlers) listBlueprints(w http.ResponseWriter, r *http.Request) {
 	squadID := r.URL.Query().Get("squad_id")
 	var out []service.Blueprint
 	var err error
-	if domainID := r.URL.Query().Get("domain_id"); domainID != "" {
-		out, err = h.Blueprint.ListBySquadForDomain(r.Context(), squadID, domainID)
+	if projectID := r.URL.Query().Get("project_id"); projectID != "" {
+		out, err = h.Blueprint.ListBySquadForDomain(r.Context(), squadID, projectID)
 	} else {
 		out, err = h.Blueprint.ListBySquad(r.Context(), squadID)
 	}

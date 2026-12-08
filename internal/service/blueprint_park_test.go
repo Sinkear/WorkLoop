@@ -59,7 +59,7 @@ func parkGateScenario(t *testing.T, timeoutJSON string) (*GoalService, *RunServi
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "park-bp", parkGateJSON(worker, timeoutJSON))
 	g, err := gs.Create(ctx, Goal{
-		Title: "park goal", Description: "d", DomainID: domID,
+		Title: "park goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -167,7 +167,7 @@ func TestAssertPlanMaterializedTx(t *testing.T) {
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "inv-bp", parkGateJSON(worker, ""))
 	g, err := gs.Create(ctx, Goal{
-		Title: "inv goal", DomainID: domID,
+		Title: "inv goal", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		Category: "hitl", BlueprintVersionID: v.ID,
 	})
@@ -197,7 +197,7 @@ func TestAssertPlanMaterializedTx(t *testing.T) {
 		t.Fatalf("rollback: %v", err)
 	}
 	// Infer mode is exempt.
-	plain, err := gs.Create(ctx, Goal{Title: "plain", DomainID: domID, AssigneeType: "agent", AssigneeID: owner})
+	plain, err := gs.Create(ctx, Goal{Title: "plain", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner})
 	if err != nil {
 		t.Fatalf("create plain: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestFinalizationGuardParksUnmaterializedPlan(t *testing.T) {
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "guard-bp", parkGateJSON(worker, ""))
 	g, err := gs.Create(ctx, Goal{
-		Title: "guard goal", DomainID: domID,
+		Title: "guard goal", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		Category: "hitl", BlueprintVersionID: v.ID,
 	})

@@ -188,7 +188,7 @@ function CreateSuiteDialog({
   const [squadId, setSquadId] = useState(initialSquadId ?? "");
   const [workflowId, setWorkflowId] = useState("");
   const [versionId, setVersionId] = useState("");
-  const [domainId, setDomainId] = useState("");
+  const [projectId, setDomainId] = useState("");
   const [source, setSource] = useState<"conversation" | "history">("conversation");
   const create = useCreateEvalSuite();
   const projects = useSquadProjects(squadId || undefined);
@@ -208,7 +208,7 @@ function CreateSuiteDialog({
     [workflow.data],
   );
   const projectIds = useMemo(
-    () => new Set((projects.data ?? []).map((p) => p.domain_id)),
+    () => new Set((projects.data ?? []).map((p) => p.project_id)),
     [projects.data],
   );
   const projectOptions = useMemo(
@@ -236,9 +236,9 @@ function CreateSuiteDialog({
   }, [published, versionId]);
 
   useEffect(() => {
-    if (!squadId || !projects.isFetched || domainId) return;
-    if ((projects.data?.length ?? 0) === 1) setDomainId(projects.data![0].domain_id);
-  }, [domainId, projects.data, projects.isFetched, squadId]);
+    if (!squadId || !projects.isFetched || projectId) return;
+    if ((projects.data?.length ?? 0) === 1) setDomainId(projects.data![0].project_id);
+  }, [projectId, projects.data, projects.isFetched, squadId]);
 
   const chooseSquad = (id: string) => {
     setSquadId(id);
@@ -261,11 +261,11 @@ function CreateSuiteDialog({
             取消
           </Button>
           <Button
-            disabled={!squadId || !workflowId || !versionId || !domainId || create.isPending || noSquads}
+            disabled={!squadId || !workflowId || !versionId || !projectId || create.isPending || noSquads}
             onClick={() =>
               create.mutate(
                 {
-                  domain_id: domainId,
+                  project_id: projectId,
                   squad_id: squadId,
                   blueprint_version_id: versionId,
                   source,
@@ -353,7 +353,7 @@ function CreateSuiteDialog({
                     : "小队关联多个项目，请选择本次评测在哪个项目执行。"
               }
             >
-              <select className={inputCls} value={domainId} onChange={(e) => setDomainId(e.target.value)}>
+              <select className={inputCls} value={projectId} onChange={(e) => setDomainId(e.target.value)}>
                 <option value="">选择项目…</option>
                 {projectOptions.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -407,7 +407,7 @@ function CreateSuiteDialog({
             {" · "}
             {published.find((v) => v.id === versionId) ? `v${published.find((v) => v.id === versionId)!.version}` : "未选版本"}
             {" · "}
-            {domains.data?.find((d) => d.id === domainId)?.name || "未选项目"}
+            {domains.data?.find((d) => d.id === projectId)?.name || "未选项目"}
           </div>
         </>
       )}
@@ -911,7 +911,7 @@ function SuiteDetail({
             </div>
             <div className="flex items-center gap-2">
               <span className="w-20 shrink-0 text-xs text-ink-3">执行项目</span>
-              <span className="truncate text-ink-2">{domainName || shortId(suite.domain_id)}</span>
+              <span className="truncate text-ink-2">{domainName || shortId(suite.project_id)}</span>
             </div>
             <div className="flex min-w-0 items-start gap-2">
               <span className="w-20 shrink-0 text-xs text-ink-3">钉住版本</span>
@@ -1319,14 +1319,14 @@ export function EvalSuitesPanel({
   const squads = useSquads();
   const blueprints = useBlueprints();
   const training = useEvalTrainingStatus();
-  const [domainId, setDomainId] = useState(initialDomainId);
+  const [projectId, setDomainId] = useState(initialDomainId);
   const [squadId, setSquadId] = useState(initialSquadId);
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState(initialSuiteId);
   const [createOpen, setCreateOpen] = useState(initialCreateOpen);
   const [configOpen, setConfigOpen] = useState(false);
   const pendingSelection = useRef(initialSuiteId);
-  const suites = useEvalSuites(domainId || undefined, squadId || undefined);
+  const suites = useEvalSuites(projectId || undefined, squadId || undefined);
 
   const list = useMemo(() => suites.data ?? [], [suites.data]);
   const squadNames = useMemo(
@@ -1370,7 +1370,7 @@ export function EvalSuitesPanel({
           [
             group.name,
             workflowNames.get(suite.blueprint_id) || "",
-            domainNames.get(suite.domain_id) || "",
+            domainNames.get(suite.project_id) || "",
             `v${suite.version}`,
             suite.status,
           ]
@@ -1416,7 +1416,7 @@ export function EvalSuitesPanel({
   const caseTotal = list.reduce((n, s) => n + s.case_count, 0);
   const squadTotal = new Set(list.map((s) => s.squad_id).filter(Boolean)).size;
   const workflowTotal = new Set(list.map((s) => s.blueprint_id).filter(Boolean)).size;
-  const filtersActive = !!squadId || !!domainId || !!q.trim();
+  const filtersActive = !!squadId || !!projectId || !!q.trim();
   const readyRoles = EVAL_ROLES.filter((r) => training.data?.[r.key]?.configured).length;
   const proposerReady = !!training.data?.proposer.configured;
   const authorName = training.data?.proposer.assignee_name || training.data?.proposer.assignee_id;
@@ -1494,7 +1494,7 @@ export function EvalSuitesPanel({
         </select>
         <select
           className={cn(inputCls, "h-8 w-44 cursor-pointer text-xs")}
-          value={domainId}
+          value={projectId}
           onChange={(e) => {
             setDomainId(e.target.value);
             setSelected("");
@@ -1620,7 +1620,7 @@ export function EvalSuitesPanel({
                           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-ink-3">
                             <span>{suite.case_count} 用例</span>
                             <span>·</span>
-                            <span className="truncate">{domainNames.get(suite.domain_id) || shortId(suite.domain_id)}</span>
+                            <span className="truncate">{domainNames.get(suite.project_id) || shortId(suite.project_id)}</span>
                             <span>·</span>
                             <span>{relTime(suite.created_at)}</span>
                           </span>
@@ -1645,7 +1645,7 @@ export function EvalSuitesPanel({
               suiteId={selectedSuite.id}
               squadName={squadNames.get(selectedSuite.squad_id)}
               workflowName={workflowNames.get(selectedSuite.blueprint_id)}
-              domainName={domainNames.get(selectedSuite.domain_id)}
+              domainName={domainNames.get(selectedSuite.project_id)}
               authorReady={proposerReady}
               authorName={authorName}
               proposerReady={proposerReady}
@@ -1682,7 +1682,7 @@ function EvalSuitesPageInner() {
   const params = useSearchParams();
   return (
     <EvalSuitesPanel
-      initialDomainId={params.get("domain_id") ?? ""}
+      initialDomainId={params.get("project_id") ?? ""}
       initialSquadId={params.get("squad_id") ?? ""}
       initialSuiteId={params.get("suite") ?? ""}
       initialCreateOpen={params.get("new") === "1"}

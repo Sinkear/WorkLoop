@@ -1010,14 +1010,14 @@ func (d *Daemon) onGoalDeleted(_ context.Context, e events.Event) {
 	// failed delete logs and moves on. The per-domain lock is acquired here —
 	// this handler is NOT inside a deliverGoal section, and cleanupGoalBranches
 	// no longer locks itself (决策 7-4 LOCK CONTRACT).
-	domainID, _ := m["domain_id"].(string)
-	if domainID != "" && goalID != "" {
+	projectID, _ := m["project_id"].(string)
+	if projectID != "" && goalID != "" {
 		goalTitle, _ := m["goal_title"].(string)
 		gitURL, _ := m["git_url"].(string)
 		gitCredentials, _ := m["git_credentials"].(string)
-		unlock := d.lockDomain(domainID)
+		unlock := d.lockDomain(projectID)
 		defer unlock()
-		d.cleanupGoalBranches(d.ctx, goalID, goalTitle, domainID, gitURL, gitCredentials)
+		d.cleanupGoalBranches(d.ctx, goalID, goalTitle, projectID, gitURL, gitCredentials)
 	}
 }
 
@@ -1503,7 +1503,7 @@ func (d *Daemon) dispatchOnce(ctx context.Context) {
 //	{runsRoot}/<runID>/              per-run worktree (owner runs check out the
 //	                                 goal branch; consult/review/verify runs
 //	                                 detach from a ref — read-only)
-//	{runsRoot}/repos/<domainID>/     shared bare repo (cloned once)
+//	{runsRoot}/repos/<projectID>/     shared bare repo (cloned once)
 //	{runsRoot}/proc/<runID>/         processor scratch dirs
 //
 // The domain owns the shared bare repo; each RUN gets its own worktree —
@@ -1520,8 +1520,8 @@ func runsRoot() string {
 	return paths.Runs()
 }
 
-func domainRepoPath(domainID string) string {
-	return filepath.Join(runsRoot(), "repos", domainID)
+func domainRepoPath(projectID string) string {
+	return filepath.Join(runsRoot(), "repos", projectID)
 }
 
 // ── scratch domains (无仓库域) ──
@@ -1621,15 +1621,15 @@ type domainLock struct {
 	ref int
 }
 
-func (d *Daemon) lockDomain(domainID string) func() {
+func (d *Daemon) lockDomain(projectID string) func() {
 	d.mu.Lock()
 	if d.domainLocks == nil {
 		d.domainLocks = make(map[string]*domainLock)
 	}
-	l := d.domainLocks[domainID]
+	l := d.domainLocks[projectID]
 	if l == nil {
 		l = &domainLock{}
-		d.domainLocks[domainID] = l
+		d.domainLocks[projectID] = l
 	}
 	l.ref++
 	d.mu.Unlock()
@@ -1640,7 +1640,7 @@ func (d *Daemon) lockDomain(domainID string) func() {
 		d.mu.Lock()
 		l.ref--
 		if l.ref == 0 {
-			delete(d.domainLocks, domainID)
+			delete(d.domainLocks, projectID)
 		}
 		d.mu.Unlock()
 	}
@@ -1661,8 +1661,8 @@ func (d *Daemon) lockDomain(domainID string) func() {
 // (agent branches AND deliver's main push) inherits it — one credential
 // configures the whole repo lifecycle. SSH repos keep their own auth
 // (keys); git_credentials is a no-op there.
-func (d *Daemon) ensureSharedRepo(ctx context.Context, domainID, gitURL, gitCredentials string) error {
-	repo := domainRepoPath(domainID)
+func (d *Daemon) ensureSharedRepo(ctx context.Context, projectID, gitURL, gitCredentials string) error {
+	repo := domainRepoPath(projectID)
 	if _, err := os.Stat(filepath.Join(repo, "HEAD")); err == nil {
 		return nil
 	}
@@ -1674,13 +1674,13 @@ func (d *Daemon) ensureSharedRepo(ctx context.Context, domainID, gitURL, gitCred
 	// (network/auth/大仓) — log it with the credentials stripped so the
 	// panel shows exactly where a run is stuck.
 	start := time.Now()
-	logging.Infof("git: domain %s: clone --bare %s ...", domainID, sanitizeURL(cloneURL))
+	logging.Infof("git: domain %s: clone --bare %s ...", projectID, sanitizeURL(cloneURL))
 	cmd := exec.CommandContext(ctx, "git", "clone", "--bare", cloneURL, repo)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		logging.Errorf("git: domain %s: clone failed (%s): %s", domainID, time.Since(start).Round(time.Second), strings.TrimSpace(string(out)))
+		logging.Errorf("git: domain %s: clone failed (%s): %s", projectID, time.Since(start).Round(time.Second), strings.TrimSpace(string(out)))
 		return fmt.Errorf("git clone --bare %s: %w: %s", gitURL, err, string(out))
 	}
-	logging.Infof("git: domain %s: clone done (%s)", domainID, time.Since(start).Round(time.Second))
+	logging.Infof("git: domain %s: clone done (%s)", projectID, time.Since(start).Round(time.Second))
 	// A bare clone mirrors remote branches into LOCAL refs/heads/ (its
 	// remote.origin.fetch is "+refs/heads/*:refs/heads/*") and creates NO
 	// refs/remotes/origin/* — so resolveDefaultBranch, worktree add
@@ -1697,12 +1697,12 @@ func (d *Daemon) ensureSharedRepo(ctx context.Context, domainID, gitURL, gitCred
 	// usual first operation (live: fixing a typo'd default_branch "took no
 	// effect" on the first run).
 	start = time.Now()
-	logging.Infof("git: domain %s: first fetch ...", domainID)
+	logging.Infof("git: domain %s: first fetch ...", projectID)
 	if out, err := exec.CommandContext(ctx, "git", "-C", repo, "fetch", "origin").CombinedOutput(); err != nil {
-		logging.Errorf("git: domain %s: first fetch failed (%s): %s", domainID, time.Since(start).Round(time.Second), strings.TrimSpace(string(out)))
+		logging.Errorf("git: domain %s: first fetch failed (%s): %s", projectID, time.Since(start).Round(time.Second), strings.TrimSpace(string(out)))
 		return fmt.Errorf("git fetch: %w: %s", err, string(out))
 	}
-	logging.Infof("git: domain %s: first fetch done (%s)", domainID, time.Since(start).Round(time.Second))
+	logging.Infof("git: domain %s: first fetch done (%s)", projectID, time.Since(start).Round(time.Second))
 	return nil
 }
 
@@ -1736,20 +1736,20 @@ func gitCloneURL(gitURL, credentials string) string { return gitutil.CloneURL(gi
 // branch head (read-only review of a stable state). A recovered run reuses
 // its own directory as-is (workspace ownership: <runID> dirt belongs to
 // that run). Returns the worktree path.
-func (d *Daemon) ensureRunWorktreeFor(ctx context.Context, runID, domainID, goalID, subGoalID, role, gitURL, gitCredentials, defaultBranch string) (string, error) {
+func (d *Daemon) ensureRunWorktreeFor(ctx context.Context, runID, projectID, goalID, subGoalID, role, gitURL, gitCredentials, defaultBranch string) (string, error) {
 	wt := runWorktreePath(runID)
 	if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
 		return wt, nil // recovery path: the run re-claims its own workspace
 	}
-	unlock := d.lockDomain(domainID)
+	unlock := d.lockDomain(projectID)
 	defer unlock()
 
-	if err := d.ensureSharedRepo(ctx, domainID, gitURL, gitCredentials); err != nil {
+	if err := d.ensureSharedRepo(ctx, projectID, gitURL, gitCredentials); err != nil {
 		return "", err
 	}
-	repo := domainRepoPath(domainID)
+	repo := domainRepoPath(projectID)
 	start := time.Now()
-	logging.Infof("git: run %s: fetch domain %s ...", runID, domainID)
+	logging.Infof("git: run %s: fetch domain %s ...", runID, projectID)
 	if out, err := exec.CommandContext(ctx, "git", "-C", repo, "fetch", "origin").CombinedOutput(); err != nil {
 		logging.Errorf("git: run %s: fetch failed (%s): %s", runID, time.Since(start).Round(time.Second), strings.TrimSpace(string(out)))
 		return "", fmt.Errorf("git fetch: %w: %s", err, string(out))
@@ -1858,7 +1858,7 @@ type firedGoalWorkflow struct {
 // mapping regressed twice (excess VALUES were silently accepted and wrote
 // 'active' into assignee_id with status left empty) — the regression test
 // calls THIS, not a copy.
-func insertFiredGoal(ctx context.Context, tx *sql.Tx, goalID, title, desc, domainID, assigneeType, assigneeID, category, scheduleID, ts string, wf firedGoalWorkflow) error {
+func insertFiredGoal(ctx context.Context, tx *sql.Tx, goalID, title, desc, projectID, assigneeType, assigneeID, category, scheduleID, ts string, wf firedGoalWorkflow) error {
 	// Zero-value normalization lives HERE, not only in the caller: the column
 	// DEFAULTs never apply to an explicit '' parameter, and a blank
 	// execution_mode would make the goal un-dispatchable-by-mode forever.
@@ -1875,10 +1875,10 @@ func insertFiredGoal(ctx context.Context, tx *sql.Tx, goalID, title, desc, domai
 		wf.BudgetUSD = 2
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,
+		`INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,handoff_note,created_by_type,created_by_id,created_at,
 		                   blueprint_version_id,execution_mode,content_capture,sample_rate,budget_usd)
 		 VALUES (?,?,?,?,?,?,'active',?,'','system',?,?,?,?,?,?,?)`,
-		goalID, title, desc, domainID, assigneeType, assigneeID, category, scheduleID, ts,
+		goalID, title, desc, projectID, assigneeType, assigneeID, category, scheduleID, ts,
 		wf.BlueprintVersionID, wf.ExecutionMode, wf.ContentCapture, wf.SampleRate, wf.BudgetUSD)
 	return err
 }
@@ -1921,20 +1921,20 @@ func (d *Daemon) cleanupWorktrees(ctx context.Context) {
 		// run worktrees were born in some domain's bare repo — find it via the
 		// run's goal; removal goes through git (worktree bookkeeping). A
 		// scratch domain's read-only snapshots are plain dirs — RemoveAll.
-		var domainID, domainType string
+		var projectID, domainType string
 		_ = d.st.DB().QueryRowContext(ctx,
-			`SELECT g.domain_id, COALESCE(d.type,'') FROM goal g LEFT JOIN domain d ON d.id = g.domain_id JOIN run r ON r.goal_id = g.id WHERE r.id=?`, r.runID).Scan(&domainID, &domainType)
+			`SELECT g.project_id, COALESCE(d.type,'') FROM goal g LEFT JOIN domain d ON d.id = g.project_id JOIN run r ON r.goal_id = g.id WHERE r.id=?`, r.runID).Scan(&projectID, &domainType)
 		if domainType == "scratch" {
 			if err := os.RemoveAll(wt); err != nil {
 				logging.Infof("daemon: cleanup scratch snapshot %s: %v", r.runID, err)
 			}
 			continue
 		}
-		if domainID == "" {
+		if projectID == "" {
 			continue
 		}
-		unlock := d.lockDomain(domainID)
-		if out, err := gitRun(ctx, domainRepoPath(domainID), "worktree", "remove", "--force", wt); err != nil {
+		unlock := d.lockDomain(projectID)
+		if out, err := gitRun(ctx, domainRepoPath(projectID), "worktree", "remove", "--force", wt); err != nil {
 			logging.Infof("daemon: cleanup worktree %s: %v %s", r.runID, err, out)
 		} else {
 			logging.Infof("daemon: removed worktree for terminal run %s (retention expired)", r.runID)
@@ -2056,7 +2056,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		d.runProcessorTask(ctx, q)
 		return
 	}
-	var title, desc, handoff, domainID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, nodeConfig, runtimeMachineID string
+	var title, desc, handoff, projectID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, nodeConfig, runtimeMachineID string
 	var agentName, agentModel, agentType, rtModelsJSON, triggerAuthorName string
 	var triggerAuthor, triggerCommentID, triggerCommentContent, runRole, subGoalID, wakeNote, wakeAnchorID, reviewRequest string
 	var maxConcurrent, maxRunDuration int
@@ -2067,14 +2067,14 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		        r2.trigger_comment_id, COALESCE(c.author_type, ''), COALESCE(c.content, ''), COALESCE(ca.name,''), r2.role, r2.sub_goal_id, r2.wake_note, COALESCE(r2.wake_anchor,'')
 		 FROM run r2
 		 JOIN goal g ON g.id = r2.goal_id
-		 LEFT JOIN domain d ON d.id = g.domain_id
+		 LEFT JOIN domain d ON d.id = g.project_id
 		 LEFT JOIN blueprint_node bn ON bn.sub_goal_id = r2.sub_goal_id AND bn.sub_goal_id != ''
 		 JOIN agent a ON a.id = r2.agent_id
 		 JOIN runtime r ON r.id = a.runtime_id
 		 LEFT JOIN comment c ON c.id = r2.trigger_comment_id
 		 LEFT JOIN agent ca ON ca.id = c.author_id
 		 WHERE r2.id = ?`, q.RunID).
-		Scan(&title, &desc, &handoff, &domainID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &nodeConfig, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
+		Scan(&title, &desc, &handoff, &projectID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &nodeConfig, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
 	// Claim visibility: which run, which agent, which role — the panel's
 	// answer to "who is doing what right now". The TITLE travels with the
 	// id: ids are for the system, humans read titles. Emitted AFTER the Scan
@@ -2145,7 +2145,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 	// run re-claims its own directory as-is (workspace ownership: its dirt
 	// is its own). Fresh workspaces make the old unattributed-dirt park
 	// unnecessary — there is no shared worktree a manual edit could pollute.
-	if domainID == "" {
+	if projectID == "" {
 		d.failRun(ctx, q, "run's goal has no domain — cannot allocate a worktree")
 		return
 	}
@@ -2331,7 +2331,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 			Token: q.Token, Prompt: machinePrompt,
 			PersonaPrefix: stewardPersonaPrefix(agentType),
 			Scratch:       domainType == "scratch", DomainName: domainName,
-			DomainID: domainID, GitURL: gitURL, GitCredentials: gitCredentials,
+			ProjectID: projectID, GitURL: gitURL, GitCredentials: gitCredentials,
 			DefaultBranch: defaultBranch, GitIdentity: gitIdentity, Materials: runMaterials,
 			ExpectedArtifacts: expectedArtifacts,
 			ACPSpawn:          args, Env: dispatchEnv, Model: agentModel,
@@ -2844,16 +2844,16 @@ func (d *Daemon) goalAttention(ctx context.Context, goalID string) string {
 // stamp).
 func (d *Daemon) reapRunawayRuns(ctx context.Context) {
 	rows, err := d.st.DB().QueryContext(ctx,
-		`SELECT id, goal_id, domain_id, started_at FROM run WHERE status='running' AND started_at != ''`)
+		`SELECT id, goal_id, project_id, started_at FROM run WHERE status='running' AND started_at != ''`)
 	if err != nil {
 		logging.Errorf("daemon: runaway scan: %v", err)
 		return
 	}
-	type runawayRow struct{ id, goalID, domainID, startedAt string }
+	type runawayRow struct{ id, goalID, projectID, startedAt string }
 	var candidates []runawayRow
 	for rows.Next() {
 		var rr runawayRow
-		if err := rows.Scan(&rr.id, &rr.goalID, &rr.domainID, &rr.startedAt); err != nil {
+		if err := rows.Scan(&rr.id, &rr.goalID, &rr.projectID, &rr.startedAt); err != nil {
 			continue
 		}
 		candidates = append(candidates, rr)
@@ -2865,7 +2865,7 @@ func (d *Daemon) reapRunawayRuns(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		budget := d.runBudgetSeconds(ctx, rr.goalID, rr.domainID)
+		budget := d.runBudgetSeconds(ctx, rr.goalID, rr.projectID)
 		if time.Since(started) < time.Duration(budget)*time.Second+runawayGrace {
 			continue
 		}
@@ -2912,15 +2912,15 @@ func (d *Daemon) reapRunawayRuns(ctx context.Context) {
 // runBudgetSeconds resolves a running run's own time budget: the goal's
 // domain max_run_duration (worker runs), the processor run's domain, or the
 // platform default (7200s).
-func (d *Daemon) runBudgetSeconds(ctx context.Context, goalID, domainID string) int {
+func (d *Daemon) runBudgetSeconds(ctx context.Context, goalID, projectID string) int {
 	var budget int
 	if goalID != "" {
 		_ = d.st.DB().QueryRowContext(ctx,
-			`SELECT COALESCE(d.max_run_duration, 7200) FROM domain d JOIN goal g ON g.domain_id = d.id WHERE g.id=?`,
+			`SELECT COALESCE(d.max_run_duration, 7200) FROM domain d JOIN goal g ON g.project_id = d.id WHERE g.id=?`,
 			goalID).Scan(&budget)
-	} else if domainID != "" {
+	} else if projectID != "" {
 		_ = d.st.DB().QueryRowContext(ctx,
-			`SELECT COALESCE(max_run_duration, 7200) FROM domain WHERE id=?`, domainID).Scan(&budget)
+			`SELECT COALESCE(max_run_duration, 7200) FROM domain WHERE id=?`, projectID).Scan(&budget)
 	}
 	if budget <= 0 {
 		budget = 7200
@@ -2937,7 +2937,7 @@ func (d *Daemon) runBudgetSeconds(ctx context.Context, goalID, domainID string) 
 func (d *Daemon) dispatchSchedules(ctx context.Context) {
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	rows, err := d.st.DB().QueryContext(ctx,
-		`SELECT id, title_template, description, assignee_type, assignee_id, domain_id, category, cron_expression, timezone, next_run_at,
+		`SELECT id, title_template, description, assignee_type, assignee_id, project_id, category, cron_expression, timezone, next_run_at,
 		        blueprint_version_id, execution_mode, content_capture, sample_rate, budget_usd
 		 FROM schedule WHERE enabled=1 AND next_run_at != '' AND next_run_at <= ?`, nowStr)
 	if err != nil {
@@ -2947,7 +2947,7 @@ func (d *Daemon) dispatchSchedules(ctx context.Context) {
 	var due []scheduleDueRow
 	for rows.Next() {
 		var r scheduleDueRow
-		if err := rows.Scan(&r.ScheduleID, &r.TitleTemplate, &r.Description, &r.AssigneeType, &r.AssigneeID, &r.DomainID, &r.Category, &r.CronExpression, &r.Timezone, &r.NextRunAt,
+		if err := rows.Scan(&r.ScheduleID, &r.TitleTemplate, &r.Description, &r.AssigneeType, &r.AssigneeID, &r.ProjectID, &r.Category, &r.CronExpression, &r.Timezone, &r.NextRunAt,
 			&r.BlueprintVersionID, &r.ExecutionMode, &r.ContentCapture, &r.SampleRate, &r.BudgetUSD); err != nil {
 			rows.Close()
 			logging.Errorf("daemon: schedule scan: %v", err)
@@ -3009,7 +3009,7 @@ func (d *Daemon) skipMissedOccurrences(ctx context.Context, r scheduleDueRow) (i
 }
 
 type scheduleDueRow struct {
-	ScheduleID, TitleTemplate, Description, AssigneeType, AssigneeID, DomainID, Category, CronExpression, Timezone, NextRunAt string
+	ScheduleID, TitleTemplate, Description, AssigneeType, AssigneeID, ProjectID, Category, CronExpression, Timezone, NextRunAt string
 	// Phase C: the goal template saved on the schedule (workflow pin + analysis
 	// axis). Copied verbatim onto every fired goal — never re-resolved here.
 	BlueprintVersionID, ExecutionMode, ContentCapture string
@@ -3075,7 +3075,7 @@ func (d *Daemon) fireSchedule(ctx context.Context, r scheduleDueRow) {
 	{
 		var rawLevel string
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COALESCE(acceptance_level,'') FROM domain WHERE id=?`, r.DomainID).Scan(&rawLevel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			`SELECT COALESCE(acceptance_level,'') FROM domain WHERE id=?`, r.ProjectID).Scan(&rawLevel); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			logging.Infof("daemon: schedule %s load domain acceptance level: %v", r.ScheduleID, err)
 			return
 		}
@@ -3114,13 +3114,13 @@ func (d *Daemon) fireSchedule(ctx context.Context, r scheduleDueRow) {
 			wf.BlueprintVersionID = ""
 		}
 	}
-	// 22 columns → exactly 22 values: id,title,description,domain_id,
+	// 22 columns → exactly 22 values: id,title,description,project_id,
 	// assignee_type,assignee_id,category as parameters; status='active',
 	// handoff_note='', created_by_type='system' literal; created_by_id=
 	// schedule id, created_at=ts as parameters; then the Phase C goal template
 	// (blueprint_version_id,execution_mode,content_capture,sample_rate,
 	// budget_usd) as the trailing parameters.
-	if err := insertFiredGoal(ctx, tx, goalID, r.TitleTemplate, r.Description, r.DomainID, assigneeType, assigneeID, r.Category, r.ScheduleID, ts, wf); err != nil {
+	if err := insertFiredGoal(ctx, tx, goalID, r.TitleTemplate, r.Description, r.ProjectID, assigneeType, assigneeID, r.Category, r.ScheduleID, ts, wf); err != nil {
 		logging.Infof("daemon: schedule %s insert goal: %v", r.ScheduleID, err)
 		return
 	}
@@ -3214,7 +3214,7 @@ func (d *Daemon) fireSchedule(ctx context.Context, r scheduleDueRow) {
 	// card would claim "未开启迭代" while the schedule says otherwise.
 	if d.rsi != nil && wf.ExecutionMode == "train" {
 		if err := d.rsi.EnsureSession(ctx, &service.Goal{
-			ID: goalID, DomainID: r.DomainID,
+			ID: goalID, ProjectID: r.ProjectID,
 			AssigneeType: assigneeType, AssigneeID: assigneeID,
 			BlueprintVersionID: wf.BlueprintVersionID,
 			ExecutionMode:      wf.ExecutionMode,

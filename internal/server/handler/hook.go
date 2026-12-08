@@ -186,16 +186,16 @@ func (h *Handlers) bindDomainHook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	out, err := h.Hooks.BindDomain(r.Context(), r.PathValue("domainID"), req.HookID, req.Event, req.Seq, req.Params)
+	out, err := h.Hooks.BindDomain(r.Context(), r.PathValue("projectID"), req.HookID, req.Event, req.Seq, req.Params)
 	writeJSON(w, out, err)
 }
 
 func (h *Handlers) listDomainHooks(w http.ResponseWriter, r *http.Request) {
-	out, err := h.Hooks.DomainHooks(r.Context(), r.PathValue("domainID"))
+	out, err := h.Hooks.DomainHooks(r.Context(), r.PathValue("projectID"))
 	writeJSON(w, out, err)
 }
 
 func (h *Handlers) unbindDomainHook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"deleted": r.PathValue("bindingID")},
-		h.Hooks.UnbindDomain(r.Context(), r.PathValue("domainID"), r.PathValue("bindingID")))
+		h.Hooks.UnbindDomain(r.Context(), r.PathValue("projectID"), r.PathValue("bindingID")))
 }

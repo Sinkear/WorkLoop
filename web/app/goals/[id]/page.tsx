@@ -240,8 +240,8 @@ function GoalDetailPageInner() {
     : goal.assignee_id
       ? (agentName(goal.assignee_id) || goal.assignee_id)
       : "-";
-  const domain = domains?.find((d) => d.id === goal.domain_id);
-  const projectName = domain?.name || (goal.domain_id ? "未知项目" : "—");
+  const domain = domains?.find((d) => d.id === goal.project_id);
+  const projectName = domain?.name || (goal.project_id ? "未知项目" : "—");
   // 验收级别是项目级不变量（RSI-SCOPE-2026-12 D1）：任务只继承，没有
   // 任务级覆盖。“与项目不一致”只可能出现在 P0 之前写入的历史行上。
   const acceptanceSource = !domain
@@ -316,11 +316,11 @@ function GoalDetailPageInner() {
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
               <span className="inline-flex min-w-0 items-center gap-1">
                 项目
-                {goal.domain_id ? (
+                {goal.project_id ? (
                   <Link
-                    href={`/projects/${goal.domain_id}`}
+                    href={`/projects/${goal.project_id}`}
                     className="min-w-0 truncate text-ink-2 transition-colors hover:text-accent"
-                    title={domain?.name || goal.domain_id}
+                    title={domain?.name || goal.project_id}
                   >
                     {projectName}
                   </Link>
@@ -571,7 +571,7 @@ function GoalDetailPageInner() {
           acceptanceSource={acceptanceSource}
           tab={railTab}
           onTabChange={setRailTab}
-          workspaceAvailable={domains?.find((d) => d.id === goal.domain_id)?.type === "scratch"}
+          workspaceAvailable={domains?.find((d) => d.id === goal.project_id)?.type === "scratch"}
           className="lg:h-[930px]"
         />
       </div>

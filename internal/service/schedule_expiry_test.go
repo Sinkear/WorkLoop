@@ -14,8 +14,8 @@ func TestExpireStaleScheduledRuns(t *testing.T) {
 	gs, rs, _, st := newTestCluster(t)
 	ctx := context.Background()
 	agent := seedAgent(t, st, "A")
-	domainID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "sched", AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domainID})
+	projectID := seedDomain(t, st)
+	g, err := gs.Create(ctx, Goal{Title: "sched", AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: projectID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestExpireStaleScheduledRuns(t *testing.T) {
 	}
 
 	// A fresh schedule-fired run (queued just now) survives the sweep.
-	g2, err := gs.Create(ctx, Goal{Title: "sched2", AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domainID})
+	g2, err := gs.Create(ctx, Goal{Title: "sched2", AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: projectID})
 	if err != nil {
 		t.Fatal(err)
 	}

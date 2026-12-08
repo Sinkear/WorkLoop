@@ -29,19 +29,19 @@ func TestParallelConsultWorktreeDetaches(t *testing.T) {
 	mustRunGit(t, src, "add", ".")
 	mustRunGit(t, src, "commit", "-m", "init")
 
-	domainID := "test-domain"
+	projectID := "test-domain"
 	goalID := "test-goal"
 	d := &Daemon{}
 
 	// The owner claims the goal branch (its only checkout).
-	ownerWt, err := d.ensureRunWorktreeFor(ctx, "run-owner", domainID, goalID, "", "owner", "file://"+src, "", "main")
+	ownerWt, err := d.ensureRunWorktreeFor(ctx, "run-owner", projectID, goalID, "", "owner", "file://"+src, "", "main")
 	if err != nil {
 		t.Fatalf("owner worktree: %v", err)
 	}
 
 	// A parallel consult must succeed on a detached snapshot — not fail on
 	// the branch already being checked out.
-	consultWt, err := d.ensureRunWorktreeFor(ctx, "run-consult", domainID, goalID, "", "consult", "file://"+src, "", "main")
+	consultWt, err := d.ensureRunWorktreeFor(ctx, "run-consult", projectID, goalID, "", "consult", "file://"+src, "", "main")
 	if err != nil {
 		t.Fatalf("parallel consult worktree: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestParallelConsultWorktreeDetaches(t *testing.T) {
 		t.Fatalf("owner worktree must still hold the branch, got %q (err %v)", out2, err)
 	}
 	// A review run shares the read-only path.
-	reviewWt, err := d.ensureRunWorktreeFor(ctx, "run-review", domainID, goalID, "", "review", "file://"+src, "", "main")
+	reviewWt, err := d.ensureRunWorktreeFor(ctx, "run-review", projectID, goalID, "", "review", "file://"+src, "", "main")
 	if err != nil {
 		t.Fatalf("parallel review worktree: %v", err)
 	}

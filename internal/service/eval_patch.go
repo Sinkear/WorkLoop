@@ -98,7 +98,7 @@ func (s *EvalService) StageCandidate(ctx context.Context, suiteID, baseVersionID
 	// V7: the acceptance level is the project's, and it is checked at the same
 	// moment the patch becomes a version — a hootl project cannot be handed a
 	// gate-bearing candidate by a well-meaning proposer.
-	level, _, err := effectiveDomainLevel(ctx, s.st.DB(), su.DomainID)
+	level, _, err := effectiveDomainLevel(ctx, s.st.DB(), su.ProjectID)
 	if err != nil {
 		return nil, err
 	}

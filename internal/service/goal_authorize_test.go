@@ -47,7 +47,7 @@ func TestAuthorizeApproveReleasesGoalToContinue(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st) // frozen, NO gates: completion would auto-done
 
-	g, err := gs.Create(ctx, Goal{Title: "升级 kimicode", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID, Category: "hitl"})
+	g, err := gs.Create(ctx, Goal{Title: "升级 kimicode", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID, Category: "hitl"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestAuthorizeRejectSendsItBack(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID, Category: "hitl"})
+	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID, Category: "hitl"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestAuthorizeParkSkipsReviewerRuns(t *testing.T) {
 	if _, err := squadSvc.AddMember(ctx, sq.ID, "agent", agentA, "reviewer"); err != nil {
 		t.Fatalf("add reviewer: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "squad gated", AssigneeType: "squad", AssigneeID: sq.ID, Status: "active", DomainID: domID, Category: "hitl"})
+	g, err := gs.Create(ctx, Goal{Title: "squad gated", AssigneeType: "squad", AssigneeID: sq.ID, Status: "active", ProjectID: domID, Category: "hitl"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAuthorizeSurvivesPendingSubGoals(t *testing.T) {
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "pipeline", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID, Category: "hitl"})
+	g, err := gs.Create(ctx, Goal{Title: "pipeline", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID, Category: "hitl"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestAuthorizeFromDeadRunRejected(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestAuthorizeNonOwnerRejected(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestSubmitReviewWithPendingSubGoalsRejected(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestAuthorizeDuplicateDecisionIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID, Category: "hitl"})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID, Category: "hitl"})
 	if err != nil {
 		t.Fatal(err)
 	}

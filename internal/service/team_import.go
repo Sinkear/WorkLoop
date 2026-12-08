@@ -29,7 +29,7 @@ import (
 // recognition.
 const (
 	importDomainName = "团队导入"
-	importKeyDomain  = "builtin.teamimport.domain_id"
+	importKeyDomain  = "builtin.teamimport.project_id"
 	// ImportCreatedByID is the stable creator id stamped on every import goal
 	// (created_by_type='system'). The daemon recognizes import goals by this
 	// pair — no schedule lookup needed (unlike digest, whose created_by_id is
@@ -223,7 +223,7 @@ func (s *TeamImportService) ImportTeam(ctx context.Context, req ImportRequest) (
 	goal, err := s.goalSvc.Create(ctx, Goal{
 		Title:            importGoalTitle,
 		Description:      prompt,
-		DomainID:         domain.ID,
+		ProjectID:         domain.ID,
 		AssigneeType:     "agent",
 		AssigneeID:       steward.ID,
 		Status:           "active",
@@ -262,7 +262,7 @@ func (s *TeamImportService) ImportTeam(ctx context.Context, req ImportRequest) (
 // seedImportDomain resolves (and if needed creates) the team-import scratch
 // domain — mirrors digest's s_digestDomain (digest_seed.go:205). Returns nil
 // when seeding must abort (a non-scratch domain owns the name). Idempotent via
-// the builtin.teamimport.domain_id app_settings marker.
+// the builtin.teamimport.project_id app_settings marker.
 func (s *TeamImportService) seedImportDomain(ctx context.Context) *Domain {
 	// Marker hit: the row must still exist and still be scratch.
 	if id := importMarkerValue(ctx, s.st, importKeyDomain); id != "" {

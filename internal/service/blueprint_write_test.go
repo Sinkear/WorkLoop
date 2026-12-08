@@ -87,7 +87,7 @@ func TestRecordBlueprintWritesSkipsUnpinnedGoal(t *testing.T) {
 	agent := seedAgent(t, st, "bw-owner")
 	domID := seedDomain(t, st)
 	g, err := gs.Create(ctx, Goal{
-		Title: "bw unpinned", DomainID: domID, AssigneeType: "agent", AssigneeID: agent,
+		Title: "bw unpinned", ProjectID: domID, AssigneeType: "agent", AssigneeID: agent,
 		Status: "backlog", Category: "hitl",
 	})
 	if err != nil {
@@ -117,7 +117,7 @@ func TestPlanAlignmentFlagsUnattributedWrites(t *testing.T) {
 	v := seedPublishedContent(t, bs, "bw-unattr-bp",
 		strings.ReplaceAll(bpJSON("bw-unattr", "second"), "agent:WORKER", "agent:"+worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "bw unattr", DomainID: domID, AssigneeType: "agent", AssigneeID: owner,
+		Title: "bw unattr", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner,
 		Status: "backlog", Category: "hitl", BlueprintVersionID: v.ID,
 	})
 	if err != nil {

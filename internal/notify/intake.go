@@ -70,9 +70,9 @@ func intakeSchemaBody() string {
 	return `intake.json 结构：
 {
   "intent": "create_goal|goal_list|goal_cancel|goal_assign|goal_reopen|goal_delete|goal_status|review_list|create_schedule|schedule_list|schedule_stop|schedule_enable|schedule_delete|create_agent|agent_list|agent_delete|agent_update|create_squad|squad_list|squad_detail|squad_update|squad_add_member|squad_remove_member|squad_delete|import_team|domain_create|domain_list|domain_delete|skill_list|skill_delete|unknown",
-  "goal": {"title": "", "description": "", "assignee_id": "", "assignee_type": "", "domain_id": "", "category": ""},
+  "goal": {"title": "", "description": "", "assignee_id": "", "assignee_type": "", "project_id": "", "category": ""},
   "goal_id": "",
-  "schedule": {"name": "", "title": "", "description": "", "cron": "", "assignee_id": "", "assignee_type": "", "domain_id": "", "category": ""},
+  "schedule": {"name": "", "title": "", "description": "", "cron": "", "assignee_id": "", "assignee_type": "", "project_id": "", "category": ""},
   "agent": {"name": "", "runtime_id": "", "description": "", "system_prompt": "", "skills": [], "skills_specified": false},
   "squad": {"name": "", "leader_id": "", "description": "", "instructions": "", "member_ids": []},
   "import_team": {"git_url": "", "branch": "", "credentials": ""},
@@ -83,7 +83,7 @@ func intakeSchemaBody() string {
 意图说明：
 - create_goal：用户想创建/安排一个任务。title 必填（简洁的任务标题）；description 放细节；assignee_id 从下面的 agent 或 squad 名单里选最合适的 id（必须真实存在）；assignee_type 填 "agent" 或 "squad"（与 assignee_id 对应，默认 agent）；用户说"找个团队做"时选 squad 并填 assignee_type="squad"；用户没指定时选最合理的。
   title/description 用【直接指令口吻】写任务本身（如"优化 README 文档"），不要用"用户希望/用户想要"等转述口吻——执行 agent 看到的就是任务描述，不需要知道它是谁说的。
-  domain_id 是【必要参数】：只有当用户的消息明确提到某个仓库/域（"在 test-repo 上做 xxx"、"给 workloop 加个功能"）时才填；用户没明确指定时 domain_id 留空字符串（不要猜、不要选第一个）——平台会反问用户指定仓库。有多个可用域时尤其不能猜。
+  project_id 是【必要参数】：只有当用户的消息明确提到某个仓库/域（"在 test-repo 上做 xxx"、"给 workloop 加个功能"）时才填；用户没明确指定时 project_id 留空字符串（不要猜、不要选第一个）——平台会反问用户指定仓库。有多个可用域时尤其不能猜。
   category 是验收类别："hitl"（默认，任务完成后需要人工审批/复检）或 "hootl"（任务完成即直接结束，跳过人工复检）。只有用户明确表达"不需要人工复检/免审批/自动验收/完成后直接结束"时才填 "hootl"；用户没提时留空字符串（平台默认 hitl），不要猜。
 - review_list：用户想查看待审批/卡点清单。不需要其他字段。
 - goal_status：用户问某个任务/目标的状态。goal_id 填用户提到的 id（可能是短 id，照抄）。
@@ -92,7 +92,7 @@ func intakeSchemaBody() string {
 - goal_assign：用户想把某个任务转交给另一个 agent 或 squad。goal_id 填要转交的任务 id（可能是短 id，照抄）；goal.assignee_id 填新执行者的 id（从名单里选，必须真实存在）；goal.assignee_type 填 "agent" 或 "squad"（与 assignee_id 对应，默认 agent）；goal.description 填转交说明/原因（可选）。
 - goal_reopen：用户想重开/恢复一个已结束（完成/失败/取消）的任务。goal_id 填要重开的任务 id（可能是短 id，照抄）；goal.description 填重开原因（可选）。
 - goal_delete：用户想彻底删除某个任务（含其运行记录、子目标、评论等）。goal_id 填要删除的任务 id（可能是短 id，照抄）；多个任务用逗号分隔。
-- create_schedule：用户想创建定时任务/周期性任务（"每 1 个小时做 xxx"、"每天 9 点跑 xxx"、"每周一 xxx"）。schedule.name 填简短任务名；schedule.title 填每次触发时创建的任务标题；schedule.cron 把自然语言频率转成 5 段标准 cron 表达式；schedule.assignee_id 和 schedule.domain_id 从名单里选（必须真实存在）；schedule.assignee_type 填 "agent" 或 "squad"（与 assignee_id 对应，默认 agent）。schedule.category 是该定时任务每次触发后生成任务的验收类别："hitl"（默认）或 "hootl"（免人工复检）；只有用户明确说不需要人工复检时才填 "hootl"，否则留空。
+- create_schedule：用户想创建定时任务/周期性任务（"每 1 个小时做 xxx"、"每天 9 点跑 xxx"、"每周一 xxx"）。schedule.name 填简短任务名；schedule.title 填每次触发时创建的任务标题；schedule.cron 把自然语言频率转成 5 段标准 cron 表达式；schedule.assignee_id 和 schedule.project_id 从名单里选（必须真实存在）；schedule.assignee_type 填 "agent" 或 "squad"（与 assignee_id 对应，默认 agent）。schedule.category 是该定时任务每次触发后生成任务的验收类别："hitl"（默认）或 "hootl"（免人工复检）；只有用户明确说不需要人工复检时才填 "hootl"，否则留空。
 - schedule_list：用户想查看定时任务/计划任务清单。不需要其他字段。
 - schedule_stop：用户想停掉/取消某个定时任务。schedule.name 填用户提到的定时任务名（照抄用户说的名字，可以不完全匹配）。
 - schedule_enable：用户想重新启用/恢复某个已停用的定时任务。schedule.name 填用户提到的定时任务名（照抄用户说的名字）。
@@ -215,13 +215,13 @@ func (s *IntakeService) BuildPrompt(ctx context.Context, text string) (string, e
 
 // Enqueue dispatches the intake parse run. The run is platform-level — it
 // has no owning domain (the parser works from the prompt alone) — so
-// domainID is "" and EnqueueProcessorRun coalesces on (run_type="intake",
-// domain_id="", agent_id): a backlog of intake messages on the same parser
+// projectID is "" and EnqueueProcessorRun coalesces on (run_type="intake",
+// project_id="", agent_id): a backlog of intake messages on the same parser
 // agent folds into one queued run rather than duplicating. msgID (the Feishu
 // message id) is NOT a coalesce key here — the connector already deduplicates
-// inbound events, and stuffing msgID into the domain_id slot both broke
+// inbound events, and stuffing msgID into the project_id slot both broke
 // coalescing (every message has a different id → never folds) and tripped
-// nothing only because run.domain_id has no FK; semantically it was wrong.
+// nothing only because run.project_id has no FK; semantically it was wrong.
 func (s *IntakeService) Enqueue(ctx context.Context, msgID, prompt string) (*service.Run, error) {
 	_ = msgID // retained in the signature for connector compatibility
 	if s.runSvc == nil {
@@ -290,7 +290,7 @@ func (s *IntakeService) LoadDraft(ctx context.Context) (*IntakeDraft, bool) {
 // side (BuildPrompt context) lists skills as missing only when the draft's
 // skills_specified is false, which missingFields checks inline.
 var requiredFields = map[string][]string{
-	"goal":   {"title", "domain_id", "assignee_id"},
+	"goal":   {"title", "project_id", "assignee_id"},
 	"agent":  {"name", "runtime_id"},
 	"squad":  {"name", "leader_id"},
 	"domain": {"name", "git_url"},
@@ -422,7 +422,7 @@ func knownFieldsBody(kind, payload string) string {
 // "缺失字段" list. Falls back to the key itself.
 func fieldName(kind, key string) string {
 	names := map[string]map[string]string{
-		"goal":   {"title": "标题", "domain_id": "项目/仓库", "assignee_id": "执行的 agent"},
+		"goal":   {"title": "标题", "project_id": "项目/仓库", "assignee_id": "执行的 agent"},
 		"agent":  {"name": "名称", "runtime_id": "运行时"},
 		"squad":  {"name": "名称", "leader_id": "leader agent"},
 		"domain": {"name": "名称", "git_url": "仓库地址"},

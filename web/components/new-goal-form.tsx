@@ -64,7 +64,7 @@ export function NewGoalForm({
   const domains = domainsProp ?? domainsData;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [domainId, setDomainId] = useState("");
+  const [projectId, setDomainId] = useState("");
   const [domainErr, setDomainErr] = useState("");
   const [assigneeType, setAssigneeType] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
@@ -110,9 +110,9 @@ export function NewGoalForm({
   // 工作流列表按小队取：只有该小队的已发布工作流才出现在下拉里。
   // 没选小队时传一个不可能命中的 id，避免顺带拉全量列表（全局工作流不能钉）。
   const scopedSquadId = assigneeType === "squad" && assigneeId ? assigneeId : "__none__";
-  const { data: squadBlueprints, isPending: squadWorkflowsPending } = useBlueprints(scopedSquadId, domainId);
+  const { data: squadBlueprints, isPending: squadWorkflowsPending } = useBlueprints(scopedSquadId, projectId);
   // 任务挂项目时优先选这个项目里的小队；项目还没挂小队就退回全量列表。
-  const { data: projectSquads, isPending: projectSquadsPending } = useProjectSquads(domainId);
+  const { data: projectSquads, isPending: projectSquadsPending } = useProjectSquads(projectId);
   const squadWorkflows = (squadBlueprints ?? []).filter((b) => b.latest_version_id);
   const loopSquadId = loopMode && assigneeType === "squad" && assigneeId ? assigneeId : "";
   const {
@@ -155,7 +155,7 @@ export function NewGoalForm({
     : skipDefault
       ? ""
       : defaultBlueprint?.id ?? "";
-  const loopSuites = (squadSuites ?? []).filter((s) => !domainId || s.domain_id === domainId);
+  const loopSuites = (squadSuites ?? []).filter((s) => !projectId || s.project_id === projectId);
   const exactDraftSuite = loopSuites.find(
     (s) => s.status === "draft" && s.blueprint_version_id === effectiveWorkflowVersionId,
   );
@@ -176,10 +176,10 @@ export function NewGoalForm({
   );
   const loopFrozenSuite = exactFrozenSuite ?? workflowFrozenSuite;
   const loopDraftSuite = exactDraftSuite ?? workflowDraftSuite;
-  const loopSuiteReady = !loopMode || (!!domainId && !!loopFrozenSuite);
+  const loopSuiteReady = !loopMode || (!!projectId && !!loopFrozenSuite);
   const evalGuardHref = (() => {
     const params = new URLSearchParams();
-    if (domainId) params.set("domain_id", domainId);
+    if (projectId) params.set("project_id", projectId);
     if (assigneeId) params.set("squad_id", assigneeId);
     if (loopDraftSuite?.id) params.set("suite", loopDraftSuite.id);
     else if (!loopFrozenSuite) params.set("new", "1");
@@ -299,17 +299,17 @@ export function NewGoalForm({
     // The project's squad pool must be known before choosing/locking, or a
     // deep-linked project resolves later and the already-locked global squad
     // would never be re-evaluated against the project's own squads.
-    if (domainId && projectSquadsPending) return;
+    if (projectId && projectSquadsPending) return;
     // 只在「还没选」或「项目真的变了」时自动选；工作流/小队列表 refetch
     // 不能悄悄把用户已经填表单时的负责人换掉。
-    if (assigneeId && autoSquadRef.current === assigneeId && autoDomainRef.current === domainId) {
+    if (assigneeId && autoSquadRef.current === assigneeId && autoDomainRef.current === projectId) {
       return;
     }
     const list = squads ?? [];
     if (!list.length) return;
     const inProject = new Set((projectSquads ?? []).map((p) => p.squad_id));
     const candidates =
-      domainId && inProject.size > 0 ? list.filter((s) => inProject.has(s.id)) : list;
+      projectId && inProject.size > 0 ? list.filter((s) => inProject.has(s.id)) : list;
     const pool = candidates.length ? candidates : list;
     // 只优先「默认工作流确实已发布」的小队：ID 非空但只有草稿时，任务仍会
     // 退化成自动拆解，选它等于让用户以为会自迭代却没迭代。
@@ -322,12 +322,12 @@ export function NewGoalForm({
     // 表单已经选了别人（例如用户手动选的 squad）就不动它。
     if (assigneeId && assigneeId !== autoSquadRef.current) return;
     autoSquadRef.current = preferred.id;
-    autoDomainRef.current = domainId;
+    autoDomainRef.current = projectId;
     if (assigneeId === preferred.id) return;
     setAssigneeType("squad");
     setAssigneeId(preferred.id);
     setAssigneeErr("");
-  }, [squads, projectSquads, projectSquadsPending, domainId, assigneeTouched, assigneeId, loopMode, initialSquadId]);
+  }, [squads, projectSquads, projectSquadsPending, projectId, assigneeTouched, assigneeId, loopMode, initialSquadId]);
 
   // 迭代默认：有工作流（显式钉或小队默认在生效）就开，自动拆解就关；
   // 用户手动勾过之后尊重用户选择，不再随字段变化来回跳。
@@ -336,7 +336,7 @@ export function NewGoalForm({
   }, [workflowInEffect, reviewTouched]);
 
   const projectLevel = (() => {
-    const lvl = domains?.find((d) => d.id === domainId)?.acceptance_level;
+    const lvl = domains?.find((d) => d.id === projectId)?.acceptance_level;
     return lvl === "hitl" || lvl === "hootl" ? lvl : "";
   })();
   // 验收级别是项目级不变量（RSI-SCOPE-2026-12 D1）：任务从项目继承，
@@ -403,11 +403,11 @@ export function NewGoalForm({
     // 任务必须挂在项目下（DESIGN.md §2 / IA：项目是任务的第一层上下文）。
     // 不再给「无项目 backlog」开后门：没有项目就没有 worktree、验收策略和
     // 项目级默认绑定，任务落地后无处可执行。
-    if (!domainId) {
+    if (!projectId) {
       setDomainErr("请选择所属项目——任务必须挂在一个项目下（项目提供 worktree、验收策略与工作流）");
       return;
     }
-    body.domain_id = domainId;
+    body.project_id = projectId;
     // Loop 的第一道门：小队 + 工作流必须先有一套冻结评测集。前端先拦，
     // 服务端还会用 require_eval_suite 再校验一次（绕过表单也进不来）。
     if (loopMode) {
@@ -609,7 +609,7 @@ export function NewGoalForm({
           </div>
           {!assigneeId || assigneeType !== "squad" ? (
             <p className="mt-1">先选择小队：评测集按小队与工作流归属，不能跨小队复用。</p>
-          ) : !domainId ? (
+          ) : !projectId ? (
             <p className="mt-1">先选择执行项目：评测集按「小队 + 工作流 + 项目」匹配，不能跨项目复用。</p>
           ) : !effectiveWorkflowVersionId ? (
             <p className="mt-1">
@@ -687,7 +687,7 @@ export function NewGoalForm({
         </div>
         <Field label="所属项目" hint="必填：任务必须挂在项目下（项目提供 worktree、验收策略与工作流）">
           <select
-            value={domainId}
+            value={projectId}
             onChange={(e) => {
               setDomainId(e.target.value);
               setDomainErr("");
@@ -711,7 +711,7 @@ export function NewGoalForm({
               ? "HOOTL 免复检——由所属项目决定；改项目级别才能改"
               : projectLevel === "hitl"
                 ? "HITL 人工验收——由所属项目决定；改项目级别才能改"
-                : domainId
+                : projectId
                   ? "项目未设置验收级别 → 按 HITL"
                   : "选择项目后继承；未选项目默认 HITL"
           }

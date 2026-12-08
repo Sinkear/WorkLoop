@@ -13,7 +13,7 @@ func TestMentionIntentDeliveredOnFinish(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 1)
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "intent", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "intent", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestMentionIntentsBatchIntoOneFollowUp(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 1)
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "intent-batch", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "intent-batch", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestMentionIntentDroppedOnTerminalGoal(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 1)
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "intent-terminal", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "intent-terminal", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestMentionIntentDeliversWhenLiveRunAlreadyGone(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedExecutorAgent(t, st, "A", 1)
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "intent-race", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "intent-race", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

@@ -61,7 +61,7 @@ func TestEvalHTTPRoutes(t *testing.T) {
 	}
 
 	rec := call(t, http.MethodPost, "/eval/suites",
-		`{"domain_id":"`+dom.ID+`","blueprint_version_id":"bv-1","source":"conversation"}`)
+		`{"project_id":"`+dom.ID+`","blueprint_version_id":"bv-1","source":"conversation"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create suite: %d %s", rec.Code, rec.Body.String())
 	}

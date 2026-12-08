@@ -230,7 +230,7 @@ export function GoalBoard({
   const projectOf = useMemo(() => {
     const m = new Map<string, string>();
     for (const d of domains ?? []) m.set(d.id, d.name);
-    return (g: Goal) => m.get(g.domain_id) || "";
+    return (g: Goal) => m.get(g.project_id) || "";
   }, [domains]);
 
   const byCol = useMemo(() => {

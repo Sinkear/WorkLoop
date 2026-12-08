@@ -44,7 +44,7 @@ func TestReconcileParksInReviewWithGates(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestReviewApproveKeepsGoalParkedUntilDeliver(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	r := enqueueFirst(t, rs, g)
 	_ = r
 	finishWithMergeGate(t, st, rs, enqueueFirst(t, rs, g), "ok")
@@ -121,7 +121,7 @@ func TestReviewRejectSendsBackWithReason(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	finishWithMergeGate(t, st, rs, enqueueFirst(t, rs, g), "ok")
 
 	got, err := gs.ResolveReview(ctx, g.ID, "", "reject", "方向不对，把 X 改成 Y 再看", "human")
@@ -185,7 +185,7 @@ func TestReviewRejectThenApproveRoundTrip(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	finishWithMergeGate(t, st, rs, enqueueFirst(t, rs, g), "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, "", "reject", "改一下", "human"); err != nil {
 		t.Fatalf("reject: %v", err)
@@ -222,7 +222,7 @@ func TestReviewRecordsRunID(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 
@@ -248,7 +248,7 @@ func TestReviewRecordsGateRule(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	if err := rs.Finish(ctx, run.ID, "completed", "ok"); err != nil {
 		t.Fatalf("finish: %v", err)
@@ -275,7 +275,7 @@ func TestMarkDeliveredFailureStaysInReview(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	finishWithMergeGate(t, st, rs, enqueueFirst(t, rs, g), "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, "", "approve", "", "human"); err != nil {
 		t.Fatalf("approve: %v", err)
@@ -306,7 +306,7 @@ func TestReviewMentionQueuesIntentAndReopen(t *testing.T) {
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	finishWithMergeGate(t, st, rs, enqueueFirst(t, rs, g), "ok")
 	if got, _ := gs.Get(ctx, g.ID); got.Status != "review" {
 		t.Fatalf("setup: expected review, got %q", got.Status)
@@ -375,7 +375,7 @@ func TestReviewRejectBlockedWhileDelivering(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, run.ID, "approve", "", "human"); err != nil {
@@ -406,7 +406,7 @@ func TestHumanWordsLandInCommentFeed(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, run.ID, "reject", "方向不对，把 X 改成 Y", "human"); err != nil {
@@ -435,7 +435,7 @@ func TestReopenReasonInFeed(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	enqueueFirst(t, rs, g)
 	if _, err := st.DB().ExecContext(ctx, `UPDATE goal SET status='failed' WHERE id=?`, g.ID); err != nil {
 		t.Fatal(err)
@@ -473,7 +473,7 @@ func TestMarkDeliveredIdempotent(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, run.ID, "approve", "", "human"); err != nil {
@@ -513,7 +513,7 @@ func TestResolveReviewStaleApproveRetriggersDeliver(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 
@@ -588,7 +588,7 @@ func TestResolveReviewRecentApproveStillRejected(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	run := enqueueFirst(t, rs, g)
 	finishWithMergeGate(t, st, rs, run, "ok")
 	if _, err := gs.ResolveReview(ctx, g.ID, run.ID, "approve", "", "human"); err != nil {

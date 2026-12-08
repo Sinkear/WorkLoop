@@ -37,7 +37,7 @@ func newVerifyFixture(t *testing.T) *verifyFixture {
 	b := seedAgent(t, st, "b")
 	qa := seedAgent(t, st, "qa")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestSweepVerifyingStaleWithoutVerifyRun(t *testing.T) {
 	b := seedAgent(t, st, "b")
 	qa := seedAgent(t, st, "qa")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestCreateSubGoalRejectsSelfVerification(t *testing.T) {
 	a := seedAgent(t, st, "a")
 	b := seedAgent(t, st, "b")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: domID, AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

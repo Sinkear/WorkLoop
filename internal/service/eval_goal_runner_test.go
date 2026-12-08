@@ -87,7 +87,7 @@ func TestGoalWorkflowRunnerCollectsCostAndProbeContext(t *testing.T) {
 	dom := seedLevelDomain(t, st, "cost-domain", AcceptanceHITL)
 	goalID := newID()
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at,blueprint_version_id,source_ref,execution_context)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at,blueprint_version_id,source_ref,execution_context)
 		 VALUES (?,?,?,?,?,?,?,?,?,?)`, goalID, "cost probe", dom, "agent", worker, "active", now(), "bpv-1", "rsi:training:test", GoalExecutionContextProbe); err != nil {
 		t.Fatalf("seed goal: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestGoalWorkflowRunnerTimeoutCancelsProbeGoal(t *testing.T) {
 	gs := NewGoalService(st, events.NewBus())
 	r := &GoalWorkflowRunner{Goals: gs, Store: st, Timeout: 30 * time.Millisecond, PollEvery: 10 * time.Millisecond, AssigneeType: "agent", AssigneeID: worker}
 	_, err := r.RunWorkflow(ctx, WorkflowRequest{
-		DomainID: dom, BlueprintVersionID: seedPublishedContent(t, bs, "timeout-probe-2", strings.ReplaceAll(bpJSON("timeout probe", "finish"), "agent:WORKER", "agent:"+worker)).ID, Title: "timeout probe", Prompt: "work",
+		ProjectID: dom, BlueprintVersionID: seedPublishedContent(t, bs, "timeout-probe-2", strings.ReplaceAll(bpJSON("timeout probe", "finish"), "agent:WORKER", "agent:"+worker)).ID, Title: "timeout probe", Prompt: "work",
 		BudgetUSD: 1,
 	})
 	if err == nil {
@@ -213,7 +213,7 @@ func TestLifecycleExcludesProbeAndIncludesTrainGoal(t *testing.T) {
 	domain := seedLevelDomain(t, st, "lifecycle-domain", AcceptanceHOOTL)
 
 	probe, err := gs.Create(ctx, Goal{
-		Title: "probe goal", DomainID: domain, AssigneeType: "agent", AssigneeID: worker,
+		Title: "probe goal", ProjectID: domain, AssigneeType: "agent", AssigneeID: worker,
 		SourceRef: "rsi:training:lifecycle", ExecutionContext: GoalExecutionContextProbe,
 	})
 	if err != nil {
@@ -223,7 +223,7 @@ func TestLifecycleExcludesProbeAndIncludesTrainGoal(t *testing.T) {
 		t.Fatalf("activate probe: %v", err)
 	}
 	train, err := gs.Create(ctx, Goal{
-		Title: "train goal", DomainID: domain, AssigneeType: "agent", AssigneeID: worker,
+		Title: "train goal", ProjectID: domain, AssigneeType: "agent", AssigneeID: worker,
 		ExecutionMode: "train", ExecutionContext: GoalExecutionContextTrain,
 	})
 	if err != nil {

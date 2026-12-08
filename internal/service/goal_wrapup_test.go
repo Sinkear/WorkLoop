@@ -33,7 +33,7 @@ func TestIdleWrapupWakesOwnerOnce(t *testing.T) {
 	agent := seedAgent(t, st, "idle-owner")
 	g, err := gs.Create(ctx, Goal{
 		Title: "idle goal", AssigneeType: "agent", AssigneeID: agent,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -115,7 +115,7 @@ func TestIdleWrapupZeroRunsUntouched(t *testing.T) {
 	agent := seedAgent(t, st, "no-run")
 	g, err := gs.Create(ctx, Goal{
 		Title: "no runs", AssigneeType: "agent", AssigneeID: agent,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -149,7 +149,7 @@ func TestSubmitForReview(t *testing.T) {
 	agent := seedAgent(t, st, "submit-owner")
 	g, err := gs.Create(ctx, Goal{
 		Title: "submit me", AssigneeType: "agent", AssigneeID: agent,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -222,7 +222,7 @@ func TestSubmitForReviewRefusals(t *testing.T) {
 	// Live run (the Create-time queued owner run) blocks the submit.
 	live, err := gs.Create(ctx, Goal{
 		Title: "live", AssigneeType: "agent", AssigneeID: agent,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestSubmitForReviewRefusals(t *testing.T) {
 	// Default reason.
 	idle, err := gs.Create(ctx, Goal{
 		Title: "idle", AssigneeType: "agent", AssigneeID: agent,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatal(err)

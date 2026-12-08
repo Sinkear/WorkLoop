@@ -163,7 +163,7 @@ export interface CreateGoalBody {
   title: string;
   description?: string;
   parent_id?: string;
-  domain_id?: string;
+  project_id?: string;
   assignee_type?: string;
   assignee_id?: string;
   status?: string;
@@ -443,24 +443,24 @@ export const setDomainWebhookSecret = (id: string, secret: string) =>
 // 同一仓库可以被多个小队各建一条 connection，各自有独立的
 // /webhooks/{provider}/{id} 端点，注册 hook 时互不覆盖。
 // ── ProjectSquad（小队加入项目：不依赖仓库/webhook） ──
-export const listProjectSquads = (domainId: string) =>
-  api<ProjectSquad[]>(`/domains/${domainId}/squads`);
+export const listProjectSquads = (projectId: string) =>
+  api<ProjectSquad[]>(`/domains/${projectId}/squads`);
 export const listSquadProjects = (squadId: string) =>
   api<ProjectSquad[]>(`/squads/${squadId}/projects`);
-export const addProjectSquad = (domainId: string, squadId: string) =>
-  api<ProjectSquad>(`/domains/${domainId}/squads`, {
+export const addProjectSquad = (projectId: string, squadId: string) =>
+  api<ProjectSquad>(`/domains/${projectId}/squads`, {
     method: "POST",
     body: JSON.stringify({ squad_id: squadId }),
   });
-export const removeProjectSquad = (domainId: string, squadId: string) =>
-  api<void>(`/domains/${domainId}/squads/${squadId}`, { method: "DELETE" });
+export const removeProjectSquad = (projectId: string, squadId: string) =>
+  api<void>(`/domains/${projectId}/squads/${squadId}`, { method: "DELETE" });
 
 export const listConnections = (squadId?: string) =>
   api<Connection[]>(`/connections${squadId ? `?squad_id=${encodeURIComponent(squadId)}` : ""}`);
 // Create returns the connection with a one-time plaintext `secret` field.
 export const createSquadConnection = (
   squadId: string,
-  body: { domain_id: string; events?: string[]; secret?: string },
+  body: { project_id: string; events?: string[]; secret?: string },
 ) => api<Connection>(`/squads/${squadId}/connections`, { method: "POST", body: JSON.stringify(body) });
 export const updateConnection = (
   id: string,
@@ -536,7 +536,7 @@ export interface ScheduleBody {
   description?: string;
   assignee_type?: string;
   assignee_id: string;
-  domain_id: string;
+  project_id: string;
   cron_expression: string;
   timezone?: string;
   category?: string; // hitl | hootl
@@ -647,12 +647,12 @@ export const listSquadWorkflows = (squadId: string, limit = 10) =>
 // 规范图与执行图共用 WorkflowGraph 形状（§4.12），前端零布局改动复用
 // workflow-graph 组件渲染。goal.blueprint_version_id 钉 published 版本，
 // Activate 时编译成 gated sub_goal。
-// domainId 让服务端按项目验收级别过滤：HOOTL 项目下不列出含 gate 的工作流
+// projectId 让服务端按项目验收级别过滤：HOOTL 项目下不列出含 gate 的工作流
 // （筛选器是体验，V7 才是保证——创建/激活仍会被 400 挡住）。
-export const listBlueprints = (squadId?: string, domainId?: string) => {
+export const listBlueprints = (squadId?: string, projectId?: string) => {
   const qs = new URLSearchParams();
   if (squadId) qs.set("squad_id", squadId);
-  if (domainId) qs.set("domain_id", domainId);
+  if (projectId) qs.set("project_id", projectId);
   const q = qs.toString();
   return api<import("./types").Blueprint[]>(q ? `/blueprints?${q}` : "/blueprints");
 };
@@ -660,16 +660,16 @@ export const listBlueprints = (squadId?: string, domainId?: string) => {
 // ── Phase E 评测集（API 在 internal/server/handler/eval.go）────────────
 // 读接口在 daemon 上永远可用；执行接口（validate/rounds/rejudge）需要
 // executor + judge，未配置时服务端 409 并说明缺哪一半。
-export const listEvalSuites = (domainId?: string, squadId?: string) => {
+export const listEvalSuites = (projectId?: string, squadId?: string) => {
   const params = new URLSearchParams();
-  if (domainId) params.set("domain_id", domainId);
+  if (projectId) params.set("project_id", projectId);
   if (squadId) params.set("squad_id", squadId);
   const query = params.toString();
   return api<import("./types").EvalSuite[]>(`/eval/suites${query ? `?${query}` : ""}`);
 };
 
 export const createEvalSuite = (body: {
-  domain_id: string;
+  project_id: string;
   squad_id?: string;
   blueprint_version_id: string;
   blueprint_id?: string;
@@ -912,12 +912,12 @@ export const listGoalHooks = (goalId: string) =>
   api<import("./types").HookBinding[]>(`/goals/${goalId}/hooks`);
 export const unbindGoalHook = (goalId: string, bindingId: string) =>
   api<{ deleted: string }>(`/goals/${goalId}/hooks/${bindingId}`, { method: "DELETE" });
-export const bindDomainHook = (domainId: string, body: { hook_id: string; event: import("./types").HookEvent; seq?: number; params?: Record<string, string> }) =>
-  api<import("./types").HookBinding>(`/domains/${domainId}/hooks`, { method: "POST", body: JSON.stringify(body) });
-export const listDomainHooks = (domainId: string) =>
-  api<import("./types").HookBinding[]>(`/domains/${domainId}/hooks`);
-export const unbindDomainHook = (domainId: string, bindingId: string) =>
-  api<{ deleted: string }>(`/domains/${domainId}/hooks/${bindingId}`, { method: "DELETE" });
+export const bindDomainHook = (projectId: string, body: { hook_id: string; event: import("./types").HookEvent; seq?: number; params?: Record<string, string> }) =>
+  api<import("./types").HookBinding>(`/domains/${projectId}/hooks`, { method: "POST", body: JSON.stringify(body) });
+export const listDomainHooks = (projectId: string) =>
+  api<import("./types").HookBinding[]>(`/domains/${projectId}/hooks`);
+export const unbindDomainHook = (projectId: string, bindingId: string) =>
+  api<{ deleted: string }>(`/domains/${projectId}/hooks/${bindingId}`, { method: "DELETE" });
 
 // ── 对话工作台历史（服务端持久化，bug 2）──
 // 列表只回元数据，打开某一段时才拉整段消息；换浏览器/换 origin 都能看到。
@@ -947,9 +947,9 @@ export const deleteChatConversation = (id: string) =>
 
 
 // ── Loop 工作台 · 训练生命周期 ──
-export const getTrainingLifecycle = (params?: { domainId?: string; days?: number }) => {
+export const getTrainingLifecycle = (params?: { projectId?: string; days?: number }) => {
   const qs = new URLSearchParams();
-  if (params?.domainId) qs.set("domain_id", params.domainId);
+  if (params?.projectId) qs.set("project_id", params.projectId);
   qs.set("days", String(params?.days ?? 90));
   return api<{ loops: TrainingLoop[] }>(`/training/lifecycle?${qs.toString()}`);
 };

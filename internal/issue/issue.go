@@ -265,7 +265,7 @@ func (p *Poller) Poll(ctx context.Context) (int, error) {
 	rows, err := p.st.DB().QueryContext(ctx,
 		`SELECT id, issue_provider, issue_repo, issue_assignee, issue_assignee_type, git_credentials, COALESCE(pull_assignee,''), COALESCE(pull_assignee_type,'') FROM domain
 		 WHERE issue_repo != '' AND git_credentials != '' AND (issue_assignee != '' OR COALESCE(pull_assignee,'') != '')
-		   AND NOT EXISTS (SELECT 1 FROM connection c WHERE c.domain_id = domain.id)`)
+		   AND NOT EXISTS (SELECT 1 FROM connection c WHERE c.project_id = domain.id)`)
 	if err != nil {
 		return 0, err
 	}
@@ -383,14 +383,14 @@ func (p *Poller) pollDomainPulls(ctx context.Context, d trackedDomain) (int, err
 // token comes from its domain (connections never duplicate credentials), and
 // the assignee is always the connection's squad.
 type trackedConnection struct {
-	id, domainID, squadID, provider, repo, events, secret, token string
+	id, projectID, squadID, provider, repo, events, secret, token string
 }
 
 // trackedConnections loads every connection whose domain has a platform token.
 func (p *Poller) trackedConnections(ctx context.Context) ([]trackedConnection, error) {
 	rows, err := p.st.DB().QueryContext(ctx,
-		`SELECT c.id, c.domain_id, c.squad_id, c.provider, c.repo, c.events, c.secret, d.git_credentials
-		   FROM connection c JOIN domain d ON d.id = c.domain_id
+		`SELECT c.id, c.project_id, c.squad_id, c.provider, c.repo, c.events, c.secret, d.git_credentials
+		   FROM connection c JOIN domain d ON d.id = c.project_id
 		  WHERE d.git_credentials != ''`)
 	if err != nil {
 		return nil, err
@@ -399,7 +399,7 @@ func (p *Poller) trackedConnections(ctx context.Context) ([]trackedConnection, e
 	var out []trackedConnection
 	for rows.Next() {
 		var c trackedConnection
-		if err := rows.Scan(&c.id, &c.domainID, &c.squadID, &c.provider, &c.repo, &c.events, &c.secret, &c.token); err != nil {
+		if err := rows.Scan(&c.id, &c.projectID, &c.squadID, &c.provider, &c.repo, &c.events, &c.secret, &c.token); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -426,7 +426,7 @@ func (p *Poller) pollConnection(ctx context.Context, c trackedConnection) (int, 
 			return created, fmt.Errorf("connection %s: %w", c.id, err)
 		}
 		for _, iss := range issues {
-			ok, err := p.CreateGoalForIssue(ctx, c.domainID, c.squadID, "squad", c.provider, c.repo, c.id, iss)
+			ok, err := p.CreateGoalForIssue(ctx, c.projectID, c.squadID, "squad", c.provider, c.repo, c.id, iss)
 			if err != nil {
 				return created, err
 			}
@@ -441,7 +441,7 @@ func (p *Poller) pollConnection(ctx context.Context, c trackedConnection) (int, 
 			return created, fmt.Errorf("connection %s: %w", c.id, err)
 		}
 		for _, pr := range pulls {
-			ok, err := p.CreateGoalForPull(ctx, c.domainID, c.squadID, "squad", c.provider, c.repo, c.id, pr)
+			ok, err := p.CreateGoalForPull(ctx, c.projectID, c.squadID, "squad", c.provider, c.repo, c.id, pr)
 			if err != nil {
 				return created, err
 			}
@@ -468,7 +468,7 @@ func connectionHasEvent(events, want string) bool {
 // Shared by the poller AND the webhook handler — both triggers
 // converge on the same create path, so webhook + poll racing can never
 // double-create. Returns whether a goal was created.
-func (p *Poller) CreateGoalForIssue(ctx context.Context, domainID, assigneeID, assigneeType, provider, repo, connectionID string, iss Issue) (bool, error) {
+func (p *Poller) CreateGoalForIssue(ctx context.Context, projectID, assigneeID, assigneeType, provider, repo, connectionID string, iss Issue) (bool, error) {
 	ref := SourceRef(provider, repo, iss.Number)
 	var exists int
 	if err := p.st.DB().QueryRowContext(ctx,
@@ -488,7 +488,7 @@ func (p *Poller) CreateGoalForIssue(ctx context.Context, domainID, assigneeID, a
 	_, err := p.goalSvc.Create(ctx, service.Goal{
 		Title:         title,
 		Description:   desc,
-		DomainID:      domainID,
+		ProjectID:      projectID,
 		AssigneeType:  assigneeType, // agent | squad (domain 配置决定谁处理 issue)
 		AssigneeID:    assigneeID,
 		Status:        "active",
@@ -526,7 +526,7 @@ func truncate(s string, n int) string {
 // The goal's description carries the PR context INCLUDING the source/target
 // branches — the run's prompt section points the agent at them (fetch the
 // source branch in the worktree to review the diff).
-func (p *Poller) CreateGoalForPull(ctx context.Context, domainID, assigneeID, assigneeType, provider, repo, connectionID string, pr Pull) (bool, error) {
+func (p *Poller) CreateGoalForPull(ctx context.Context, projectID, assigneeID, assigneeType, provider, repo, connectionID string, pr Pull) (bool, error) {
 	ref := PullSourceRef(provider, repo, pr.Number)
 	var exists int
 	if err := p.st.DB().QueryRowContext(ctx,
@@ -541,7 +541,7 @@ func (p *Poller) CreateGoalForPull(ctx context.Context, domainID, assigneeID, as
 	_, err := p.goalSvc.Create(ctx, service.Goal{
 		Title:         title,
 		Description:   desc,
-		DomainID:      domainID,
+		ProjectID:      projectID,
 		AssigneeType:  assigneeType, // agent | squad (域配置决定谁处理 PR)
 		AssigneeID:    assigneeID,
 		Status:        "active",
@@ -662,7 +662,7 @@ func webhookCommentID() string {
 // byte-identical to the stored one) is a no-op. A goal that does not exist
 // yet falls back to CreateGoalForPull (a missed `opened` delivery self-heals
 // here). Returns whether the goal was refreshed.
-func (p *Poller) UpdateGoalForPull(ctx context.Context, domainID, assigneeID, assigneeType, provider, repo, connectionID string, pr Pull) (bool, error) {
+func (p *Poller) UpdateGoalForPull(ctx context.Context, projectID, assigneeID, assigneeType, provider, repo, connectionID string, pr Pull) (bool, error) {
 	ref := PullSourceRef(provider, repo, pr.Number)
 	var goalID string
 	err := p.st.DB().QueryRowContext(ctx,
@@ -670,7 +670,7 @@ func (p *Poller) UpdateGoalForPull(ctx context.Context, domainID, assigneeID, as
 	if errors.Is(err, sql.ErrNoRows) {
 		// The goal does not exist (the `opened` webhook was missed): create it
 		// with the FRESH state — the update self-heals into a create.
-		return p.CreateGoalForPull(ctx, domainID, assigneeID, assigneeType, provider, repo, connectionID, pr)
+		return p.CreateGoalForPull(ctx, projectID, assigneeID, assigneeType, provider, repo, connectionID, pr)
 	}
 	if err != nil {
 		return false, err
@@ -838,7 +838,7 @@ type issueTarget struct {
 func (c *Closer) resolveIssueTarget(ctx context.Context, goalID string) (issueTarget, bool) {
 	var ref, token string
 	err := c.st.DB().QueryRowContext(ctx,
-		`SELECT g.source_ref, d.git_credentials FROM goal g JOIN domain d ON d.id=g.domain_id WHERE g.id=?`, goalID).
+		`SELECT g.source_ref, d.git_credentials FROM goal g JOIN domain d ON d.id=g.project_id WHERE g.id=?`, goalID).
 		Scan(&ref, &token)
 	if err != nil || ref == "" {
 		return issueTarget{}, false // no domain or not source-ref-tracked
@@ -1045,38 +1045,38 @@ func (h *WebhookHandler) Handle(ctx context.Context, body []byte, signature, tok
 	// signature, unparsable payload, missing secret) must carry the domain id
 	// too, otherwise a repo's own delivery panel would show "no failures ever"
 	// while the host keeps retrying a rejected delivery. "" = untracked repo.
-	domainID := h.domainIDFor(ctx, repo)
+	projectID := h.projectIDFor(ctx, repo)
 	secret, err := h.secretFor(ctx, repo)
 	if err != nil {
-		h.recordDelivery(ctx, repo, domainID, "", "", "", false, "webhook secret lookup: "+err.Error())
+		h.recordDelivery(ctx, repo, projectID, "", "", "", false, "webhook secret lookup: "+err.Error())
 		return fmt.Errorf("webhook secret lookup: %w", err)
 	}
 	if secret == "" {
-		h.recordDelivery(ctx, repo, domainID, "", "", "", false, "webhook not configured (no secret)")
+		h.recordDelivery(ctx, repo, projectID, "", "", "", false, "webhook not configured (no secret)")
 		return fmt.Errorf("webhook not configured (no secret)")
 	}
 	// GitHub: X-Hub-Signature-256. GitCode: X-GitCode-Signature-256 (same
 	// HMAC-SHA256) or X-GitCode-Token (plain password mode).
 	if !verifyWebhook(h.provider, secret, body, signature, tokenHeader) {
-		h.recordDelivery(ctx, repo, domainID, "", "", "", false, "bad signature")
+		h.recordDelivery(ctx, repo, projectID, "", "", "", false, "bad signature")
 		return fmt.Errorf("bad signature")
 	}
 	ev, event, err := parseWebhookPayload(body)
 	if err != nil {
-		h.recordDelivery(ctx, repo, domainID, "", "", "", false, err.Error())
+		h.recordDelivery(ctx, repo, projectID, "", "", "", false, err.Error())
 		return err
 	}
 	dispatchedID, err := h.dispatch(ctx, ev)
 	if dispatchedID != "" {
-		domainID = dispatchedID
+		projectID = dispatchedID
 	}
 	if err != nil {
-		h.recordDelivery(ctx, repo, domainID, "", event, ev.Action, false, err.Error())
+		h.recordDelivery(ctx, repo, projectID, "", event, ev.Action, false, err.Error())
 		return err
 	}
 	// A delivery we deliberately do not act on (untracked repo, no handler,
 	// ignored action) is NOT an error for the platform — record it as ok.
-	h.recordDelivery(ctx, repo, domainID, "", event, ev.Action, true, "")
+	h.recordDelivery(ctx, repo, projectID, "", event, ev.Action, true, "")
 	return nil
 }
 
@@ -1085,7 +1085,7 @@ func (h *WebhookHandler) Handle(ctx context.Context, body []byte, signature, tok
 // path never consults the domain's legacy assignee columns.
 type ConnectionRoute struct {
 	ConnectionID string
-	DomainID     string
+	ProjectID     string
 	AssigneeID   string
 	AssigneeType string
 	Repo         string
@@ -1101,16 +1101,16 @@ func (h *WebhookHandler) HandleConnection(ctx context.Context, body []byte, sign
 	repo := route.Repo
 	if route.Secret == "" {
 		text := "webhook not configured (no secret for connection " + route.ConnectionID + ")"
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, "", "", false, text)
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, "", "", false, text)
 		return fmt.Errorf("webhook not configured (no secret)")
 	}
 	if !verifyWebhook(h.provider, route.Secret, body, signature, tokenHeader) {
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, "", "", false, "bad signature")
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, "", "", false, "bad signature")
 		return fmt.Errorf("bad signature")
 	}
 	ev, event, err := parseWebhookPayload(body)
 	if err != nil {
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, "", "", false, err.Error())
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, "", "", false, err.Error())
 		return err
 	}
 	// The payload must belong to THIS connection's repo. A valid signature
@@ -1119,19 +1119,19 @@ func (h *WebhookHandler) HandleConnection(ctx context.Context, body []byte, sign
 	// instead of creating goals in the wrong squad.
 	if !strings.EqualFold(ev.Repository.FullName, route.Repo) {
 		err := fmt.Errorf("webhook repo %q does not match connection repo %q", ev.Repository.FullName, route.Repo)
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, event, ev.Action, false, err.Error())
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, event, ev.Action, false, err.Error())
 		return err
 	}
 	// Subscription filter: only event types this connection opted into.
 	if !connectionSubscribes(route.Events, event) {
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, event, ev.Action, true, "")
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, event, ev.Action, true, "")
 		return nil
 	}
 	if err := h.dispatchConnection(ctx, ev, route); err != nil {
-		h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, event, ev.Action, false, err.Error())
+		h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, event, ev.Action, false, err.Error())
 		return err
 	}
-	h.recordDelivery(ctx, repo, route.DomainID, route.ConnectionID, event, ev.Action, true, "")
+	h.recordDelivery(ctx, repo, route.ProjectID, route.ConnectionID, event, ev.Action, true, "")
 	return nil
 }
 
@@ -1154,11 +1154,11 @@ func (h *WebhookHandler) dispatchConnection(ctx context.Context, ev *webhookEven
 		}
 		switch ev.Action {
 		case "opened", "reopened":
-			if _, err := h.poller.CreateGoalForPull(ctx, route.DomainID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, pr); err != nil {
+			if _, err := h.poller.CreateGoalForPull(ctx, route.ProjectID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, pr); err != nil {
 				return err
 			}
 		case "synchronize", "edited":
-			if _, err := h.poller.UpdateGoalForPull(ctx, route.DomainID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, pr); err != nil {
+			if _, err := h.poller.UpdateGoalForPull(ctx, route.ProjectID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, pr); err != nil {
 				return err
 			}
 		}
@@ -1170,7 +1170,7 @@ func (h *WebhookHandler) dispatchConnection(ctx context.Context, ev *webhookEven
 	if ev.Issue.Number == 0 {
 		return nil
 	}
-	_, err := h.poller.CreateGoalForIssue(ctx, route.DomainID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, ev.Issue)
+	_, err := h.poller.CreateGoalForIssue(ctx, route.ProjectID, route.AssigneeID, assigneeType, h.provider, route.Repo, route.ConnectionID, ev.Issue)
 	return err
 }
 
@@ -1293,23 +1293,23 @@ func (h *WebhookHandler) dispatch(ctx context.Context, ev *webhookEvent) (string
 	}
 	// Route to the domain tracking this repo (provider must match the
 	// endpoint — a github delivery on the gitcode endpoint is not ours).
-	var domainID, assignee, assigneeType string
+	var projectID, assignee, assigneeType string
 	err := h.st.DB().QueryRowContext(ctx,
 		`SELECT id, issue_assignee, issue_assignee_type FROM domain WHERE issue_repo=? AND issue_provider=?`, ev.Repository.FullName, h.provider).
-		Scan(&domainID, &assignee, &assigneeType)
+		Scan(&projectID, &assignee, &assigneeType)
 	if err != nil {
 		return "", nil // repo not tracked — nothing to do (not an error)
 	}
 	if assignee == "" {
-		return domainID, nil
+		return projectID, nil
 	}
 	if assigneeType == "" {
 		assigneeType = "agent"
 	}
-	if _, err := h.poller.CreateGoalForIssue(ctx, domainID, assignee, assigneeType, h.provider, ev.Repository.FullName, "", ev.Issue); err != nil {
-		return domainID, err
+	if _, err := h.poller.CreateGoalForIssue(ctx, projectID, assignee, assigneeType, h.provider, ev.Repository.FullName, "", ev.Issue); err != nil {
+		return projectID, err
 	}
-	return domainID, nil
+	return projectID, nil
 }
 
 // webhookRepoFromBody leniently extracts "owner/repo" from an UNVERIFIED body
@@ -1342,10 +1342,10 @@ const webhookDeliveryRetention = 500
 // host's delivery result reflects event handling, not the log. The request
 // context is detached (context.WithoutCancel) so a client disconnect cannot
 // drop the record. Old rows are trimmed after the insert.
-// domainIDFor resolves the tracked domain for one (repo, provider) pair —
+// projectIDFor resolves the tracked domain for one (repo, provider) pair —
 // used to attribute deliveries that fail BEFORE dispatch (bad signature,
 // unparsable body, missing secret) to the repo's own panel. ” = untracked.
-func (h *WebhookHandler) domainIDFor(ctx context.Context, repo string) string {
+func (h *WebhookHandler) projectIDFor(ctx context.Context, repo string) string {
 	if repo == "" {
 		return ""
 	}
@@ -1357,15 +1357,15 @@ func (h *WebhookHandler) domainIDFor(ctx context.Context, repo string) string {
 	return id
 }
 
-func (h *WebhookHandler) recordDelivery(ctx context.Context, repo, domainID, connectionID, event, action string, ok bool, errText string) {
+func (h *WebhookHandler) recordDelivery(ctx context.Context, repo, projectID, connectionID, event, action string, ok bool, errText string) {
 	wctx := context.WithoutCancel(ctx)
 	okInt := 0
 	if ok {
 		okInt = 1
 	}
 	if _, err := h.st.DB().ExecContext(wctx,
-		`INSERT INTO webhook_delivery (id,provider,repo,domain_id,connection_id,event,action,ok,error,received_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		webhookNewID(), h.provider, repo, domainID, connectionID, event, action, okInt, errText, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		`INSERT INTO webhook_delivery (id,provider,repo,project_id,connection_id,event,action,ok,error,received_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		webhookNewID(), h.provider, repo, projectID, connectionID, event, action, okInt, errText, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		logging.Warnf("webhook: record delivery (%s %s %s): %v", h.provider, repo, event, err)
 		return
 	}
@@ -1422,30 +1422,30 @@ func (h *WebhookHandler) handlePullDelivery(ctx context.Context, action, repo st
 	if h.repoHasConnection(ctx, repo) {
 		return "", nil
 	}
-	var domainID, assignee, assigneeType string
+	var projectID, assignee, assigneeType string
 	err := h.st.DB().QueryRowContext(ctx,
 		`SELECT id, COALESCE(pull_assignee,''), COALESCE(pull_assignee_type,'') FROM domain WHERE issue_repo=? AND issue_provider=?`, repo, h.provider).
-		Scan(&domainID, &assignee, &assigneeType)
+		Scan(&projectID, &assignee, &assigneeType)
 	if err != nil {
 		return "", nil // repo not tracked — nothing to do (not an error)
 	}
 	if assignee == "" {
-		return domainID, nil // no PR handler configured — the domain takes issues only
+		return projectID, nil // no PR handler configured — the domain takes issues only
 	}
 	if assigneeType == "" {
 		assigneeType = "agent"
 	}
 	switch action {
 	case "opened", "reopened":
-		if _, err := h.poller.CreateGoalForPull(ctx, domainID, assignee, assigneeType, h.provider, repo, "", pr); err != nil {
-			return domainID, err
+		if _, err := h.poller.CreateGoalForPull(ctx, projectID, assignee, assigneeType, h.provider, repo, "", pr); err != nil {
+			return projectID, err
 		}
 	case "synchronize", "edited":
-		if _, err := h.poller.UpdateGoalForPull(ctx, domainID, assignee, assigneeType, h.provider, repo, "", pr); err != nil {
-			return domainID, err
+		if _, err := h.poller.UpdateGoalForPull(ctx, projectID, assignee, assigneeType, h.provider, repo, "", pr); err != nil {
+			return projectID, err
 		}
 	}
-	return domainID, nil
+	return projectID, nil
 }
 
 // verifySignature checks X-Hub-Signature-256 ("sha256=<hex HMAC-SHA256>").

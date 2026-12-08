@@ -31,7 +31,7 @@ func TestOrdinaryCreateRejectsDraftPin(t *testing.T) {
 	dom := seedLevelDomain(t, gs.st, "draft-domain", AcceptanceHITL)
 	draft := seedDraftForPinning(t, bs, agent)
 	_, err := gs.Create(ctx, Goal{
-		Title: "ordinary", Description: "d", DomainID: dom,
+		Title: "ordinary", Description: "d", ProjectID: dom,
 		AssigneeType: "agent", AssigneeID: agent, Status: "backlog",
 		BlueprintVersionID: draft.ID,
 	})
@@ -48,7 +48,7 @@ func TestProbeCreateAcceptsDraftPinAndDraftBecomesImmutable(t *testing.T) {
 	dom := seedLevelDomain(t, gs.st, "probe-domain", AcceptanceHITL)
 	draft := seedDraftForPinning(t, bs, agent)
 	g, err := gs.Create(ctx, Goal{
-		Title: "probe", Description: "d", DomainID: dom,
+		Title: "probe", Description: "d", ProjectID: dom,
 		AssigneeType: "agent", AssigneeID: agent, Status: "backlog",
 		BlueprintVersionID: draft.ID,
 		ExecutionContext:   GoalExecutionContextProbe,

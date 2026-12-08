@@ -146,8 +146,8 @@ func TestProposalCarriesTheSuitesProject(t *testing.T) {
 	if _, err := es.ProposeAndStage(context.Background(), su.ID, base.ID, &AgentProposer{Invoker: spy}); err != nil {
 		t.Fatalf("propose: %v", err)
 	}
-	if spy.domain != su.DomainID {
-		t.Fatalf("proposer must run inside the suite's project: got %q want %q", spy.domain, su.DomainID)
+	if spy.domain != su.ProjectID {
+		t.Fatalf("proposer must run inside the suite's project: got %q want %q", spy.domain, su.ProjectID)
 	}
 }
 

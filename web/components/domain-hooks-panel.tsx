@@ -19,8 +19,8 @@ const SECTION_LABEL = "font-mono text-[10px] uppercase tracking-[0.12em] text-in
 // 绑定；同事件内项目级先于任务级执行。
 // 嵌在编辑 domain 的 <form> 里：不用嵌套 <form>（HTML 不允许），所有按钮
 // type="button"，输入框 Enter 一律拦下自己提交，避免提交父表单关对话框。
-export function DomainHooksPanel({ domainId }: { domainId: string }) {
-  const { data: bindings, isLoading } = useDomainHooks(domainId);
+export function DomainHooksPanel({ projectId }: { projectId: string }) {
+  const { data: bindings, isLoading } = useDomainHooks(projectId);
   const { data: items } = useHooks();
   const bind = useBindDomainHook();
   const unbind = useUnbindDomainHook();
@@ -41,7 +41,7 @@ export function DomainHooksPanel({ domainId }: { domainId: string }) {
     }
     setErr("");
     bind.mutate(
-      { domainId, body: { hook_id: hookId, event, seq, params } },
+      { projectId, body: { hook_id: hookId, event, seq, params } },
       {
         onSuccess: () => {
           setShowAdd(false);
@@ -183,7 +183,7 @@ export function DomainHooksPanel({ domainId }: { domainId: string }) {
               )}
               <button
                 type="button"
-                onClick={() => unbind.mutate({ domainId, bindingId: b.id }, { onError: (e) => setErr(String(e)) })}
+                onClick={() => unbind.mutate({ projectId, bindingId: b.id }, { onError: (e) => setErr(String(e)) })}
                 disabled={unbind.isPending}
                 className="ml-auto text-[11px] text-ink-3 hover:text-red-400 disabled:opacity-50"
               >

@@ -56,7 +56,7 @@ goal.<field> exists | empty
 ```
 
 - `cases[]` 按顺序求值，第一条命中即止；都不命中走 `else`（端口名固定为 `else`，可用 `condition.else` 改）。
-- 只能读 goal 的 9 个字段（`id/title/description/source_ref/category/domain_id/connection_id/execution_mode/created_by_type`），**看不到任何运行产出**；要读产出用 router 或 gate。
+- 只能读 goal 的 9 个字段（`id/title/description/source_ref/category/project_id/connection_id/execution_mode/created_by_type`），**看不到任何运行产出**；要读产出用 router 或 gate。
 - 激活期就剪枝，不产生 run、不花钱。
 - V3：每个 case + `else` 都必须有出边。
 
@@ -133,7 +133,7 @@ goal.<field> exists | empty
 
 **V5 模板变量**
 
-- `{{goal.<field>}}` 只允许这些字段：`id`、`title`、`description`、`source_ref`、`category`、`domain_id`、`connection_id`、`execution_mode`、`created_by_type`。
+- `{{goal.<field>}}` 只允许这些字段：`id`、`title`、`description`、`source_ref`、`category`、`project_id`、`connection_id`、`execution_mode`、`created_by_type`。
 - `{{node.<id>.output}}` 只能指向存在且 `type=task` 的节点；condition / end 不产出 output。
 - gate.prompt 也参与模板检查；router 的 class 描述不参与。
 

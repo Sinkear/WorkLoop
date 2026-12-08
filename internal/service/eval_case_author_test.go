@@ -17,7 +17,7 @@ func authoredCaseJSON(title, checkRef string) string {
 func TestAuthorCasesPersistsDraftsAtomically(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestAuthorCasesPersistsDraftsAtomically(t *testing.T) {
 func TestAuthorCasesRunsInsideTheSuiteProject(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,15 +60,15 @@ func TestAuthorCasesRunsInsideTheSuiteProject(t *testing.T) {
 	if _, err := es.AuthorCases(ctx, su.ID, CaseAuthorInput{Direction: "x", Count: 1}, &AgentCaseAuthor{Invoker: spy}); err != nil {
 		t.Fatalf("author cases: %v", err)
 	}
-	if spy.domain != su.DomainID {
-		t.Fatalf("case author must create its goal inside suite project %q, got %q", su.DomainID, spy.domain)
+	if spy.domain != su.ProjectID {
+		t.Fatalf("case author must create its goal inside suite project %q, got %q", su.ProjectID, spy.domain)
 	}
 }
 
 func TestAuthorCasesRejectsWholeBatchOnOneBadCase(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestAuthorCasesRejectsWholeBatchOnOneBadCase(t *testing.T) {
 
 func TestAuthorCasesRejectsCountMismatch(t *testing.T) {
 	es, dom := evalCluster(t)
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestAuthorCasesRejectsCountMismatch(t *testing.T) {
 
 func TestAuthorCasesRequiresConfiguredAuthor(t *testing.T) {
 	es, dom := evalCluster(t)
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatal(err)
 	}

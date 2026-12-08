@@ -107,24 +107,24 @@ func addValidatedCases(t *testing.T, es *EvalService, suiteID string, count int)
 func TestCreateSuiteVersions(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	a, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, Source: "conversation", BlueprintVersionID: "bv-test"})
+	a, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, Source: "conversation", BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatalf("create v1: %v", err)
 	}
 	if a.Version != 1 || a.Status != SuiteDraft {
 		t.Fatalf("first suite = v%d %s, want v1 draft", a.Version, a.Status)
 	}
-	b, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, Source: "history", BlueprintVersionID: "bv-test"})
+	b, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, Source: "history", BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatalf("create v2: %v", err)
 	}
 	if b.Version != 2 {
 		t.Fatalf("second suite version = %d, want 2", b.Version)
 	}
-	if _, err := es.CreateSuite(ctx, EvalSuite{DomainID: "nope", BlueprintVersionID: "bv-test"}); !errors.Is(err, ErrValidation) {
+	if _, err := es.CreateSuite(ctx, EvalSuite{ProjectID: "nope", BlueprintVersionID: "bv-test"}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("missing domain must be ErrValidation, got %v", err)
 	}
-	if _, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom}); !errors.Is(err, ErrValidation) {
+	if _, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("suite without a pinned workflow version must be refused, got %v", err)
 	}
 }
@@ -133,10 +133,10 @@ func TestListSuitesAllDomains(t *testing.T) {
 	es, firstDomain := evalCluster(t)
 	secondDomain := seedLevelDomain(t, es.st, "p-eval-2", AcceptanceHITL)
 	ctx := context.Background()
-	if _, err := es.CreateSuite(ctx, EvalSuite{DomainID: firstDomain, BlueprintVersionID: "bv-test"}); err != nil {
+	if _, err := es.CreateSuite(ctx, EvalSuite{ProjectID: firstDomain, BlueprintVersionID: "bv-test"}); err != nil {
 		t.Fatalf("create first suite: %v", err)
 	}
-	if _, err := es.CreateSuite(ctx, EvalSuite{DomainID: secondDomain, BlueprintVersionID: "bv-test"}); err != nil {
+	if _, err := es.CreateSuite(ctx, EvalSuite{ProjectID: secondDomain, BlueprintVersionID: "bv-test"}); err != nil {
 		t.Fatalf("create second suite: %v", err)
 	}
 
@@ -152,7 +152,7 @@ func TestListSuitesAllDomains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list project suites: %v", err)
 	}
-	if len(one) != 1 || one[0].DomainID != firstDomain {
+	if len(one) != 1 || one[0].ProjectID != firstDomain {
 		t.Fatalf("project suites = %+v", one)
 	}
 }
@@ -173,7 +173,7 @@ func TestCreateSuiteBindsOwningSquad(t *testing.T) {
 		t.Fatalf("bind blueprint: %v", err)
 	}
 	if _, err := es.st.DB().Exec(
-		`INSERT INTO project_squad (domain_id,squad_id,created_at) VALUES (?,?,?)`,
+		`INSERT INTO project_squad (project_id,squad_id,created_at) VALUES (?,?,?)`,
 		dom, squadID, nowRFC3339()); err != nil {
 		t.Fatalf("seed project squad: %v", err)
 	}
@@ -186,8 +186,8 @@ func TestCreateSuiteBindsOwningSquad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create suite: %v", err)
 	}
-	if su.SquadID != squadID || su.DomainID != dom {
-		t.Fatalf("suite binding = squad %q domain %q, want %q / %q", su.SquadID, su.DomainID, squadID, dom)
+	if su.SquadID != squadID || su.ProjectID != dom {
+		t.Fatalf("suite binding = squad %q domain %q, want %q / %q", su.SquadID, su.ProjectID, squadID, dom)
 	}
 
 	bySquad, err := es.ListSuites(ctx, "", squadID)
@@ -197,7 +197,7 @@ func TestCreateSuiteBindsOwningSquad(t *testing.T) {
 	if len(bySquad) != 1 || bySquad[0].ID != su.ID {
 		t.Fatalf("squad suites = %+v", bySquad)
 	}
-	if _, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test", SquadID: "sq-other"}); !errors.Is(err, ErrValidation) {
+	if _, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test", SquadID: "sq-other"}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("a suite must not claim a workflow owned by another squad, got %v", err)
 	}
 }
@@ -205,7 +205,7 @@ func TestCreateSuiteBindsOwningSquad(t *testing.T) {
 func TestValidateCaseTwoSided(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c, err := es.AddCase(ctx, su.ID, sampleCase("build", true))
 	if err != nil {
 		t.Fatalf("add case: %v", err)
@@ -238,7 +238,7 @@ func TestValidateCaseTwoSided(t *testing.T) {
 func TestFrozenSuiteIsImmutable(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c := addValidatedCases(t, es, su.ID, 5)[0]
 	if _, err := es.FreezeSuite(ctx, su.ID); err != nil {
 		t.Fatalf("freeze: %v", err)
@@ -262,7 +262,7 @@ func TestFrozenSuiteIsImmutable(t *testing.T) {
 func TestFreezeRequiresValidatedMandatory(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	// case exists but is still draft → nothing validated yet
 	es.AddCase(ctx, su.ID, sampleCase("build", true))
 	if _, err := es.FreezeSuite(ctx, su.ID); !errors.Is(err, ErrValidation) {
@@ -273,7 +273,7 @@ func TestFreezeRequiresValidatedMandatory(t *testing.T) {
 func TestRecordRunRejectsDraftAndDuplicates(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c := addValidatedCases(t, es, su.ID, 5)[0]
 	if _, err := es.RecordRun(ctx, EvalRun{SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: "bv", Phase: PhaseFull, Status: RunPass}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("run on draft suite must be refused, got %v", err)
@@ -294,7 +294,7 @@ func TestTrainingGateBlocksUnenforcedConstraints(t *testing.T) {
 	if blocked, err := es.TrainingGate(ctx, dom); err != nil || len(blocked) != 0 {
 		t.Fatalf("empty project must pass, got %v %v", blocked, err)
 	}
-	c, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "不得引入新依赖", CheckRef: "rule:contains=go.sum"})
+	c, err := es.AddConstraint(ctx, Constraint{ProjectID: dom, Text: "不得引入新依赖", CheckRef: "rule:contains=go.sum"})
 	if err != nil {
 		t.Fatalf("add constraint: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestSuiteHashIsContentAddressed(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
 	freeze := func(attachments []string) (*EvalSuite, error) {
-		su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+		su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 		if err != nil {
 			t.Fatalf("suite: %v", err)
 		}
@@ -481,7 +481,7 @@ func TestSuiteHashIsContentAddressed(t *testing.T) {
 func TestCreateSuiteRejectsAPinThatDoesNotExist(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	_, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "the-void"})
+	_, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "the-void"})
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("a suite must not be born with a dangling pin, got %v", err)
 	}
@@ -489,7 +489,7 @@ func TestCreateSuiteRejectsAPinThatDoesNotExist(t *testing.T) {
 
 func TestCreateSuiteDerivesTheBlueprintFromTheVersion(t *testing.T) {
 	es, dom := evalCluster(t)
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -500,7 +500,7 @@ func TestCreateSuiteDerivesTheBlueprintFromTheVersion(t *testing.T) {
 
 func TestCreateSuiteRejectsAVersionFromAnotherBlueprint(t *testing.T) {
 	es, dom := evalCluster(t)
-	_, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintID: "bp-bpv-1", BlueprintVersionID: "bv-test"})
+	_, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintID: "bp-bpv-1", BlueprintVersionID: "bv-test"})
 	if err == nil || !strings.Contains(err.Error(), "belongs to blueprint") {
 		t.Fatalf("a mismatched blueprint/version pair must be refused, got %v", err)
 	}

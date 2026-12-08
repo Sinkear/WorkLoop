@@ -112,7 +112,7 @@ func (q *SQLQueryStore) ReviewGoals(ctx context.Context) ([]ReviewGoal, error) {
 		            WHERE c.goal_id=g.id AND c.author_type='agent' AND r.role='review'
 		            ORDER BY c.created_at DESC LIMIT 3
 		        )), '')
-		 FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.status='review' ORDER BY g.created_at`)
+		 FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.status='review' ORDER BY g.created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (q *SQLQueryStore) PendingReviewers(ctx context.Context, goalID string) ([]
 func (q *SQLQueryStore) GoalDomainType(ctx context.Context, goalID string) (string, error) {
 	var t string
 	err := q.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).Scan(&t)
+		`SELECT COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).Scan(&t)
 	return t, err
 }
 

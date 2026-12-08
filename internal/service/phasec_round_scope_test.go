@@ -41,10 +41,10 @@ func TestAnalyzeRoundNumberingScopedByWorkflowOwner(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 
-	mk := func(title, domainID, pin string, assigneeType, assigneeID, mode string) *Goal {
+	mk := func(title, projectID, pin string, assigneeType, assigneeID, mode string) *Goal {
 		t.Helper()
 		g, err := gs.Create(ctx, Goal{
-			Title: title, DomainID: domainID, Status: "backlog",
+			Title: title, ProjectID: projectID, Status: "backlog",
 			AssigneeType: assigneeType, AssigneeID: assigneeID,
 			ExecutionMode: mode, ContentCapture: "redacted", SampleRate: 1, BudgetUSD: 2,
 			BlueprintVersionID: pin,

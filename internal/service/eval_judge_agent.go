@@ -35,11 +35,11 @@ type JudgeInvoker interface {
 type evalDomainKey struct{}
 
 // WithEvalDomain stamps the domain a judging turn belongs to.
-func WithEvalDomain(ctx context.Context, domainID string) context.Context {
-	if domainID == "" {
+func WithEvalDomain(ctx context.Context, projectID string) context.Context {
+	if projectID == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, evalDomainKey{}, domainID)
+	return context.WithValue(ctx, evalDomainKey{}, projectID)
 }
 
 // EvalDomainFrom reads the stamped domain.
@@ -52,7 +52,7 @@ func EvalDomainFrom(ctx context.Context) string {
 
 // JudgeSpec holds the identity a judging goal runs as.
 type JudgeSpec struct {
-	DomainID     string
+	ProjectID     string
 	AssigneeType string
 	AssigneeID   string
 	BudgetUSD    float64
@@ -229,7 +229,7 @@ func (g *GoalJudgeInvoker) InvokeJudge(ctx context.Context, prompt string) (stri
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	domain := domainFor(ctx, g.Spec.DomainID)
+	domain := domainFor(ctx, g.Spec.ProjectID)
 	if domain == "" {
 		return "", fmt.Errorf("judging turn has no project: a judging goal must be created inside the project it judges")
 	}
@@ -240,7 +240,7 @@ func (g *GoalJudgeInvoker) InvokeJudge(ctx context.Context, prompt string) (stri
 	goal, err := g.Goals.Create(ctx, Goal{
 		Title:            title,
 		Description:      prompt,
-		DomainID:         domain,
+		ProjectID:         domain,
 		AssigneeType:     g.Spec.AssigneeType,
 		AssigneeID:       g.Spec.AssigneeID,
 		BudgetUSD:        g.Spec.BudgetUSD,

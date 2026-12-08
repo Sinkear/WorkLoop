@@ -135,7 +135,7 @@ func insertDigestGoal(t *testing.T, st *store.Store, goalID, scheduleID, runID s
 		}
 	}
 	if _, err := st.DB().Exec(
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_by_type,created_by_id,created_at)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_by_type,created_by_id,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?)`,
 		goalID, "digest goal", "dom-1", "agent", "a-steward", "active", "system", scheduleID, ts); err != nil {
 		t.Fatalf("insert goal: %v", err)

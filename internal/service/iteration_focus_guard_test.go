@@ -48,7 +48,7 @@ func TestTrainFocusDefaultsAfterSquadDefaultWorkflowResolution(t *testing.T) {
 	// ExecutionMode is omitted: the squad default resolves later in Create and
 	// must flip the goal to train — focus defaulting has to run after that.
 	g, err := gs.Create(ctx, Goal{
-		Title: "loop round", DomainID: dom, AssigneeType: "squad", AssigneeID: squadID,
+		Title: "loop round", ProjectID: dom, AssigneeType: "squad", AssigneeID: squadID,
 		Status: "backlog", Category: AcceptanceHITL,
 	})
 	if err != nil {
@@ -69,13 +69,13 @@ func TestIterationFocusValidation(t *testing.T) {
 	agent := seedAgent(t, st, "focus-agent")
 
 	if _, err := gs.Create(ctx, Goal{
-		Title: "bad focus", DomainID: dom, AssigneeType: "agent", AssigneeID: agent,
+		Title: "bad focus", ProjectID: dom, AssigneeType: "agent", AssigneeID: agent,
 		Status: "backlog", ExecutionMode: "train", IterationFocus: "fastest",
 	}); err == nil || !strings.Contains(err.Error(), "iteration_focus") {
 		t.Fatalf("invalid focus must be rejected, got %v", err)
 	}
 	if _, err := gs.Create(ctx, Goal{
-		Title: "infer focus", DomainID: dom, AssigneeType: "agent", AssigneeID: agent,
+		Title: "infer focus", ProjectID: dom, AssigneeType: "agent", AssigneeID: agent,
 		Status: "backlog", ExecutionMode: "infer", IterationFocus: IterationFocusSpeed,
 	}); err == nil || !strings.Contains(err.Error(), "only applies to train") {
 		t.Fatalf("infer goal must reject focus, got %v", err)
@@ -118,9 +118,9 @@ func TestCurrentIterationFocusUsesLatestLoopTaskForTheWorkflow(t *testing.T) {
 		{id: "loop-new", focus: IterationFocusSpeed, at: "2026-12-04T02:00:00Z"},
 	} {
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,created_at,execution_mode,iteration_focus,blueprint_version_id)
+			`INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,created_at,execution_mode,iteration_focus,blueprint_version_id)
 			 VALUES (?,?,?,?,'agent','worker','backlog','hitl',?,'train',?,?)`,
-			row.id, row.id, "loop direction", su.DomainID, row.at, row.focus, v.ID); err != nil {
+			row.id, row.id, "loop direction", su.ProjectID, row.at, row.focus, v.ID); err != nil {
 			t.Fatalf("seed loop goal: %v", err)
 		}
 	}
@@ -135,7 +135,7 @@ func TestLoopCreateRequiresFrozenSquadEvalSuite(t *testing.T) {
 	dom := seedDomain(t, st)
 	squadID, _, blueprintID, versionID, _ := seedSquadWorkflow(t, st, "loop-guard")
 	base := Goal{
-		Title: "loop round", DomainID: dom, AssigneeType: "squad", AssigneeID: squadID,
+		Title: "loop round", ProjectID: dom, AssigneeType: "squad", AssigneeID: squadID,
 		Status: "backlog", Category: AcceptanceHITL, ExecutionMode: "train",
 		BlueprintVersionID: versionID, RequireEvalSuite: true,
 	}
@@ -146,7 +146,7 @@ func TestLoopCreateRequiresFrozenSquadEvalSuite(t *testing.T) {
 	insertSuite := func(status string) {
 		t.Helper()
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO eval_suite (id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at)
+			`INSERT INTO eval_suite (id,project_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at)
 			 VALUES (?,?,?,?,?,1,'conversation',?,0,'',?,'')`,
 			"suite-"+status, dom, squadID, blueprintID, versionID, status, nowRFC3339()); err != nil {
 			t.Fatalf("seed eval suite: %v", err)

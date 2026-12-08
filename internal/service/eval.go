@@ -63,7 +63,7 @@ const (
 // EvalSuite is one version of a case set.
 type EvalSuite struct {
 	ID                 string `json:"id"`
-	DomainID           string `json:"domain_id"`
+	ProjectID           string `json:"project_id"`
 	SquadID            string `json:"squad_id"`
 	BlueprintID        string `json:"blueprint_id"`
 	BlueprintVersionID string `json:"blueprint_version_id"`
@@ -199,7 +199,7 @@ func (s *EvalService) lockSuite(suiteID string) func() {
 // A suite follows the squad that owns its pinned workflow. Callers may pass
 // squad_id explicitly (the UI does) to make the binding visible in the API;
 // the server still derives it from the workflow and refuses a mismatch. When
-// the caller omits domain_id, a squad with exactly one project fills it in.
+// the caller omits project_id, a squad with exactly one project fills it in.
 func (s *EvalService) CreateSuite(ctx context.Context, su EvalSuite) (*EvalSuite, error) {
 	if su.Source == "" {
 		su.Source = "conversation"
@@ -245,21 +245,21 @@ func (s *EvalService) CreateSuite(ctx context.Context, su EvalSuite) (*EvalSuite
 			return nil, err
 		}
 	}
-	if su.DomainID == "" {
+	if su.ProjectID == "" {
 		dom, err := s.resolveSquadProject(ctx, su.SquadID)
 		if err != nil {
 			return nil, err
 		}
-		su.DomainID = dom
+		su.ProjectID = dom
 	}
-	if su.DomainID == "" {
-		return nil, NewFieldRequiredError("domain_id")
+	if su.ProjectID == "" {
+		return nil, NewFieldRequiredError("project_id")
 	}
-	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, su.DomainID, "domain"); err != nil {
+	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, su.ProjectID, "domain"); err != nil {
 		return nil, err
 	}
 	if su.Version <= 0 {
-		next, err := s.nextSuiteVersion(ctx, su.DomainID, su.BlueprintID)
+		next, err := s.nextSuiteVersion(ctx, su.ProjectID, su.BlueprintID)
 		if err != nil {
 			return nil, err
 		}
@@ -275,16 +275,16 @@ func (s *EvalService) CreateSuite(ctx context.Context, su EvalSuite) (*EvalSuite
 	// second caller (three attempts is far beyond any real contention).
 	for attempt := 0; ; attempt++ {
 		_, err := s.st.DB().ExecContext(ctx,
-			`INSERT INTO eval_suite (id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at)
+			`INSERT INTO eval_suite (id,project_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at)
 			 VALUES (?,?,?,?,?,?,?,?,0,'',?,'')`,
-			su.ID, su.DomainID, su.SquadID, su.BlueprintID, su.BlueprintVersionID, su.Version, su.Source, su.Status, su.CreatedAt)
+			su.ID, su.ProjectID, su.SquadID, su.BlueprintID, su.BlueprintVersionID, su.Version, su.Source, su.Status, su.CreatedAt)
 		if err == nil {
 			return &su, nil
 		}
 		if attempt >= 2 || !strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return nil, fmt.Errorf("create eval suite: %w", err)
 		}
-		next, nerr := s.nextSuiteVersion(ctx, su.DomainID, su.BlueprintID)
+		next, nerr := s.nextSuiteVersion(ctx, su.ProjectID, su.BlueprintID)
 		if nerr != nil {
 			return nil, nerr
 		}
@@ -299,7 +299,7 @@ func (s *EvalService) resolveSquadProject(ctx context.Context, squadID string) (
 		return "", nil
 	}
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT domain_id FROM project_squad WHERE squad_id=? ORDER BY created_at LIMIT 2`, squadID)
+		`SELECT project_id FROM project_squad WHERE squad_id=? ORDER BY created_at LIMIT 2`, squadID)
 	if err != nil {
 		return "", fmt.Errorf("resolve squad project: %w", err)
 	}
@@ -325,9 +325,9 @@ func (s *EvalService) resolveSquadProject(ctx context.Context, squadID string) (
 func (s *EvalService) GetSuite(ctx context.Context, id string) (*EvalSuite, error) {
 	var su EvalSuite
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at
+		`SELECT id,project_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at
 		 FROM eval_suite WHERE id=?`, id).Scan(
-		&su.ID, &su.DomainID, &su.SquadID, &su.BlueprintID, &su.BlueprintVersionID, &su.Version, &su.Source, &su.Status,
+		&su.ID, &su.ProjectID, &su.SquadID, &su.BlueprintID, &su.BlueprintVersionID, &su.Version, &su.Source, &su.Status,
 		&su.CaseCount, &su.ContentHash, &su.CreatedAt, &su.FrozenAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -340,15 +340,15 @@ func (s *EvalService) GetSuite(ctx context.Context, id string) (*EvalSuite, erro
 
 // ListSuites returns suites newest first. Empty filters mean "all", matching
 // the eval page's default view (no project/squad gate). squadID is the primary
-// grouping axis; domainID remains an optional project filter.
-func (s *EvalService) ListSuites(ctx context.Context, domainID, squadID string) ([]EvalSuite, error) {
-	q := `SELECT id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at
+// grouping axis; projectID remains an optional project filter.
+func (s *EvalService) ListSuites(ctx context.Context, projectID, squadID string) ([]EvalSuite, error) {
+	q := `SELECT id,project_id,squad_id,blueprint_id,blueprint_version_id,version,source,status,case_count,content_hash,created_at,frozen_at
 	        FROM eval_suite`
 	args := []any{}
 	var where []string
-	if domainID != "" {
-		where = append(where, "domain_id=?")
-		args = append(args, domainID)
+	if projectID != "" {
+		where = append(where, "project_id=?")
+		args = append(args, projectID)
 	}
 	if squadID != "" {
 		where = append(where, "squad_id=?")
@@ -366,7 +366,7 @@ func (s *EvalService) ListSuites(ctx context.Context, domainID, squadID string) 
 	out := []EvalSuite{}
 	for rows.Next() {
 		var su EvalSuite
-		if err := rows.Scan(&su.ID, &su.DomainID, &su.SquadID, &su.BlueprintID, &su.BlueprintVersionID, &su.Version, &su.Source,
+		if err := rows.Scan(&su.ID, &su.ProjectID, &su.SquadID, &su.BlueprintID, &su.BlueprintVersionID, &su.Version, &su.Source,
 			&su.Status, &su.CaseCount, &su.ContentHash, &su.CreatedAt, &su.FrozenAt); err != nil {
 			return nil, fmt.Errorf("scan eval suite: %w", err)
 		}
@@ -584,7 +584,7 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 	// The suite's project must travel with the evaluation calls: executor and
 	// judge both create goals inside it, and a missing stamp would default them
 	// to hitl (or fail outright).
-	ctx = WithEvalDomain(ctx, su.DomainID)
+	ctx = WithEvalDomain(ctx, su.ProjectID)
 	if su.Status != SuiteDraft {
 		return nil, nil, NewValidationError(fmt.Sprintf("eval suite %s is %s: cases cannot be re-validated inside a frozen version", su.ID, su.Status))
 	}
@@ -602,7 +602,7 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 	if err != nil {
 		return nil, nil, fmt.Errorf("reference run for case %s: %w", c.ID, err)
 	}
-	judgeCtx := WithEvalDomain(ctx, su.DomainID)
+	judgeCtx := WithEvalDomain(ctx, su.ProjectID)
 	refJudged, err := judge.JudgeCase(judgeCtx, base, ref.Artifact, pts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reference judge for case %s: %w", c.ID, err)
@@ -742,8 +742,8 @@ func (s *EvalService) FreezeSuite(ctx context.Context, suiteID string) (*EvalSui
 	var sameVersion int
 	err = s.st.DB().QueryRowContext(ctx,
 		`SELECT id, version FROM eval_suite
-		 WHERE domain_id=? AND blueprint_id=? AND content_hash=? AND status=? AND id<>? LIMIT 1`,
-		su.DomainID, su.BlueprintID, hash, SuiteFrozen, su.ID).Scan(&sameID, &sameVersion)
+		 WHERE project_id=? AND blueprint_id=? AND content_hash=? AND status=? AND id<>? LIMIT 1`,
+		su.ProjectID, su.BlueprintID, hash, SuiteFrozen, su.ID).Scan(&sameID, &sameVersion)
 	if err == nil {
 		return nil, NewValidationError(fmt.Sprintf(
 			"this case set is byte-identical to v%d (%s) — reuse that version instead of freezing a new one",
@@ -928,11 +928,11 @@ func nonNil(xs []string) []string {
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // nextSuiteVersion returns the next free version of a case-set family.
-func (s *EvalService) nextSuiteVersion(ctx context.Context, domainID, blueprintID string) (int, error) {
+func (s *EvalService) nextSuiteVersion(ctx context.Context, projectID, blueprintID string) (int, error) {
 	var max sql.NullInt64
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT MAX(version) FROM eval_suite WHERE domain_id=? AND blueprint_id=?`,
-		domainID, blueprintID).Scan(&max); err != nil {
+		`SELECT MAX(version) FROM eval_suite WHERE project_id=? AND blueprint_id=?`,
+		projectID, blueprintID).Scan(&max); err != nil {
 		return 0, fmt.Errorf("next suite version: %w", err)
 	}
 	return int(max.Int64) + 1, nil

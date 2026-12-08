@@ -475,10 +475,10 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	if p.RunID == "" {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "run_id is required"}
 	}
-	var status, token, machineID, kind, runType, domainID string
+	var status, token, machineID, kind, runType, projectID string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT status, token, machine_id, run_kind, run_type, domain_id FROM run WHERE id=?`,
-		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &domainID); err != nil {
+		`SELECT status, token, machine_id, run_kind, run_type, project_id FROM run WHERE id=?`,
+		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &projectID); err != nil {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "unknown run"}
 	}
 	if machineID != "" && machineID != mid {
@@ -521,16 +521,16 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	// next dispatch's write timed out. The guards above stay synchronous;
 	// everything below is safe to defer (Finish is conditional and the
 	// completion stamps are idempotent).
-	go d.finishMachineRun(context.Background(), p, kind, runType, domainID)
+	go d.finishMachineRun(context.Background(), p, kind, runType, projectID)
 	return nil
 }
 
 // finishMachineRun runs the completion pipeline for an accepted terminal
 // report: processor artifacts OR branch adoption + Finish. It must never run
 // on the link handler goroutine.
-func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, domainID string) {
+func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, projectID string) {
 	if kind == "processor" {
-		d.ingestProcessorFinished(ctx, p, runType, domainID)
+		d.ingestProcessorFinished(ctx, p, runType, projectID)
 		return
 	}
 	// Digest collection BEFORE Finish: the uploaded articles land in
@@ -625,7 +625,7 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 // ingestProcessorFinished completes a machine-dispatched processor run
 // from its uploaded artifacts (intake.json — the only remaining processor
 // run type). The caller already validated ownership, token, and status.
-func (d *Daemon) ingestProcessorFinished(ctx context.Context, p link.RunFinishedParams, runType, domainID string) *link.RPCError {
+func (d *Daemon) ingestProcessorFinished(ctx context.Context, p link.RunFinishedParams, runType, projectID string) *link.RPCError {
 	d.flushRunMessages(ctx, p.RunID)
 	q := &service.ClaimedRow{RunID: p.RunID}
 	if p.Status != "completed" {
@@ -985,11 +985,11 @@ func (d *Daemon) machineWatchdogTick(runID, machineID string, start time.Time, c
 // all is a hard failure — a completed run that pushed work must never fall
 // back to the zero-change path (a lost push is not "no changes").
 func (d *Daemon) processMachineRunCompletion(ctx context.Context, runID, headSHA string) string {
-	var goalID, role, subGoalID, domainID, gitURL, defaultBranch, gitCredentials, domainType string
+	var goalID, role, subGoalID, projectID, gitURL, defaultBranch, gitCredentials, domainType string
 	if err := d.st.DB().QueryRowContext(ctx,
 		`SELECT r.goal_id, r.role, r.sub_goal_id, d.id, d.git_url, d.default_branch, d.git_credentials, COALESCE(d.type,'')
-		 FROM run r JOIN goal g ON g.id = r.goal_id JOIN domain d ON d.id = g.domain_id WHERE r.id=?`,
-		runID).Scan(&goalID, &role, &subGoalID, &domainID, &gitURL, &defaultBranch, &gitCredentials, &domainType); err != nil {
+		 FROM run r JOIN goal g ON g.id = r.goal_id JOIN domain d ON d.id = g.project_id WHERE r.id=?`,
+		runID).Scan(&goalID, &role, &subGoalID, &projectID, &gitURL, &defaultBranch, &gitCredentials, &domainType); err != nil {
 		return "" // unknown run / no domain — the goal layer's judgment stands
 	}
 	if domainType == "scratch" {
@@ -1000,9 +1000,9 @@ func (d *Daemon) processMachineRunCompletion(ctx context.Context, runID, headSHA
 	}
 	subGoalRun := role == "subgoal"
 
-	unlock := d.lockDomain(domainID)
-	repo := domainRepoPath(domainID)
-	if err := d.ensureSharedRepo(ctx, domainID, gitURL, gitCredentials); err != nil {
+	unlock := d.lockDomain(projectID)
+	repo := domainRepoPath(projectID)
+	if err := d.ensureSharedRepo(ctx, projectID, gitURL, gitCredentials); err != nil {
 		unlock()
 		logging.Infof("machine: completion %s: prepare repo: %v", runID, err)
 		return ""

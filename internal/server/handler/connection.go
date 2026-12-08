@@ -49,7 +49,7 @@ func (h *Handlers) listConnections(w http.ResponseWriter, r *http.Request) {
 // json:"-" everywhere else.
 func (h *Handlers) createSquadConnection(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		DomainID string   `json:"domain_id"`
+		ProjectID string   `json:"project_id"`
 		Events   []string `json:"events"`
 		Secret   string   `json:"secret"`
 	}
@@ -57,13 +57,13 @@ func (h *Handlers) createSquadConnection(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if body.DomainID == "" {
-		writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError("domain_id"))
+	if body.ProjectID == "" {
+		writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError("project_id"))
 		return
 	}
 	conn, err := h.Connection.Create(r.Context(), service.CreateConnectionInput{
 		SquadID:  r.PathValue("id"),
-		DomainID: body.DomainID,
+		ProjectID: body.ProjectID,
 		Events:   body.Events,
 		Secret:   body.Secret,
 	})
@@ -153,7 +153,7 @@ func (h *Handlers) getConnectionWebhook(w http.ResponseWriter, r *http.Request) 
 	// The host token lives on the connection's domain (connections do not
 	// duplicate credentials). A missing domain/credentials only blocks the
 	// hook API — the connection itself still works.
-	domain, derr := h.Domain.Get(ctx, conn.DomainID)
+	domain, derr := h.Domain.Get(ctx, conn.ProjectID)
 	if derr != nil || domain.GitCredentials == "" {
 		out.Hooks.Supported = true
 		out.Hooks.Error = webhookNoTokenError
@@ -219,7 +219,7 @@ func (h *Handlers) registerConnectionWebhook(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, nil, service.NewValidationError("webhook 地址必须是该连接的完整地址（https://你的域名"+conn.WebhookPath+"）"))
 		return
 	}
-	domain, derr := h.Domain.Get(ctx, conn.DomainID)
+	domain, derr := h.Domain.Get(ctx, conn.ProjectID)
 	if derr != nil {
 		writeJSON(w, nil, derr)
 		return
@@ -312,7 +312,7 @@ func (h *Handlers) connectionWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	route := issue.ConnectionRoute{
 		ConnectionID: conn.ID,
-		DomainID:     conn.DomainID,
+		ProjectID:     conn.ProjectID,
 		AssigneeID:   conn.SquadID,
 		AssigneeType: "squad",
 		Repo:         conn.Repo,

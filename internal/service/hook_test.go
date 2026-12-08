@@ -30,7 +30,7 @@ func newHookFixture(t *testing.T) (*HookService, *store.Store, string, string) {
 	if _, err := st.DB().ExecContext(ctx, `INSERT INTO domain (id,name,created_at) VALUES (?,?,?)`, "d-1", "demo", now()); err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	if _, err := st.DB().ExecContext(ctx, `INSERT INTO goal (id,title,domain_id,status,assignee_type,created_at,created_by_type) VALUES (?,?,?,?,?,?,?)`,
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO goal (id,title,project_id,status,assignee_type,created_at,created_by_type) VALUES (?,?,?,?,?,?,?)`,
 		"g-1", "Goal One", "d-1", "active", "agent", now(), "human"); err != nil {
 		t.Fatalf("seed goal: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestHookCreateValidation(t *testing.T) {
 }
 
 func TestHookGoalTerminalConflict(t *testing.T) {
-	svc, st, domainID, goalID := newHookFixture(t)
+	svc, st, projectID, goalID := newHookFixture(t)
 	ctx := context.Background()
 	h, err := svc.Create(ctx, "notify-hook", "", "#!/bin/sh\necho ok", "", 0, nil)
 	if err != nil {
@@ -118,10 +118,10 @@ func TestHookGoalTerminalConflict(t *testing.T) {
 		t.Errorf("unknown goal: want ErrNotFound, got %v", err)
 	}
 	// Domain binding + duplicate binding rejection.
-	if _, err := svc.BindDomain(ctx, domainID, h.ID, "goal_finished", 0, nil); err != nil {
+	if _, err := svc.BindDomain(ctx, projectID, h.ID, "goal_finished", 0, nil); err != nil {
 		t.Fatalf("domain bind: %v", err)
 	}
-	if _, err := svc.BindDomain(ctx, domainID, h.ID, "goal_finished", 1, nil); !errors.Is(err, ErrValidation) {
+	if _, err := svc.BindDomain(ctx, projectID, h.ID, "goal_finished", 1, nil); !errors.Is(err, ErrValidation) {
 		t.Errorf("duplicate domain bind: want ErrValidation, got %v", err)
 	}
 }
@@ -129,7 +129,7 @@ func TestHookGoalTerminalConflict(t *testing.T) {
 // effectiveBindingsFor ordering: domain first (seq asc), then goal (seq asc),
 // goal overriding domain for the same hook.
 func TestHookEffectiveBindingsOrderAndOverride(t *testing.T) {
-	svc, _, domainID, goalID := newHookFixture(t)
+	svc, _, projectID, goalID := newHookFixture(t)
 	ctx := context.Background()
 	mk := func(name string) string {
 		h, err := svc.Create(ctx, name, "", "#!/bin/sh\ntrue", "", 0, nil)
@@ -152,7 +152,7 @@ func TestHookEffectiveBindingsOrderAndOverride(t *testing.T) {
 	} {
 		var err error
 		if bd.scope == "domain" {
-			_, err = svc.BindDomain(ctx, domainID, bd.hook, bd.ev, bd.seq, nil)
+			_, err = svc.BindDomain(ctx, projectID, bd.hook, bd.ev, bd.seq, nil)
 		} else {
 			_, err = svc.BindGoal(ctx, goalID, bd.hook, bd.ev, bd.seq, nil)
 		}
@@ -160,7 +160,7 @@ func TestHookEffectiveBindingsOrderAndOverride(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := svc.effectiveBindingsFor(ctx, domainID, goalID, "goal_finished")
+	got, err := svc.effectiveBindingsFor(ctx, projectID, goalID, "goal_finished")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestHookExecutorFiresOnFinished(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `INSERT INTO domain (id,name,created_at) VALUES ('d-1','demo',?)`, now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().ExecContext(ctx, `INSERT INTO goal (id,title,domain_id,status,assignee_type,created_at,created_by_type) VALUES ('g-1','Hook Goal','d-1','active','agent',?,'human')`, now()); err != nil {
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO goal (id,title,project_id,status,assignee_type,created_at,created_by_type) VALUES ('g-1','Hook Goal','d-1','active','agent',?,'human')`, now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -252,7 +252,7 @@ echo "cwd=$(pwd)" > out.txt
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("payload not JSON: %v\n%s", err, raw)
 	}
-	for _, k := range []string{"platform", "hook_schema", "hook_event_name", "goal_id", "title", "domain_id", "status", "summary", "timestamp", "created_by_type"} {
+	for _, k := range []string{"platform", "hook_schema", "hook_event_name", "goal_id", "title", "project_id", "status", "summary", "timestamp", "created_by_type"} {
 		if _, ok := p[k]; !ok {
 			t.Errorf("payload missing %q: %s", k, raw)
 		}
@@ -440,10 +440,10 @@ func TestHookTailWriter(t *testing.T) {
 func TestHookDeleteCascadesAndKeepsHistory(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("WORKLOOP_HOME", dir)
-	svc, st, domainID, goalID := newHookFixture(t)
+	svc, st, projectID, goalID := newHookFixture(t)
 	ctx := context.Background()
 	h, _ := svc.Create(ctx, "doomed-hook", "", "#!/bin/sh\ntrue", "", 0, nil)
-	if _, err := svc.BindDomain(ctx, domainID, h.ID, "goal_finished", 0, nil); err != nil {
+	if _, err := svc.BindDomain(ctx, projectID, h.ID, "goal_finished", 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.BindGoal(ctx, goalID, h.ID, "goal_finished", 0, nil); err != nil {
@@ -643,7 +643,7 @@ var _ = sync.Mutex{} // keep sync import stable if helpers change
 
 // TestHookParamsValidation: bad keys are rejected on both create and bind.
 func TestHookParamsValidation(t *testing.T) {
-	svc, _, domainID, goalID := newHookFixture(t)
+	svc, _, projectID, goalID := newHookFixture(t)
 	ctx := context.Background()
 	if _, err := svc.Create(ctx, "p-bad", "", "#!/bin/sh\ntrue", "", 0, map[string]string{"9bad": "x"}); err == nil || !errors.Is(err, ErrValidation) {
 		t.Errorf("bad key on create: want ErrValidation, got %v", err)
@@ -661,7 +661,7 @@ func TestHookParamsValidation(t *testing.T) {
 	if _, err := svc.BindGoal(ctx, goalID, h.ID, "goal_finished", 0, map[string]string{"bad!key": "x"}); err == nil || !errors.Is(err, ErrValidation) {
 		t.Errorf("bad key on bind: want ErrValidation, got %v", err)
 	}
-	if _, err := svc.BindDomain(ctx, domainID, h.ID, "goal_finished", 0, map[string]string{"bad!key": "x"}); err == nil || !errors.Is(err, ErrValidation) {
+	if _, err := svc.BindDomain(ctx, projectID, h.ID, "goal_finished", 0, map[string]string{"bad!key": "x"}); err == nil || !errors.Is(err, ErrValidation) {
 		t.Errorf("bad key on domain bind: want ErrValidation, got %v", err)
 	}
 }

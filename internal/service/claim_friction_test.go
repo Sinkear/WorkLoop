@@ -33,7 +33,7 @@ func TestClaimFrictionExplainsMachineOffline(t *testing.T) {
 	a := seedAgent(t, st, "a")
 	domID := seedHootlDomain(t, st)
 	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a,
-		Status: "active", DomainID: domID})
+		Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

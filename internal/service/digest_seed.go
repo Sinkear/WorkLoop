@@ -32,7 +32,7 @@ const (
 	// the M3 notify digest keys (notify.digest_*). The marker (not the name)
 	// is the authority for built_in recognition and the edit/delete guards.
 	digestKeySchedule = "builtin.digest.schedule_id"
-	digestKeyDomain   = "builtin.digest.domain_id"
+	digestKeyDomain   = "builtin.digest.project_id"
 )
 
 // Exported for the daemon side (marker reads, artifact manifest): the
@@ -175,7 +175,7 @@ func SeedDigestSchedule(ctx context.Context, st *store.Store, agentSvc *AgentSer
 		Description:    digestDescription,
 		AssigneeType:   "agent",
 		AssigneeID:     steward.ID,
-		DomainID:       domain.ID,
+		ProjectID:       domain.ID,
 		CronExpression: digestCron,
 		Timezone:       digestTimezone,
 	})

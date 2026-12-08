@@ -158,13 +158,13 @@ func TestCloserClosesIssueOnDelivered(t *testing.T) {
 	}
 	gs := service.NewGoalService(st, bus)
 	issueGoal, err := gs.Create(ctx, service.Goal{
-		Title: "x", DomainID: dom.ID, AssigneeType: "human",
+		Title: "x", ProjectID: dom.ID, AssigneeType: "human",
 		SourceRef: "github:x/y#7",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainGoal, err := gs.Create(ctx, service.Goal{Title: "p", DomainID: dom.ID, AssigneeType: "human"})
+	plainGoal, err := gs.Create(ctx, service.Goal{Title: "p", ProjectID: dom.ID, AssigneeType: "human"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestCloserOnTerminalRelaysAgentSummary(t *testing.T) {
 	}
 	gs := service.NewGoalService(st, bus)
 	issueGoal, err := gs.Create(ctx, service.Goal{
-		Title: "x", DomainID: dom.ID, AssigneeType: "human",
+		Title: "x", ProjectID: dom.ID, AssigneeType: "human",
 		SourceRef: "github:x/y#7",
 	})
 	if err != nil {
@@ -266,13 +266,13 @@ func TestCloserOnAgentQuestionMirrorsToIssue(t *testing.T) {
 	}
 	gs := service.NewGoalService(st, bus)
 	issueGoal, err := gs.Create(ctx, service.Goal{
-		Title: "x", DomainID: dom.ID, AssigneeType: "human",
+		Title: "x", ProjectID: dom.ID, AssigneeType: "human",
 		SourceRef: "github:x/y#7",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainGoal, err := gs.Create(ctx, service.Goal{Title: "p", DomainID: dom.ID, AssigneeType: "human"})
+	plainGoal, err := gs.Create(ctx, service.Goal{Title: "p", ProjectID: dom.ID, AssigneeType: "human"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -808,11 +808,11 @@ func TestWebhookPullSkippedWhenNoPullAssignee(t *testing.T) {
 func TestUpdateGoalForPullFallbackToCreate(t *testing.T) {
 	ctx, st, goalSvc, runSvc, _ := webhookPRHarness(t, "github")
 	p := NewPoller(st, goalSvc, runSvc)
-	var domainID string
-	if err := st.DB().QueryRowContext(ctx, `SELECT id FROM domain WHERE name='d1'`).Scan(&domainID); err != nil {
+	var projectID string
+	if err := st.DB().QueryRowContext(ctx, `SELECT id FROM domain WHERE name='d1'`).Scan(&projectID); err != nil {
 		t.Fatal(err)
 	}
-	created, err := p.UpdateGoalForPull(ctx, domainID, "a1", "agent", "github", "x/y", "", Pull{
+	created, err := p.UpdateGoalForPull(ctx, projectID, "a1", "agent", "github", "x/y", "", Pull{
 		Number: 9, Title: "late pr", Body: "b", HeadSHA: "ffff6666ffff6666",
 	})
 	if err != nil || !created {
@@ -1070,7 +1070,7 @@ func TestCloserOnDeliveredPullDoesNotClose(t *testing.T) {
 	}
 	gs := service.NewGoalService(st, bus)
 	pullGoal, err := gs.Create(ctx, service.Goal{
-		Title: "x", DomainID: dom.ID, AssigneeType: "human",
+		Title: "x", ProjectID: dom.ID, AssigneeType: "human",
 		SourceRef: "github:x/y!7",
 	})
 	if err != nil {
@@ -1232,35 +1232,35 @@ func TestWebhookDeliveryLog(t *testing.T) {
 	if err := h.Handle(ctx, payload, "sha256="+hmacSHA256Hex("platform-secret", payload), ""); err != nil {
 		t.Fatalf("valid delivery must succeed: %v", err)
 	}
-	var event, domainID string
+	var event, projectID string
 	var ok int
 	if err := st.DB().QueryRowContext(ctx,
-		`SELECT event, ok, domain_id FROM webhook_delivery ORDER BY received_at DESC LIMIT 1`).
-		Scan(&event, &ok, &domainID); err != nil {
+		`SELECT event, ok, project_id FROM webhook_delivery ORDER BY received_at DESC LIMIT 1`).
+		Scan(&event, &ok, &projectID); err != nil {
 		t.Fatal(err)
 	}
-	if event != "issues" || ok != 1 || domainID == "" {
-		t.Fatalf("delivery row = event %q ok %d domain %q", event, ok, domainID)
+	if event != "issues" || ok != 1 || projectID == "" {
+		t.Fatalf("delivery row = event %q ok %d domain %q", event, ok, projectID)
 	}
 }
 
 // TestWebhookUntrackedRepoLogged: a correctly signed delivery for an unknown
-// repo is a no-op (nil error, 200) but still logged with an empty domain_id.
+// repo is a no-op (nil error, 200) but still logged with an empty project_id.
 func TestWebhookUntrackedRepoLogged(t *testing.T) {
 	ctx, st, h := webhookSecretHarness(t, "")
 	payload := []byte(`{"action":"opened","issue":{"number":1,"title":"nobody","body":"b"},"repository":{"full_name":"no/such"}}`)
 	if err := h.Handle(ctx, payload, "sha256="+hmacSHA256Hex("platform-secret", payload), ""); err != nil {
 		t.Fatalf("untracked repo must not error: %v", err)
 	}
-	var domainID string
+	var projectID string
 	var ok int
 	if err := st.DB().QueryRowContext(ctx,
-		`SELECT domain_id, ok FROM webhook_delivery WHERE repo='no/such' ORDER BY received_at DESC LIMIT 1`).
-		Scan(&domainID, &ok); err != nil {
+		`SELECT project_id, ok FROM webhook_delivery WHERE repo='no/such' ORDER BY received_at DESC LIMIT 1`).
+		Scan(&projectID, &ok); err != nil {
 		t.Fatal(err)
 	}
-	if domainID != "" || ok != 1 {
-		t.Fatalf("untracked delivery = domain %q ok %d, want '' and 1", domainID, ok)
+	if projectID != "" || ok != 1 {
+		t.Fatalf("untracked delivery = domain %q ok %d, want '' and 1", projectID, ok)
 	}
 }
 

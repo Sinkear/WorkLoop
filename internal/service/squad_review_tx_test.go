@@ -48,7 +48,7 @@ func TestEnqueueSquadReviewTxAnchorsOnCompletionDeclaration(t *testing.T) {
 	if _, err := squadSvc.AddMember(ctx, sq.ID, "agent", reviewerID, "reviewer"); err != nil {
 		t.Fatalf("add reviewer: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestEnqueueSquadReviewTxSkipsHandoffLoopAndNonSquad(t *testing.T) {
 	if _, err := squadSvc.AddMember(ctx, sq.ID, "agent", reviewerID, "reviewer"); err != nil {
 		t.Fatalf("add reviewer: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestEnqueueSquadReviewTxSkipsHandoffLoopAndNonSquad(t *testing.T) {
 
 	// An agent-owned goal has no squad rule — no runs.
 	agentID := seedAgent(t, st, "solo")
-	g2, err := gs.Create(ctx, Goal{Title: "solo", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentID, Status: "active"})
+	g2, err := gs.Create(ctx, Goal{Title: "solo", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create agent goal: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestEnqueueSquadReviewTxExcludesLeaderAndDedupes(t *testing.T) {
 	if _, err := squadSvc.AddMember(ctx, sq.ID, "agent", leaderID, "reviewer"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "self", Description: "do it", DomainID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "self", Description: "do it", ProjectID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestHandoffLoopParkPublishesReviewing(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
 	b := seedAgent(t, st, "B")
-	g, err := gs.Create(ctx, Goal{Title: "churn", Description: "do it", DomainID: seedDomain(t, st), AssigneeType: "agent", AssigneeID: a, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "churn", Description: "do it", ProjectID: seedDomain(t, st), AssigneeType: "agent", AssigneeID: a, Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestReviewPhaseDerivation(t *testing.T) {
 	ctx := context.Background()
 	agentID := seedAgent(t, st, "worker")
 	reviewer := seedAgent(t, st, "reviewer")
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", DomainID: seedDomain(t, st), AssigneeType: "agent", AssigneeID: agentID, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "d", ProjectID: seedDomain(t, st), AssigneeType: "agent", AssigneeID: agentID, Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}

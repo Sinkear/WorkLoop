@@ -50,7 +50,7 @@ func seedWatchdogCtx(t *testing.T) (*Daemon, *store.Store, string, string, strin
 	}
 	gs := service.NewGoalService(st, bus)
 	gs.SetRunService(d.runSvc)
-	g, err := gs.Create(context.Background(), service.Goal{Title: "g", Description: "desc", AssigneeType: "agent", AssigneeID: agent.ID, Status: "active", DomainID: dom.ID})
+	g, err := gs.Create(context.Background(), service.Goal{Title: "g", Description: "desc", AssigneeType: "agent", AssigneeID: agent.ID, Status: "active", ProjectID: dom.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func TestParseRuleRef(t *testing.T) {
 
 func TestAddCaseRejectsUnparseableRuleRef(t *testing.T) {
 	es, dom := evalCluster(t)
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: dom, BlueprintVersionID: "bpv-1"})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: dom, BlueprintVersionID: "bpv-1"})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestRuleBeatsJudge(t *testing.T) {
 	}
 	// Swap in a vetoing rule on the frozen suite is impossible; instead run an
 	// ad-hoc suite built for this test.
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: frozen.DomainID, BlueprintVersionID: v.ID})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: frozen.ProjectID, BlueprintVersionID: v.ID})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}

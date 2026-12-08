@@ -192,12 +192,12 @@ func (s *EvalService) currentIterationFocus(ctx context.Context, su *EvalSuite) 
 		   LEFT JOIN blueprint_version bv ON bv.id = g.blueprint_version_id
 		  WHERE g.execution_mode='train'
 		    AND COALESCE(g.iteration_focus,'') != ''
-		    AND COALESCE(g.domain_id,'') = ?
+		    AND COALESCE(g.project_id,'') = ?
 		    AND (? = '' OR (g.assignee_type='squad' AND g.assignee_id = ?))
 		    AND (g.blueprint_version_id = ? OR bv.blueprint_id = ?)
 		  ORDER BY g.created_at DESC
 		  LIMIT 1`,
-		su.DomainID, su.SquadID, su.SquadID, su.BlueprintVersionID, su.BlueprintID).
+		su.ProjectID, su.SquadID, su.SquadID, su.BlueprintVersionID, su.BlueprintID).
 		Scan(&focus)
 	if errors.Is(err, sql.ErrNoRows) || err != nil {
 		return IterationFocusBalanced

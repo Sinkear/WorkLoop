@@ -50,7 +50,7 @@ func translateFixture(t *testing.T, content string) (gs *GoalService, rs *RunSer
 	}
 	g, err := gs.Create(ctx, Goal{
 		Title: "translate goal " + newID()[:6], AssigneeType: "agent", AssigneeID: workerID,
-		Status: "backlog", DomainID: dom, ExecutionMode: "train",
+		Status: "backlog", ProjectID: dom, ExecutionMode: "train",
 		BlueprintVersionID: v.ID, SampleRate: 1,
 	})
 	if err != nil {

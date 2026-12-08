@@ -32,7 +32,7 @@ func seedNextRoundFixture(t *testing.T) *nextRoundFixture {
 
 	v1 := seedPublishedContent(t, bs, "loop-bp", strings.ReplaceAll(bpJSON("loop", "second"), "agent:WORKER", "agent:"+worker))
 	origin, err := gs.Create(ctx, Goal{
-		Title: "原始训练目标", Description: "基线", DomainID: domID,
+		Title: "原始训练目标", Description: "基线", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog", Category: "hitl",
 		ExecutionMode: "train", ContentCapture: "full", BudgetUSD: 5, SampleRate: 0.5,
 		BlueprintVersionID: v1.ID,
@@ -92,7 +92,7 @@ func TestNextRoundFromProposalPublishesAndStarts(t *testing.T) {
 	if g.ExecutionContext != GoalExecutionContextTrain {
 		t.Fatalf("outer next round must use execution_context=train, got %q", g.ExecutionContext)
 	}
-	if g.DomainID != fx.domain || g.AssigneeID != fx.agentID || g.AssigneeType != "agent" {
+	if g.ProjectID != fx.domain || g.AssigneeID != fx.agentID || g.AssigneeType != "agent" {
 		t.Fatalf("round must inherit the origin execution context, got %+v", g)
 	}
 	if g.SourceRef != "rsi-proposal:"+fx.propID {

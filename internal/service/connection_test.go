@@ -37,9 +37,9 @@ func connectionFixture(t *testing.T) (*ConnectionService, *DomainService, string
 
 func TestConnectionCreateSecretAndLegacyReset(t *testing.T) {
 	ctx := context.Background()
-	svc, ds, domainID, squadID := connectionFixture(t)
+	svc, ds, projectID, squadID := connectionFixture(t)
 
-	c1, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, DomainID: domainID})
+	c1, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, ProjectID: projectID})
 	if err != nil {
 		t.Fatalf("create connection: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestConnectionCreateSecretAndLegacyReset(t *testing.T) {
 	// (the original bug: one URL per provider). Same repo is allowed for
 	// different squads; the same squad twice is rejected below.
 	sq2 := secondConnectionSquad(t, svc, squadID)
-	c2, err := svc.Create(ctx, CreateConnectionInput{SquadID: sq2, DomainID: domainID})
+	c2, err := svc.Create(ctx, CreateConnectionInput{SquadID: sq2, ProjectID: projectID})
 	if err != nil {
 		t.Fatalf("create second connection: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestConnectionCreateSecretAndLegacyReset(t *testing.T) {
 	// assignees (otherwise both routing paths would fire).
 	var issueAssignee, pullAssignee string
 	if err := ds.st.DB().QueryRowContext(ctx,
-		`SELECT issue_assignee, pull_assignee FROM domain WHERE id=?`, domainID).
+		`SELECT issue_assignee, pull_assignee FROM domain WHERE id=?`, projectID).
 		Scan(&issueAssignee, &pullAssignee); err != nil {
 		t.Fatalf("read domain assignees: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestConnectionCreateSecretAndLegacyReset(t *testing.T) {
 	}
 	// One squad may not hold two connections for the same repo: each would
 	// poll it and create a duplicate goal for the same issue.
-	if _, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, DomainID: domainID}); err == nil {
+	if _, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, ProjectID: projectID}); err == nil {
 		t.Fatal("duplicate connection for the same squad+domain must be rejected")
 	} else if ve, ok := err.(*validationError); !ok || !strings.Contains(ve.Error(), "已接入") {
 		t.Fatalf("duplicate rejection = %v, want validation error", err)
@@ -125,10 +125,10 @@ func TestConnectionCreateSecretAndLegacyReset(t *testing.T) {
 
 func TestConnectionEventsValidationAndUpdate(t *testing.T) {
 	ctx := context.Background()
-	svc, _, domainID, squadID := connectionFixture(t)
+	svc, _, projectID, squadID := connectionFixture(t)
 
 	c, err := svc.Create(ctx, CreateConnectionInput{
-		SquadID: squadID, DomainID: domainID,
+		SquadID: squadID, ProjectID: projectID,
 		Events: []string{"pull_request", "issues", "pull_request"},
 	})
 	if err != nil {
@@ -141,13 +141,13 @@ func TestConnectionEventsValidationAndUpdate(t *testing.T) {
 
 	// All-invalid events is a validation error (not a silent default).
 	if _, err := svc.Create(ctx, CreateConnectionInput{
-		SquadID: squadID, DomainID: domainID, Events: []string{"push"},
+		SquadID: squadID, ProjectID: projectID, Events: []string{"push"},
 	}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("invalid events must be a validation error, got %v", err)
 	}
 	// Mixed input keeps only the supported entries.
 	mixed, err := svc.Create(ctx, CreateConnectionInput{
-		SquadID: secondConnectionSquad(t, svc, squadID), DomainID: domainID, Events: []string{"push", "issues"},
+		SquadID: secondConnectionSquad(t, svc, squadID), ProjectID: projectID, Events: []string{"push", "issues"},
 	})
 	if err != nil || len(mixed.Events) != 1 || mixed.Events[0] != "issues" {
 		t.Fatalf("mixed events = %v, %v", mixed.Events, err)
@@ -193,7 +193,7 @@ func TestConnectionCreateRequiresTrackedRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed squad: %v", err)
 	}
-	_, err = NewConnectionService(st, bus).Create(ctx, CreateConnectionInput{SquadID: sq.ID, DomainID: d.ID})
+	_, err = NewConnectionService(st, bus).Create(ctx, CreateConnectionInput{SquadID: sq.ID, ProjectID: d.ID})
 	if !errors.Is(err, ErrValidation) || !strings.Contains(err.Error(), "没有配置跟踪仓库（issue_repo）") {
 		t.Fatalf("untracked repo must be a validation error, got %v", err)
 	}
@@ -201,8 +201,8 @@ func TestConnectionCreateRequiresTrackedRepo(t *testing.T) {
 
 func TestConnectionDeleteAndDeliveryScope(t *testing.T) {
 	ctx := context.Background()
-	svc, _, domainID, squadID := connectionFixture(t)
-	c, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, DomainID: domainID})
+	svc, _, projectID, squadID := connectionFixture(t)
+	c, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, ProjectID: projectID})
 	if err != nil {
 		t.Fatalf("create connection: %v", err)
 	}
@@ -216,9 +216,9 @@ func TestConnectionDeleteAndDeliveryScope(t *testing.T) {
 		{"d2", "", "issues"},
 	} {
 		if _, err := svc.st.DB().ExecContext(ctx,
-			`INSERT INTO webhook_delivery (id,provider,repo,domain_id,connection_id,event,action,ok,error,received_at)
+			`INSERT INTO webhook_delivery (id,provider,repo,project_id,connection_id,event,action,ok,error,received_at)
 			 VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			row.id, "github", "acme/widgets", domainID, row.connID, row.event, "opened", 1, "", now); err != nil {
+			row.id, "github", "acme/widgets", projectID, row.connID, row.event, "opened", 1, "", now); err != nil {
 			t.Fatalf("insert delivery: %v", err)
 		}
 	}
@@ -267,17 +267,17 @@ func secondConnectionSquad(t *testing.T, svc *ConnectionService, squadID string)
 // webhook dispatch no-ops, so it would never fire).
 func TestDomainSetAssigneesRejectedWhileConnectionOwnsRepo(t *testing.T) {
 	ctx := context.Background()
-	svc, ds, domainID, squadID := connectionFixture(t)
-	if _, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, DomainID: domainID}); err != nil {
+	svc, ds, projectID, squadID := connectionFixture(t)
+	if _, err := svc.Create(ctx, CreateConnectionInput{SquadID: squadID, ProjectID: projectID}); err != nil {
 		t.Fatalf("create connection: %v", err)
 	}
-	_, err := ds.SetAssignees(ctx, domainID, squadID, "squad", "", "")
+	_, err := ds.SetAssignees(ctx, projectID, squadID, "squad", "", "")
 	var ve *validationError
 	if !errors.As(err, &ve) {
 		t.Fatalf("non-empty legacy assignee must be rejected while a connection exists, got %v", err)
 	}
 	// Clearing both assignees stays allowed.
-	if _, err := ds.SetAssignees(ctx, domainID, "", "agent", "", "agent"); err != nil {
+	if _, err := ds.SetAssignees(ctx, projectID, "", "agent", "", "agent"); err != nil {
 		t.Fatalf("clearing legacy assignees must be allowed: %v", err)
 	}
 }

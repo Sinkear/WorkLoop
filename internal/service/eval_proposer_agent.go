@@ -130,7 +130,7 @@ func (s *EvalService) ProposeAndStage(ctx context.Context, suiteID, baseVersionI
 	// not expose a second focus selector: that made a round property look like a
 	// property of the suite.
 	focus := s.currentIterationFocus(ctx, su)
-	ctx = WithEvalDomain(ctx, su.DomainID)
+	ctx = WithEvalDomain(ctx, su.ProjectID)
 	ctx = WithIterationFocus(ctx, focus)
 	base, err := s.blueprints.GetVersion(ctx, baseVersionID)
 	if err != nil {

@@ -11,7 +11,7 @@ type FormState = {
   description: string;
   assignee_type: string;
   assignee_id: string;
-  domain_id: string;
+  project_id: string;
   cron_expression: string;
   timezone: string;
 };
@@ -22,7 +22,7 @@ const INITIAL: FormState = {
   description: "",
   assignee_type: "agent",
   assignee_id: "",
-  domain_id: "",
+  project_id: "",
   cron_expression: "",
   timezone: "UTC",
 };
@@ -32,12 +32,12 @@ export function ScheduleCreateForm({ onClose, onCreated, embedded, initialProjec
   const { data: agents } = useAgents();
   const { data: squads } = useSquads();
   const { data: domains } = useDomains();
-  const [form, setForm] = useState<FormState>({ ...INITIAL, domain_id: initialProjectId ?? "" });
+  const [form, setForm] = useState<FormState>({ ...INITIAL, project_id: initialProjectId ?? "" });
 
   const set = (patch: Partial<FormState>) => setForm((current) => ({ ...current, ...patch }));
   // 项目决定验收级别：HOOTL 免复检 / HITL 人工验收 / 未设置按 HITL。
-  const projectLevel = domains?.find((d) => d.id === form.domain_id)?.acceptance_level;
-  const projectLevelLabel = projectLevel === "hootl" ? "HOOTL · 免复检" : projectLevel === "hitl" ? "HITL · 人工验收" : form.domain_id ? "项目未设置 → 按 HITL" : "选择项目后继承";
+  const projectLevel = domains?.find((d) => d.id === form.project_id)?.acceptance_level;
+  const projectLevelLabel = projectLevel === "hootl" ? "HOOTL · 免复检" : projectLevel === "hitl" ? "HITL · 人工验收" : form.project_id ? "项目未设置 → 按 HITL" : "选择项目后继承";
   const projectLevelHint = "由所属项目决定；要改去项目设置里改项目验收级别";
   const error = create.error instanceof Error ? create.error.message : null;
 
@@ -91,8 +91,8 @@ export function ScheduleCreateForm({ onClose, onCreated, embedded, initialProjec
 
         <Field label="所属项目" hint="必填，决定仓库、worktree 和验收策略">
           <select
-            value={form.domain_id}
-            onChange={(event) => set({ domain_id: event.target.value })}
+            value={form.project_id}
+            onChange={(event) => set({ project_id: event.target.value })}
             className={inputCls}
             required
           >

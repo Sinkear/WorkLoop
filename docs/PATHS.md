@@ -47,7 +47,7 @@ workloop paths
 | --- | --- | --- |
 | `workloop.db` | SQLite 主库：agent、squad、domain、goal、run、schedule、settings 等 | **是，最高优先级** |
 | `workloop.db-wal`、`workloop.db-shm` | SQLite WAL 辅助文件；停机备份时一并复制 | 是（随 DB） |
-| `runs/repos/<domainID>/` | daemon 为每个 repo 型 domain 维护的裸仓库镜像 | 建议保留 |
+| `runs/repos/<projectID>/` | daemon 为每个 repo 型 domain 维护的裸仓库镜像 | 建议保留 |
 | `runs/<runID>/` | daemon 侧一次 run 的工作树 | 否，可重建 |
 | `runs/deliver-<goalID>/` | goal 交付阶段的临时工作树 | 否 |
 | `runs/scratch/<domainName>/goals/<goalID>/` | scratch domain 的持久化项目目录 | **是**（用户产物） |
@@ -79,7 +79,7 @@ workloop paths
 | `skills/<agentID>/` | 下发给该 agent 的技能包 | 可重建（服务端有源） |
 | `chat/<agentID>/` | 按 cwd 隔离的稳定聊天目录 | 建议保留 |
 | `bin/workloop` | 注入到 agent PATH 的 shim | 可重建 |
-| `repos/<domainID>/` | 机器端裸仓库镜像 | 可重建（需网络/凭据） |
+| `repos/<projectID>/` | 机器端裸仓库镜像 | 可重建（需网络/凭据） |
 | `runs/<runID>/` | 机器端 run 工作树 | 否（终态后可清） |
 | `runs/proc/<runID>/` | processor 临时目录 | 否 |
 | `runs/goal/<goalID>/<agentID>/` | 可写角色的持久 worktree | **建议保留**（未推送改动） |

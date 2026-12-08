@@ -27,7 +27,7 @@ func TestArtifactServiceSaveListGet(t *testing.T) {
 	}
 	worker := seedAgent(t, st, "artifact-worker")
 	for _, q := range []string{
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at)
 		 VALUES ('g-art','交付','` + dom.ID + `','agent','` + worker + `','active','t')`,
 		`INSERT INTO sub_goal (id,goal_id,title,assignee_id,status,created_at)
 		 VALUES ('sg-art','g-art','写报告','` + worker + `','running','t')`,

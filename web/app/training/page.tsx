@@ -75,7 +75,7 @@ const SUITE_META: Record<string, { label: string; cls: string }> = {
 
 type WorkflowGroup = {
   key: string;
-  domainId: string;
+  projectId: string;
   squadId: string;
   domainName: string;
   blueprintId: string;
@@ -90,9 +90,9 @@ function shortId(id: string) {
   return id ? id.slice(0, 8) : "";
 }
 
-function evalSuiteHref(domainId: string, suiteId: string, squadId = "") {
+function evalSuiteHref(projectId: string, suiteId: string, squadId = "") {
   const params = new URLSearchParams();
-  if (domainId) params.set("domain_id", domainId);
+  if (projectId) params.set("project_id", projectId);
   if (squadId) params.set("squad_id", squadId);
   if (suiteId) params.set("suite", suiteId);
   return `/training/eval?${params.toString()}`;
@@ -100,7 +100,7 @@ function evalSuiteHref(domainId: string, suiteId: string, squadId = "") {
 
 function evalGroupHref(group: WorkflowGroup) {
   const params = new URLSearchParams();
-  if (group.domainId) params.set("domain_id", group.domainId);
+  if (group.projectId) params.set("project_id", group.projectId);
   if (group.squadId) params.set("squad_id", group.squadId);
   return `/training/eval${params.toString() ? `?${params.toString()}` : ""}`;
 }
@@ -121,7 +121,7 @@ function suiteStage(loop: TrainingLoop): Stage {
       hint: loop.blueprint_id ? "先为这个工作流冻结判据" : "任务没有固定工作流",
       tone: "muted",
       icon: FlaskConical,
-      href: `/training/eval?domain_id=${encodeURIComponent(loop.domain_id)}`,
+      href: `/training/eval?project_id=${encodeURIComponent(loop.project_id)}`,
     };
   }
   const meta = SUITE_META[loop.suite.status] ?? SUITE_META.draft;
@@ -134,7 +134,7 @@ function suiteStage(loop: TrainingLoop): Stage {
         : `${loop.suite.case_count} 个用例 · 冻结后才能用于准入`,
     tone: loop.suite.status === "frozen" ? "accent" : "warn",
     icon: FlaskConical,
-    href: evalSuiteHref(loop.domain_id, loop.suite.id, loop.suite.squad_id),
+    href: evalSuiteHref(loop.project_id, loop.suite.id, loop.suite.squad_id),
   };
 }
 
@@ -247,7 +247,7 @@ function adoptionStage(loop: TrainingLoop): Stage {
       hint: `${round.smoke_passed}/${round.smoke_cases} 冒烟 · 配对 +${round.pairs_wins}/-${round.pairs_losses}`,
       tone,
       icon: CheckCircle2,
-      href: loop.suite ? evalSuiteHref(loop.domain_id, loop.suite.id, loop.suite.squad_id) : undefined,
+      href: loop.suite ? evalSuiteHref(loop.project_id, loop.suite.id, loop.suite.squad_id) : undefined,
     };
   }
   return {
@@ -313,8 +313,8 @@ function buildGroups(
   const domainNames = new Map(domains.map((domain) => [domain.id, domain.name]));
   const groups = new Map<string, WorkflowGroup>();
 
-  const ensure = (domainId: string, blueprintId: string, fallbackName = "", squadId = "") => {
-    const key = `${domainId}::${blueprintId || "auto"}`;
+  const ensure = (projectId: string, blueprintId: string, fallbackName = "", squadId = "") => {
+    const key = `${projectId}::${blueprintId || "auto"}`;
     let group = groups.get(key);
     if (!group) {
       const name =
@@ -323,9 +323,9 @@ function buildGroups(
           : names.get(blueprintId) || fallbackName || `工作流 ${shortId(blueprintId)}`;
       group = {
         key,
-        domainId,
+        projectId,
         squadId: squadId || squadByBlueprint.get(blueprintId) || "",
-        domainName: domainNames.get(domainId) || (domainId ? shortId(domainId) : "—"),
+        domainName: domainNames.get(projectId) || (projectId ? shortId(projectId) : "—"),
         blueprintId,
         latestVersionId: blueprintId ? latestVersionByBlueprint.get(blueprintId) || "" : "",
         name,
@@ -342,14 +342,14 @@ function buildGroups(
   };
 
   for (const loop of loops) {
-    const group = ensure(loop.domain_id, loop.blueprint_id, loop.blueprint_name, loop.suite?.squad_id);
+    const group = ensure(loop.project_id, loop.blueprint_id, loop.blueprint_name, loop.suite?.squad_id);
     if (!group.latestVersionId && loop.workflow_version_id) {
       group.latestVersionId = loop.workflow_version_id;
     }
     group.loops.push(loop);
   }
   for (const suite of suites) {
-    ensure(suite.domain_id, suite.blueprint_id, "", suite.squad_id).suites.push(suite);
+    ensure(suite.project_id, suite.blueprint_id, "", suite.squad_id).suites.push(suite);
   }
 
   for (const group of groups.values()) {
@@ -435,7 +435,7 @@ function SuiteChip({
     : "还没有训练轮判定";
   return (
     <Link
-      href={evalSuiteHref(suite.domain_id, suite.id, suite.squad_id)}
+      href={evalSuiteHref(suite.project_id, suite.id, suite.squad_id)}
       title={`评测集 v${suite.version} · ${meta.label} · ${suite.case_count} 用例 · 钉住 ${pin}\n${verdict}`}
       className={cn(
         "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] transition-colors hover:brightness-110",
@@ -711,12 +711,12 @@ function WorkflowCard({
 export default function TrainingPage() {
   const { open } = useCreateDialog();
   const domains = useDomains();
-  const [domainId, setDomainId] = useState("");
+  const [projectId, setDomainId] = useState("");
   const [days, setDays] = useState(90);
   const [q, setQ] = useState("");
-  const lifecycle = useTrainingLifecycle(domainId, days);
-  const suites = useEvalSuites(domainId || undefined);
-  const blueprints = useBlueprints(undefined, domainId || undefined);
+  const lifecycle = useTrainingLifecycle(projectId, days);
+  const suites = useEvalSuites(projectId || undefined);
+  const blueprints = useBlueprints(undefined, projectId || undefined);
 
   const loops = useMemo(() => lifecycle.data?.loops ?? [], [lifecycle.data]);
   const suiteList = useMemo(() => suites.data ?? [], [suites.data]);
@@ -797,7 +797,7 @@ export default function TrainingPage() {
       <Toolbar>
         <select
           className={cn(inputCls, "h-8 w-48 cursor-pointer text-xs")}
-          value={domainId}
+          value={projectId}
           onChange={(event) => setDomainId(event.target.value)}
         >
           <option value="">全部项目</option>
@@ -861,7 +861,7 @@ export default function TrainingPage() {
           {!q ? (
             <div className="flex justify-center gap-2 pb-6">
               <Link
-                href={`/training/eval${domainId ? `?domain_id=${encodeURIComponent(domainId)}` : ""}`}
+                href={`/training/eval${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`}
                 className="inline-flex items-center gap-1 rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:border-accent/50 hover:text-accent"
               >
                 <FlaskConical className="h-3.5 w-3.5" />
@@ -888,7 +888,7 @@ export default function TrainingPage() {
                 open("task", {
                   loop: true,
                   squadId: g.squadId,
-                  projectId: g.domainId,
+                  projectId: g.projectId,
                   blueprintVersionId: g.latestVersionId,
                 })
               }
