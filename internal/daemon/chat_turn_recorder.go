@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sinkear/workloop/internal/logging"
 	"github.com/Sinkear/workloop/internal/service"
@@ -31,6 +32,12 @@ type chatTurnRecorder struct {
 	sessionID string
 	user      string
 	assistant strings.Builder
+	// loadID marks an in-flight session/load. The agent replays the existing
+	// conversation as session/update chunks before answering the load; those
+	// chunks repeat turns already in chat_turn, so they must not be recorded
+	// as a fresh assistant reply (otherwise every page reopen duplicates the
+	// history and pollutes the bounded window + continuation brief).
+	loadID string
 }
 
 // chatTurnBufferMax caps the assistant buffer: a tool-heavy reply can be
@@ -52,13 +59,28 @@ func (r *chatTurnRecorder) observeWebFrame(frame []byte) {
 		return
 	}
 	var msg struct {
-		Method string `json:"method"`
+		Method string          `json:"method"`
+		ID     json.RawMessage `json:"id"`
 		Params struct {
 			SessionID string          `json:"sessionId"`
 			Prompt    json.RawMessage `json:"prompt"`
 		} `json:"params"`
 	}
-	if err := json.Unmarshal(frame, &msg); err != nil || msg.Method != "session/prompt" {
+	if err := json.Unmarshal(frame, &msg); err != nil {
+		return
+	}
+	if msg.Method == "session/load" {
+		// Start of a history replay: remember the request id so the replay's
+		// chunks and the load response can be recognised and skipped.
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.user != "" || r.assistant.Len() > 0 {
+			r.flushLocked()
+		}
+		r.loadID = rpcID(msg.ID)
+		return
+	}
+	if msg.Method != "session/prompt" {
 		return
 	}
 	text := promptText(msg.Params.Prompt)
@@ -73,6 +95,9 @@ func (r *chatTurnRecorder) observeWebFrame(frame []byte) {
 	if r.user != "" || r.assistant.Len() > 0 {
 		r.flushLocked()
 	}
+	// A prompt supersedes any unresolved load: from here on the stream is a
+	// live turn again.
+	r.loadID = ""
 	r.user = text
 	r.assistant.Reset()
 }
@@ -106,9 +131,18 @@ func (r *chatTurnRecorder) observeMachineFrame(frame []byte) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if msg.Method == "" && len(msg.ID) > 0 {
+	if msg.Method == "" && rpcID(msg.ID) != "" {
 		// A JSON-RPC response: session/new answers the session anchor, any
-		// other response (the prompt's) closes the assistant turn.
+		// other response (the prompt's) closes the assistant turn. The
+		// session/load response only ends a history replay — the replayed
+		// chunks are not a new turn, so nothing is flushed.
+		if id := rpcID(msg.ID); id != "" && id == r.loadID {
+			if s := strings.TrimSpace(msg.Result.SessionID); s != "" {
+				r.sessionID = s
+			}
+			r.loadID = ""
+			return
+		}
 		if s := strings.TrimSpace(msg.Result.SessionID); s != "" {
 			r.sessionID = s
 		}
@@ -119,6 +153,11 @@ func (r *chatTurnRecorder) observeMachineFrame(frame []byte) {
 	}
 	if s := strings.TrimSpace(msg.Params.SessionID); s != "" {
 		r.sessionID = s
+	}
+	if r.loadID != "" {
+		// History replay (session/load): learn the session anchor above, but
+		// do not accumulate the replayed user/agent chunks as a live reply.
+		return
 	}
 	if msg.Method != "session/update" {
 		return
@@ -133,7 +172,7 @@ func (r *chatTurnRecorder) observeMachineFrame(frame []byte) {
 	}
 	if r.assistant.Len()+len(text) > chatTurnBufferMax {
 		current := r.assistant.String()
-		trimmed := current[len(current)-chatTurnBufferMax/2:]
+		trimmed := trimTailUTF8(current, chatTurnBufferMax/2)
 		r.assistant.Reset()
 		r.assistant.WriteString(trimmed)
 	}
@@ -180,6 +219,31 @@ func (r *chatTurnRecorder) flushLocked() {
 		}
 		r.assistant.Reset()
 	}
+}
+
+// rpcID normalizes a JSON-RPC id for comparisons. An absent or null id is ""
+// (notifications carry no id), and both ends of a request/response pair encode
+// it identically, so raw JSON text comparison is exact.
+func rpcID(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	return s
+}
+
+// trimTailUTF8 keeps at most max trailing bytes of s, backing the cut point up
+// to a rune boundary so a multi-byte character is never split (a split rune
+// would corrupt the persisted turn text).
+func trimTailUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := len(s) - max
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return s[cut:]
 }
 
 // promptText joins the text blocks of an ACP prompt array. Non-text blocks

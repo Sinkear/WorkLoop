@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Sinkear/workloop/internal/service"
 	"github.com/Sinkear/workloop/internal/store"
@@ -109,6 +110,71 @@ func TestChatTurnRecorderNilWithoutAnchor(t *testing.T) {
 	rec.observeWebFrame([]byte(`{"method":"session/prompt"}`))
 	rec.observeMachineFrame([]byte(`{"method":"session/update"}`))
 	rec.flush()
+}
+
+// TestChatTurnRecorderIgnoresSessionLoadReplay is the regression for the
+// reopen loop: session/load replays the whole conversation as session/update
+// chunks (user_message_chunk + agent_message_chunk). Those turns already exist
+// in chat_turn, so recording them would append a duplicate assistant turn on
+// every page reopen and pollute the bounded window + continuation brief.
+func TestChatTurnRecorderIgnoresSessionLoadReplay(t *testing.T) {
+	svc, rec := newDaemonTurnFixture(t)
+
+	// Page reopen: web asks to resume, the agent replays history, then answers
+	// the load request.
+	rec.observeWebFrame([]byte(`{"jsonrpc":"2.0","id":1,"method":"session/load","params":{"sessionId":"sess-1","cwd":"/tmp"}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"旧问题"}}}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"旧回复"}}}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+
+	rp, err := svc.Replay(context.Background(), "conv-1", "agent-1", 0)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if len(rp.Turns) != 0 {
+		t.Fatalf("session/load replay must not be recorded, got %+v", rp.Turns)
+	}
+
+	// The live turn after the replay is still recorded exactly once.
+	rec.observeWebFrame([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"sess-1","prompt":[{"type":"text","text":"新问题"}]}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"新回复"}}}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}`))
+
+	rp, err = svc.Replay(context.Background(), "conv-1", "agent-1", 0)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if len(rp.Turns) != 2 {
+		t.Fatalf("want only the live turn, got %+v", rp.Turns)
+	}
+	if rp.Turns[0].Text != "新问题" || rp.Turns[1].Text != "新回复" {
+		t.Fatalf("live turn wrong: %+v", rp.Turns)
+	}
+	if rp.SessionID != "sess-1" {
+		t.Fatalf("session anchor = %q, want sess-1", rp.SessionID)
+	}
+}
+
+// Trimming the assistant buffer to its tail must not split a multi-byte rune.
+func TestChatTurnRecorderTrimKeepsUTF8Valid(t *testing.T) {
+	svc, rec := newDaemonTurnFixture(t)
+	rec.observeWebFrame([]byte(`{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"长回复"}]}}`))
+	rec.observeMachineFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + strings.Repeat("回", chatTurnBufferMax) + `"}}}}`))
+	rec.flush()
+
+	rp, err := svc.Replay(context.Background(), "conv-1", "agent-1", 0)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if len(rp.Turns) != 2 {
+		t.Fatalf("want 2 turns, got %+v", rp.Turns)
+	}
+	if !utf8.ValidString(rp.Turns[1].Text) {
+		t.Fatal("trimmed assistant text must stay valid UTF-8")
+	}
+	if strings.ContainsRune(rp.Turns[1].Text, utf8.RuneError) {
+		t.Fatal("trimmed assistant text must not contain replacement runes")
+	}
 }
 
 func TestBuildChatContinuationBrief(t *testing.T) {
