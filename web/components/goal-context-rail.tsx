@@ -7,6 +7,7 @@ import { GoalRuns } from "@/components/goal-runs";
 import { GoalChanges } from "@/components/goal-changes";
 import { GoalHooksPanel } from "@/components/goal-hooks-panel";
 import { GoalWorkspace } from "@/components/goal-workspace";
+import { GoalArtifacts } from "@/components/goal-artifacts";
 import { CategoryBadge } from "@/components/category-badge";
 import { fmtInt } from "@/components/training/format";
 import { Badge, SectionCard, Segmented } from "@/components/ui";
@@ -23,10 +24,11 @@ import type { Goal } from "@/lib/types";
 // hooks、终态迭代。
 //
 // 高度：文档流页面里这一列随内容自然长高（页面整体滚动）。
-export type GoalContextTab = "exec" | "workspace" | "details";
+export type GoalContextTab = "exec" | "artifacts" | "workspace" | "details";
 
 const TABS: { value: GoalContextTab; label: string }[] = [
   { value: "exec", label: "执行" },
+  { value: "artifacts", label: "交付物" },
   { value: "workspace", label: "工作区" },
   { value: "details", label: "详情" },
 ];
@@ -81,6 +83,8 @@ export function GoalContextRail({
             <GoalRuns goalId={goalId} />
           </>
         )}
+
+        {tab === "artifacts" && <GoalArtifacts goalId={goalId} />}
 
         {tab === "workspace" && workspaceAvailable && <GoalWorkspace goalId={goalId} />}
 

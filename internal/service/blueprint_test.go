@@ -880,3 +880,91 @@ func TestSquadDeleteRollsBackAndGuardsDefaultWorkflowReferences(t *testing.T) {
 		assertIntact(t, st, sq, bp, ver)
 	})
 }
+
+// TestValidateSpecTaskArtifacts covers the node output contract: names are
+// identifiers, paths stay inside the workspace, materials/ is read-only, and
+// duplicate names/paths are rejected.
+func TestValidateSpecTaskArtifacts(t *testing.T) {
+	task := func(arts []SpecArtifact) SpecNode {
+		return SpecNode{ID: "n1", Type: "task", Title: "make",
+			Task: &SpecTask{Assignee: "agent:w", Brief: "do", Artifacts: arts}}
+	}
+	end := SpecNode{ID: "n9", Type: "end", Title: "fin"}
+	graph := func(arts []SpecArtifact) *SpecGraph {
+		return &SpecGraph{Name: "artifacts", Nodes: []SpecNode{task(arts), end},
+			Edges: []SpecEdge{{Source: "n1", SourceHandle: "done", Target: "n9"}}}
+	}
+
+	good := []SpecArtifact{
+		{Name: "topic", Path: "outputs/topic.md", MediaType: "text/markdown", Required: true},
+		{Name: "candidates", Path: "outputs/candidates.json"},
+	}
+	if probs := ValidateSpec(graph(good)); len(probs) != 0 {
+		t.Fatalf("valid artifacts rejected: %v", probs)
+	}
+
+	bad := []SpecArtifact{
+		{Name: "", Path: "outputs/a.md"},
+		{Name: "abs", Path: "/etc/passwd"},
+		{Name: "up", Path: "../escape.md"},
+		{Name: "materials", Path: "materials/case/data.md"},
+		{Name: "dup", Path: "outputs/a.md"},
+		{Name: "dup", Path: "outputs/b.md"},
+		{Name: "dupPath", Path: "outputs/a.md"},
+	}
+	probs := strings.Join(ValidateSpec(graph(bad)), "\n")
+	for _, want := range []string{"artifact[0].name is required", "inside the workspace", "must not write into materials/", "duplicate artifact name", "duplicate artifact path"} {
+		if !strings.Contains(probs, want) {
+			t.Fatalf("missing expected problem %q in:\n%s", want, probs)
+		}
+	}
+}
+
+// TestParseResolvedArtifactsForms accepts the JSON-string form mergeResolved
+// writes and a raw array (hand-authored/legacy) without losing fields.
+func TestParseResolvedArtifactsForms(t *testing.T) {
+	raw := `{"assignee_spec":"agent:w","artifacts":[{"name":"a","path":"outputs/a.md","required":true}]}`
+	got := ParseResolvedArtifacts(raw)
+	if len(got) != 1 || got[0].Name != "a" || !got[0].Required {
+		t.Fatalf("raw array form: %+v", got)
+	}
+	encoded := `{"assignee_spec":"agent:w","artifacts":"[{\"name\":\"a\",\"path\":\"outputs/a.md\",\"required\":true}]"}`
+	got = ParseResolvedArtifacts(encoded)
+	if len(got) != 1 || got[0].Path != "outputs/a.md" {
+		t.Fatalf("string-encoded form: %+v", got)
+	}
+	if ParseResolvedArtifacts(`{"assignee_spec":"agent:w"}`) != nil {
+		t.Fatal("no artifacts key must parse to nil")
+	}
+}
+
+// TestCompileFreezesTaskArtifacts: the per-goal ledger snapshots the artifact
+// contract so a later blueprint edit cannot change what this goal's nodes owe.
+func TestCompileFreezesTaskArtifacts(t *testing.T) {
+	gs, _, bs, st := bpCluster(t)
+	worker := seedAgent(t, st, "art-worker")
+	owner := seedAgent(t, st, "art-owner")
+	domID := seedDomain(t, st)
+	ctx := context.Background()
+	spec := `{
+  "name": "artifact-bp",
+  "nodes": [
+    {"id":"n_make","type":"task","title":"make","task":{"assignee":"agent:` + worker + `","brief":"make the report","artifacts":[{"name":"report","path":"outputs/report.md","media_type":"text/markdown","required":true}]}},
+    {"id":"n_end","type":"end","title":"fin"}
+  ],
+  "edges": [{"source":"n_make","source_handle":"done","target":"n_end"}]
+}`
+	v := seedPublishedContent(t, bs, "artifact-bp", spec)
+	g, err := gs.Create(ctx, Goal{Title: "art goal", DomainID: domID,
+		AssigneeType: "agent", AssigneeID: owner, Status: "backlog", BlueprintVersionID: v.ID})
+	if err != nil {
+		t.Fatalf("create goal: %v", err)
+	}
+	if _, err := gs.Activate(ctx, g.ID); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	arts := ParseResolvedArtifacts(resolvedConfigOf(t, st, g.ID, "n_make"))
+	if len(arts) != 1 || arts[0].Name != "report" || !arts[0].Required || arts[0].Path != "outputs/report.md" {
+		t.Fatalf("artifact contract not frozen into resolved_config: %+v", arts)
+	}
+}

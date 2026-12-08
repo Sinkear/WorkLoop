@@ -169,6 +169,24 @@ curl -X POST http://127.0.0.1:${DAEMON_PORT:-47813}/templates/refresh \
 
 案例 / 基准类项目不要绑工作仓：用 `domain.type: scratch` + `spec.materials: {git_url, ref, path}` 声明只读材料源。平台在 run 前把材料按 ref 拷到工作区 `materials/`，agent 产出写 `outputs/`，任务页「工作区」可直接浏览（`GET /goals/{id}/workspace`；v1 仅同机部署）。这样每轮产出不会 push 回材料仓。需要真正改代码的项目仍然用 repo 域 + `spec.workflow`。
 
+### 节点交付物契约
+
+task 节点可以声明不可变的输出快照：
+
+```yaml
+task:
+  assignee: agent:xhs-creator
+  brief: 写一篇笔记
+  artifacts:
+    - { name: topic, path: outputs/topic.md, media_type: text/markdown, required: true }
+    - { name: candidates, path: outputs/candidates.json, media_type: application/json }
+```
+
+- `path` 必须是工作区相对路径，不能 `..`、不能绝对路径、不能写进只读的 `materials/`。
+- `required: true` 的产物缺失或为空 → 该节点 run 失败，不会带着缺少证据的状态进入下游。
+- run 完成时机器校验并上传，daemon 按 run/attempt 冻结；任务页「交付物」tab 可预览/下载，`GET /goals/{id}/artifacts` 列元数据，`GET /artifacts/{id}` 取内容（ETag = sha256）。
+- v1 单个产物 1 MiB、单 run 8 MiB 以内；更大的内容后续走 blob。
+
 例如“制品升级流水线”可以这样组织：
 
 ```text

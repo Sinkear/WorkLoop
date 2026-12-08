@@ -2037,24 +2037,25 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		d.runProcessorTask(ctx, q)
 		return
 	}
-	var title, desc, handoff, domainID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, runtimeMachineID string
+	var title, desc, handoff, domainID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, nodeConfig, runtimeMachineID string
 	var agentName, agentModel, agentType, rtModelsJSON, triggerAuthorName string
 	var triggerAuthor, triggerCommentID, triggerCommentContent, runRole, subGoalID, wakeNote, wakeAnchorID, reviewRequest string
 	var maxConcurrent, maxRunDuration int
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT g.title, g.description, g.handoff_note, d.id, d.git_url, d.default_branch, COALESCE(d.type,''), COALESCE(d.name,''), a.system_prompt, a.name, a.model, COALESCE(a.type,''), d.git_identity, COALESCE(d.materials,''),
+		`SELECT g.title, g.description, g.handoff_note, d.id, d.git_url, d.default_branch, COALESCE(d.type,''), COALESCE(d.name,''), a.system_prompt, a.name, a.model, COALESCE(a.type,''), d.git_identity, COALESCE(d.materials,''), COALESCE(bn.resolved_config,''),
 		        r.args, r.env, COALESCE(r.models,'[]'), COALESCE(r.machine_id,''), a.max_concurrent, d.max_run_duration,
 		        g.source_ref, d.git_credentials, COALESCE(g.review_request,''),
 		        r2.trigger_comment_id, COALESCE(c.author_type, ''), COALESCE(c.content, ''), COALESCE(ca.name,''), r2.role, r2.sub_goal_id, r2.wake_note, COALESCE(r2.wake_anchor,'')
 		 FROM run r2
 		 JOIN goal g ON g.id = r2.goal_id
 		 LEFT JOIN domain d ON d.id = g.domain_id
+		 LEFT JOIN blueprint_node bn ON bn.sub_goal_id = r2.sub_goal_id AND bn.sub_goal_id != ''
 		 JOIN agent a ON a.id = r2.agent_id
 		 JOIN runtime r ON r.id = a.runtime_id
 		 LEFT JOIN comment c ON c.id = r2.trigger_comment_id
 		 LEFT JOIN agent ca ON ca.id = c.author_id
 		 WHERE r2.id = ?`, q.RunID).
-		Scan(&title, &desc, &handoff, &domainID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
+		Scan(&title, &desc, &handoff, &domainID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &nodeConfig, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
 	// Claim visibility: which run, which agent, which role — the panel's
 	// answer to "who is doing what right now". The TITLE travels with the
 	// id: ids are for the system, humans read titles. Emitted AFTER the Scan
@@ -2292,6 +2293,19 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 				runMaterials = &m
 			}
 		}
+		// A compiled blueprint task's output contract rides the dispatch; the
+		// executor validates required files before reporting completed. Only
+		// the executing subgoal run owes artifacts — review/consult/verify
+		// runs read the work item and must never be failed for not producing
+		// the executor's outputs.
+		var expectedArtifacts []link.RunArtifactSpec
+		if runRole == "subgoal" {
+			for _, a := range service.ParseResolvedArtifacts(nodeConfig) {
+				expectedArtifacts = append(expectedArtifacts, link.RunArtifactSpec{
+					Name: a.Name, Path: a.Path, MediaType: a.MediaType, Required: a.Required,
+				})
+			}
+		}
 		d.dispatchToMachine(ctx, q, link.RunDispatchParams{
 			RunID: q.RunID, GoalID: q.GoalID, AgentID: q.AgentID,
 			Role: runRole, SubGoalID: subGoalID, Attempt: q.Attempt,
@@ -2300,7 +2314,8 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 			Scratch:       domainType == "scratch", DomainName: domainName,
 			DomainID: domainID, GitURL: gitURL, GitCredentials: gitCredentials,
 			DefaultBranch: defaultBranch, GitIdentity: gitIdentity, Materials: runMaterials,
-			ACPSpawn: args, Env: dispatchEnv, Model: agentModel,
+			ExpectedArtifacts: expectedArtifacts,
+			ACPSpawn:          args, Env: dispatchEnv, Model: agentModel,
 			ArtifactFiles:    artifactFiles,
 			ProjectSkillsDir: d.projectSkillsDirFor(ctx, runtimeMachineID, args),
 			RunProfile:       d.buildRunProfile(ctx, q.GoalID, q.AgentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName, issueSection, subGoalID),

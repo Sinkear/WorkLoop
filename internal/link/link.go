@@ -335,6 +335,29 @@ type RunMaterials struct {
 	Path   string `json:"path,omitempty"`
 }
 
+// RunArtifactSpec is one declared node output (a blueprint task's artifact
+// contract), shipped with the dispatch so the executor can validate + collect.
+type RunArtifactSpec struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	MediaType string `json:"media_type,omitempty"`
+	Required  bool   `json:"required,omitempty"`
+}
+
+// RunArtifact is one collected output uploaded with run.finished. Content is
+// text (encoding "" / "utf8") or base64 ("base64"); Size/SHA256 are computed
+// by the machine so the daemon freezes it without re-reading the workspace.
+type RunArtifact struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	MediaType string `json:"media_type,omitempty"`
+	Required  bool   `json:"required,omitempty"`
+	Size      int64  `json:"size"`
+	SHA256    string `json:"sha256"`
+	Encoding  string `json:"encoding,omitempty"`
+	Content   string `json:"content"`
+}
+
 type RunDispatchParams struct {
 	RunID     string `json:"run_id"`
 	GoalID    string `json:"goal_id"`
@@ -365,6 +388,9 @@ type RunDispatchParams struct {
 	// materializes it read-only at <workdir>/materials; it is NEVER pushed.
 	// nil = no materials.
 	Materials *RunMaterials `json:"materials,omitempty"`
+	// ExpectedArtifacts is the compiled node's output contract. Empty = the
+	// run has no declared artifacts (owner runs, plain tasks, other roles).
+	ExpectedArtifacts []RunArtifactSpec `json:"expected_artifacts,omitempty"`
 
 	// Runtime spawn config (from the machine-owned runtime row).
 	ACPSpawn []string `json:"acp_spawn"` // argv of the ACP stdio server
@@ -650,6 +676,15 @@ type RunFinishedParams struct {
 	// from the machine — the platform reads structured side effects, never
 	// agent stdout (决策 5.3/§9).
 	Artifacts map[string]string `json:"artifacts,omitempty"`
+	// NodeArtifacts are the collected declared outputs of a blueprint task
+	// (one snapshot per run/attempt). The executor validates required ones
+	// before reporting completed; the daemon freezes them.
+	NodeArtifacts []RunArtifact `json:"node_artifacts,omitempty"`
+	// ArtifactsChecked tells the daemon the executor actually ran the artifact
+	// contract (a new CLI). false from an older CLI means "don't enforce" —
+	// otherwise a rolling upgrade would fail runs that had no contract to
+	// follow in the first place.
+	ArtifactsChecked bool `json:"artifacts_checked,omitempty"`
 }
 
 // WorktreeSnapshot is the handoff snapshot payload shared by the execution

@@ -234,6 +234,23 @@ export async function getGoalWorkspaceFileText(goalId: string, path: string): Pr
   }
   return res.text();
 }
+
+// ── Artifacts (frozen node outputs) ──
+export const listGoalArtifacts = (goalId: string) =>
+  api<import("./types").RunArtifact[]>(`/goals/${goalId}/artifacts`);
+
+export function goalArtifactUrl(id: string, download = false): string {
+  return `${API_BASE}/artifacts/${id}${download ? "?download=1" : ""}`;
+}
+
+export async function getGoalArtifactText(id: string): Promise<string> {
+  const res = await fetch(goalArtifactUrl(id));
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(null, text, res.status);
+  }
+  return res.text();
+}
 export const createSubGoal = (
   goalId: string,
   body: { title: string; description?: string; assignee_id: string; verifier_id?: string; depends_on?: string[] }
