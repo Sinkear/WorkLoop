@@ -1,13 +1,13 @@
 "use client";
 
 import { SectionCard, StatStrip } from "@/components/ui";
-import type { RsiDetail } from "@/lib/types";
+import type { RsiAnalysisState, RsiDetail } from "@/lib/types";
 import { WorkflowMetricsRow } from "./workflow-graph";
-import { fmtInt, fmtMs, fmtSpeedup, measured, metricNum } from "./format";
+import { analysisStateLabel, fmtInt, fmtMs, fmtSpeedup, measured, metricNum } from "./format";
 
 // 没有 report 时的状态文案：会话状态机 → 人话。
 // 分析是异步的，用户停在详情页时轮询会把这行字换掉，不用手动刷新。
-function pendingCopy(status: string, analysisState = ""): { title: string; desc: string } {
+function pendingCopy(status: string, analysisState: RsiAnalysisState = ""): { title: string; desc: string } {
   switch (status) {
     case "waiting":
       return {
@@ -17,7 +17,7 @@ function pendingCopy(status: string, analysisState = ""): { title: string; desc:
     case "analyzing":
       if (analysisState === "queued" || analysisState === "running") {
         return {
-          title: analysisState === "queued" ? "分析 agent 已入队" : "分析 agent 正在裁决…",
+          title: analysisStateLabel(analysisState),
           desc: "规则阶段已产出候选事实；分析 agent 会逐条裁决候选、补充语义发现并给出下一轮计划。完成后才会标记为 ready。",
         };
       }

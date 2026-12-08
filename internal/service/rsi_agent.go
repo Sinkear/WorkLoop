@@ -507,6 +507,46 @@ func (s *RSIService) ReconcileStaleAnalysis(ctx context.Context) (int, error) {
 		}
 		n++
 	}
+
+	// Sweep analyzing sessions whose analysis_state was reset but run row never
+	// enqueued (crash window between tx.Commit and enqueueAnalysisAgent).
+	analyzingCutoff := time.Now().UTC().Add(-analysisQueueTTL).Format(time.RFC3339Nano)
+	rows2, err := s.st.DB().QueryContext(ctx,
+		`SELECT ts.id, ts.goal_id
+		   FROM training_session ts
+		  WHERE ts.status='analyzing' AND COALESCE(ts.analysis_state,'')=''
+		    AND ts.started_at IS NOT NULL AND ts.started_at < ?`, analyzingCutoff)
+	if err != nil {
+		return n, fmt.Errorf("scan analyzing sessions: %w", err)
+	}
+	type strandedAnalyzing struct{ sessionID, goalID string }
+	var stranded []strandedAnalyzing
+	for rows2.Next() {
+		var x strandedAnalyzing
+		if err := rows2.Scan(&x.sessionID, &x.goalID); err != nil {
+			rows2.Close()
+			return n, err
+		}
+		stranded = append(stranded, x)
+	}
+	rows2.Close()
+	if err := rows2.Err(); err != nil {
+		return n, err
+	}
+	for _, x := range stranded {
+		res, err := s.st.DB().ExecContext(ctx,
+			`UPDATE training_session SET status='failed', analysis_state='failed', error=?, finished_at=?
+			  WHERE id=? AND status='analyzing' AND COALESCE(analysis_state,'')=''`,
+			"analysis run was never enqueued", now(), x.sessionID)
+		if err != nil {
+			logging.Warnf("[rsi] fail stranded analyzing session %s: %v", x.sessionID, err)
+			continue
+		}
+		if n2, _ := res.RowsAffected(); n2 == 0 {
+			continue
+		}
+		n++
+	}
 	return n, nil
 }
 
@@ -647,7 +687,7 @@ func (s *RSIService) applyAnalysisDecision(ctx context.Context, sessionID, goalI
 		if strings.TrimSpace(nf.Title) == "" || strings.TrimSpace(nf.Category) == "" {
 			continue
 		}
-		id, err := s.insertAgentFinding(ctx, reportID, nf)
+		id, err := s.insertAgentFinding(ctx, reportID, nf, agentFindingN)
 		if err != nil {
 			return err
 		}
@@ -760,7 +800,7 @@ func (s *RSIService) loadReportFindings(ctx context.Context, reportID, source st
 	return out, rows.Err()
 }
 
-func (s *RSIService) insertAgentFinding(ctx context.Context, reportID string, nf analysisNewFinding) (string, error) {
+func (s *RSIService) insertAgentFinding(ctx context.Context, reportID string, nf analysisNewFinding, idx int) (string, error) {
 	severity := nf.Severity
 	if severity != "critical" && severity != "warn" && severity != "info" {
 		severity = "info"
@@ -778,7 +818,7 @@ func (s *RSIService) insertAgentFinding(ctx context.Context, reportID string, nf
 	ev, _ := json.Marshal(nf.Evidence)
 	// Deterministic id + INSERT OR IGNORE makes a crash-replay insert the same
 	// agent finding once instead of duplicating it under a fresh random id.
-	id := agentFindingID(reportID, nf)
+	id := agentFindingID(reportID, nf, idx)
 	if _, err := s.st.DB().ExecContext(ctx,
 		`INSERT OR IGNORE INTO rsi_finding (id,report_id,category,severity,confidence,title,explanation,suggestion,evidence_json,score,source,status,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?, 'agent', 'open', ?)`,
@@ -789,8 +829,8 @@ func (s *RSIService) insertAgentFinding(ctx context.Context, reportID string, nf
 	return id, nil
 }
 
-func agentFindingID(reportID string, nf analysisNewFinding) string {
-	sum := sha256.Sum256([]byte(reportID + "\x00" + nf.Ref + "\x00" + nf.Category + "\x00" + nf.Title + "\x00" + nf.Explanation))
+func agentFindingID(reportID string, nf analysisNewFinding, idx int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s\x00%s\x00%s\x00%s", reportID, idx, nf.Ref, nf.Category, nf.Title, nf.Explanation)))
 	return fmt.Sprintf("af-%x", sum[:16])
 }
 
@@ -831,7 +871,7 @@ func (s *RSIService) createAgentProposal(ctx context.Context, goalID, reportID, 
 			Title: "Agent 提案：" + p.Title, Explanation: p.Hypothesis,
 			Suggestion: "由分析 agent 提出，经平台校验后进入待审提案。",
 		}
-		id, err := s.insertAgentFinding(ctx, reportID, nf)
+		id, err := s.insertAgentFinding(ctx, reportID, nf, 0)
 		if err != nil {
 			return false, "", err
 		}

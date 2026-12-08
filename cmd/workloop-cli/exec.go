@@ -283,7 +283,9 @@ func (e *executor) execute(p link.RunDispatchParams) {
 		// worktree. An earlier attempt's decision file must never be uploaded
 		// as THIS attempt's verdict — clear it before the agent starts.
 		for _, f := range p.ArtifactFiles {
-			_ = os.Remove(filepath.Join(workdir, f))
+			if err := os.Remove(filepath.Join(workdir, f)); err != nil && !os.IsNotExist(err) {
+				cliLogf("exec: run %s: stale artifact %s not cleared: %v — a leftover file may be uploaded as this attempt's verdict", p.RunID, f, err)
+			}
 		}
 		p.Prompt += fmt.Sprintf("\n\nThe artifact files' ABSOLUTE directory: %s\n(Write %s there with your file tools; do NOT guess the working directory.)\n",
 			workdir, strings.Join(p.ArtifactFiles, ", "))

@@ -4,6 +4,15 @@
 // 字段可能缺失、为 null、或是字符串化的数字。统一原则：读不到就显示「—」，
 // 不猜、不把 0 当成有值。比例字段按 0..1 读取，后端若直接下发百分数也能显示。
 
+import type { RsiAnalysisState } from "@/lib/types";
+
+/** 分析状态 → 文案。queued/running 同一状态机，页面与概览共用，避免各自维护。 */
+export function analysisStateLabel(state: RsiAnalysisState): string {
+  if (state === "queued") return "分析 agent 已入队";
+  if (state === "running") return "分析 agent 正在裁决…";
+  return "发现随分析产出";
+}
+
 export const DASH = "—";
 
 /** 把 unknown 收窄成有限数字；其余（null/undefined/""/NaN/对象）一律 null。 */

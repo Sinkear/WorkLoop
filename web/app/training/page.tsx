@@ -34,6 +34,7 @@ import {
 import { useBlueprints, useDomains, useEvalSuites, useTrainingLifecycle } from "@/lib/queries";
 import { cn, relTime } from "@/lib/utils";
 import type { Blueprint, EvalSuite, LoopEvalRound, RsiAnalysisState, TrainingLoop } from "@/lib/types";
+import { analysisStateLabel } from "@/components/training/format";
 
 type Tone = "default" | "muted" | "accent" | "warn" | "err";
 type Stage = {
@@ -163,9 +164,7 @@ function taskStage(loop: TrainingLoop): Stage {
 }
 
 function analysisHint(state: RsiAnalysisState): string {
-  if (state === "queued") return "分析 agent 已入队";
-  if (state === "running") return "分析 agent 正在裁决";
-  return "发现随分析产出";
+  return analysisStateLabel(state);
 }
 
 function findingsStage(loop: TrainingLoop): Stage {
