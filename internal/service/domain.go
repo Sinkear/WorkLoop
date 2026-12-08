@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/store"
@@ -69,11 +68,6 @@ type Domain struct {
 	// artifacts.
 	ScratchDir string `json:"scratch_dir,omitempty"`
 }
-
-// domainScratchMu serializes the sanitized-root check with the insert/update.
-// The DB has no unique constraint on the lossy scratch root yet; a process-wide
-// lock is the smallest correct guard for the single-daemon model.
-var domainScratchMu sync.Mutex
 
 type DomainService struct {
 	st  *store.Store
@@ -157,36 +151,7 @@ func decodeDomainMaterials(raw string) *DomainMaterials {
 	return &m
 }
 
-// validateScratchRootUnique rejects names that sanitize to the same scratch
-// directory as another project. The human-facing name stays free-form, but the
-// on-disk root is lossy; without this check two projects could share (and
-// delete) one materials/assets tree.
-func (s *DomainService) validateScratchRootUnique(ctx context.Context, selfID, name, typ string) error {
-	if typ != "scratch" {
-		return nil
-	}
-	want := SanitizeDirName(name)
-	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id, name FROM domain WHERE type='scratch' AND id<>?`, selfID)
-	if err != nil {
-		return fmt.Errorf("check scratch root: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, other string
-		if err := rows.Scan(&id, &other); err != nil {
-			return err
-		}
-		if SanitizeDirName(other) == want {
-			return NewConflictError(fmt.Sprintf("项目名 %q 的 scratch 目录 %q 与项目 %q 冲突；请换一个名字", name, want, other))
-		}
-	}
-	return rows.Err()
-}
-
 func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
-	domainScratchMu.Lock()
-	defer domainScratchMu.Unlock()
 	if d.Name == "" {
 		return nil, NewFieldRequiredError("name")
 	}
@@ -213,9 +178,6 @@ func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 		return nil, err
 	}
 	d.Materials = materials
-	if err := s.validateScratchRootUnique(ctx, "", d.Name, d.Type); err != nil {
-		return nil, err
-	}
 	if d.DefaultBranch == "" {
 		d.DefaultBranch = "main"
 	}
@@ -491,8 +453,6 @@ func (s *DomainService) validateIssueTracking(ctx context.Context, d *Domain) er
 // changed after creation (e.g. a single agent → a squad, the whole point of
 // the edit path).
 func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domain, error) {
-	domainScratchMu.Lock()
-	defer domainScratchMu.Unlock()
 	// The edit path never changes type — repo/scratch is fixed at creation.
 	// Fetching the old domain both checks existence and yields the DB's real
 	// type for validation. The frontend edit form omits type, so the decoded
@@ -515,9 +475,6 @@ func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domai
 	// UPDATE and surfaces Create's coded duplicate-name error.
 	if d.Name == "" {
 		d.Name = old.Name
-	}
-	if err := s.validateScratchRootUnique(ctx, old.ID, d.Name, d.Type); err != nil {
-		return nil, err
 	}
 	// Acceptance level round-trips like webhook_secret: an EMPTY incoming
 	// value means "unchanged", never "clear" — an unrelated edit must not

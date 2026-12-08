@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -301,57 +302,22 @@ func TestDomainMaterialsScratchOnly(t *testing.T) {
 	}
 }
 
-// Lossy sanitization must not let two scratch projects share one on-disk
-// materials/assets tree.
-func TestDomainScratchRootCollision(t *testing.T) {
+// Names that sanitize alike are allowed now that roots are keyed by the
+// immutable project ID; the trees must still differ.
+func TestDomainScratchRootNamesDoNotCollide(t *testing.T) {
 	st := newTestStore(t)
 	svc := NewDomainService(st, events.NewBus())
 	ctx := context.Background()
-	if _, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a b"}); err != nil {
-		t.Fatalf("create first scratch: %v", err)
-	}
-	if _, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a.b"}); err == nil {
-		t.Fatalf("colliding scratch root must be refused")
-	}
-	// A repo project does not own a scratch root, so the same sanitized name
-	// is not a conflict.
-	if _, err := svc.Create(ctx, Domain{Name: "a/b", GitURL: "https://github.com/acme/a.git"}); err != nil {
-		t.Fatalf("repo name must not be constrained by scratch roots: %v", err)
-	}
-	// Rename collision is checked too.
-	other, err := svc.Create(ctx, Domain{Type: "scratch", Name: "other"})
+	a, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a b"})
 	if err != nil {
-		t.Fatalf("create other: %v", err)
+		t.Fatalf("create a b: %v", err)
 	}
-	if _, err := svc.Update(ctx, other.ID, Domain{Name: "a b"}); err == nil {
-		t.Fatalf("rename onto an existing scratch root must be refused")
+	b, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a.b"})
+	if err != nil {
+		t.Fatalf("create a.b: %v", err)
 	}
-}
-
-// The sanitized-root check and insert must be serialized; two concurrent
-// creates that sanitize to the same root may not both succeed.
-func TestDomainScratchRootCollisionConcurrent(t *testing.T) {
-	st := newTestStore(t)
-	svc := NewDomainService(st, events.NewBus())
-	ctx := context.Background()
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	for _, name := range []string{"race-0 a", "race-0.a"} {
-		go func(name string) {
-			<-start
-			_, err := svc.Create(ctx, Domain{Type: "scratch", Name: name})
-			errs <- err
-		}(name)
-	}
-	close(start)
-	success := 0
-	for i := 0; i < 2; i++ {
-		if err := <-errs; err == nil {
-			success++
-		}
-	}
-	if success != 1 {
-		t.Fatalf("exactly one colliding create may succeed, got %d", success)
+	if ScratchDomainRoot(a.ID) == ScratchDomainRoot(b.ID) {
+		t.Fatalf("distinct projects must not share a scratch root")
 	}
 }
 
@@ -372,6 +338,22 @@ func TestMigrateScratchRoots(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(oldRoot, "materials", "x.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	versionDir := filepath.Join(oldRoot, "materials", "versions", "v1")
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	markerBody, _ := json.Marshal(map[string]any{"url_hash": "h", "ref": "main", "path": "", "key": "v1", "sha": "s", "dir": versionDir})
+	for _, path := range []string{
+		filepath.Join(oldRoot, "materials", ".workloop-materials.json"),
+		filepath.Join(oldRoot, "goals", "g1", ".workloop-materials.json"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, markerBody, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := MigrateScratchRoots(ctx, st); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -384,6 +366,20 @@ func TestMigrateScratchRoots(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(newRoot, ScratchRootOwnerMarker)); err != nil || string(b) != dom.ID {
 		t.Fatalf("owner marker: %q %v", b, err)
+	}
+	wantDir := filepath.Join(newRoot, "materials", "versions", "v1")
+	for _, path := range []string{
+		filepath.Join(newRoot, "materials", ".workloop-materials.json"),
+		filepath.Join(newRoot, "goals", "g1", ".workloop-materials.json"),
+	} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read migrated marker %s: %v", path, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil || m["dir"] != wantDir {
+			t.Fatalf("marker dir not rewritten in %s: %v %v", path, m["dir"], err)
+		}
 	}
 	// Idempotent.
 	if err := MigrateScratchRoots(ctx, st); err != nil {

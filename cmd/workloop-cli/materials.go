@@ -89,12 +89,12 @@ func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*proje
 		return nil, fmt.Errorf("inputs: run has no goal/project identity")
 	}
 	project := paths.ScratchDomain(p.ProjectID)
+	if err := ensureProjectOwner(project, p.ProjectID); err != nil {
+		return nil, err
+	}
 	goalRoot := paths.ScratchGoal(p.ProjectID, p.GoalID)
 	if err := os.MkdirAll(goalRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("inputs: create goal root: %w", err)
-	}
-	if err := ensureProjectOwner(project, p.ProjectID); err != nil {
-		return nil, err
 	}
 	in := &projectInputs{}
 
