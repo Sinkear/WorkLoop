@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
@@ -26,6 +26,7 @@ import { WorkflowAB } from "@/components/workflows/workflow-ab";
 import { WorkflowJsonCard } from "@/components/workflows/workflow-json-card";
 import { WorkflowSpecEditor } from "@/components/workflows/workflow-spec-editor";
 import { WorkflowTabs, type WorkflowTab } from "@/components/workflows/workflow-tabs";
+import { tabFromLocation, tabUrl } from "@/lib/workflow-tab";
 import { WorkflowErrorBox } from "@/components/workflows/workflow-shared";
 
 function mutError(e: unknown): string {
@@ -54,6 +55,29 @@ export default function WorkflowDetailPage() {
 
   const [selectedVersionId, setSelectedVersionId] = useState("");
   const [tab, setTab] = useState<WorkflowTab>("spec");
+
+  // 深链 → 页签：/workflows/<id>#wf-proposals（并兼容 ?tab=proposals）直接落在
+  // 「优化提案」。此前页签初始值恒为 spec，对话里的「工作流」链接会落到「规范」，
+  // 这是“有提案却到不了提案页”的根因之一。hash 变化（手改地址 / 前进后退）时
+  // 同步；切页签时把当前页签回写 hash，刷新和复制地址仍停在同一页签。
+  useEffect(() => {
+    const apply = () => setTab(tabFromLocation(window.location.hash, window.location.search));
+    apply();
+    window.addEventListener("hashchange", apply);
+    window.addEventListener("popstate", apply);
+    return () => {
+      window.removeEventListener("hashchange", apply);
+      window.removeEventListener("popstate", apply);
+    };
+  }, []);
+
+  const selectTab = useCallback((next: WorkflowTab) => {
+    setTab(next);
+    const url = tabUrl(window.location.pathname, window.location.search, next);
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (url !== current) window.history.replaceState(null, "", url);
+  }, []);
+
   const effectiveVersionId =
     versions.find((v) => v.id === selectedVersionId)?.id ??
     versions.find((v) => v.status === "published")?.id ??
@@ -203,7 +227,7 @@ export default function WorkflowDetailPage() {
 
           <WorkflowTabs
             value={tab}
-            onChange={setTab}
+            onChange={selectTab}
             proposalCount={proposalList.length}
             pendingProposalCount={pendingProposalCount}
           />
@@ -246,7 +270,7 @@ export default function WorkflowDetailPage() {
               blueprintId={id}
               onDraftCreated={(versionId) => {
                 setSelectedVersionId(versionId);
-                setTab("spec");
+                selectTab("spec");
               }}
               onNextRoundGoal={(goalId, createError) =>
                 createError
