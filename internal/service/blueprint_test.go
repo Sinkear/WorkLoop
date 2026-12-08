@@ -958,7 +958,7 @@ func TestParseResolvedArtifactsForms(t *testing.T) {
 	if got, err := ParseResolvedArtifacts(`{"assignee_spec":"agent:w"}`); got != nil || err != nil {
 		t.Fatalf("no artifacts key must parse to nil/nil, got %v/%v", got, err)
 	}
-	for _, bad := range []string{`{not json`, `{"artifacts":123}`, `{"artifacts":"not-json"}`} {
+	for _, bad := range []string{`{not json`, `null`, `{"artifacts":123}`, `{"artifacts":"not-json"}`} {
 		if _, err := ParseResolvedArtifacts(bad); err == nil {
 			t.Fatalf("malformed contract %q must error", bad)
 		}

@@ -3970,6 +3970,9 @@ func ParseResolvedArtifacts(resolved string) ([]SpecArtifact, error) {
 	if err := json.Unmarshal([]byte(resolved), &m); err != nil {
 		return nil, fmt.Errorf("resolved_config: %w", err)
 	}
+	if m == nil {
+		return nil, fmt.Errorf("resolved_config is null")
+	}
 	raw, ok := m["artifacts"]
 	if !ok {
 		return nil, nil

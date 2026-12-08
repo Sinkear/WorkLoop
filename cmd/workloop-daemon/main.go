@@ -151,6 +151,12 @@ func main() {
 	// pinned version inside Activate; the server exposes the blueprint
 	// CRUD + spec-graph endpoints.
 	blueprintSvc := service.NewBlueprintService(st, bus)
+	// Asset versions are exposed through assets/current; a crash can leave that
+	// link (or an unrecorded version dir) out of step with the DB. Align once on
+	// boot so new goals pin recorded inputs.
+	if err := service.NewAssetService(st).ReconcileAll(ctx); err != nil {
+		logging.Warnf("assets: startup reconcile: %v", err)
+	}
 	// Phase C §12.4: the RSI emergent draft (3-isomorphism trigger) drafts
 	// blueprint v1 through the blueprint validator — wire it.
 	rsiSvc.SetBlueprint(blueprintSvc)

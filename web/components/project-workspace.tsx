@@ -67,13 +67,16 @@ function MiniBrowser({
   }, [sub]);
 
   const open = async (entry: WorkspaceEntry) => {
+    const req = ++previewReq.current;
     setSelected(entry);
     setPreview(null);
     if (IMAGE_EXT.test(entry.name)) return;
     try {
       const text = await getProjectWorkspaceFileText(projectId, entry.path);
+      if (previewReq.current !== req) return;
       setPreview({ text, error: "" });
     } catch (e) {
+      if (previewReq.current !== req) return;
       setPreview({ text: "", error: e instanceof Error ? e.message : String(e) });
     }
   };

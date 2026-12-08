@@ -379,7 +379,7 @@ type RunDispatchParams struct {
 	// branch to the remote as workloop/<branch> (中转, Phase 3).
 	Scratch        bool   `json:"scratch"`
 	DomainName     string `json:"domain_name,omitempty"`
-	ProjectID       string `json:"project_id,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
 	GitURL         string `json:"git_url,omitempty"`
 	GitCredentials string `json:"git_credentials,omitempty"`
 	DefaultBranch  string `json:"default_branch,omitempty"`
@@ -388,6 +388,13 @@ type RunDispatchParams struct {
 	// materializes it read-only at <workdir>/materials; it is NEVER pushed.
 	// nil = no materials.
 	Materials *RunMaterials `json:"materials,omitempty"`
+	// ProjectAssetsVersion is the scratch project's current RECORDED asset
+	// version (DB max), shipped so the goal pins recorded inputs even if
+	// assets/current lagged a crash.
+	ProjectAssetsVersion int `json:"project_assets_version,omitempty"`
+	// ProjectAssetsPinned distinguishes a real 0 from "old daemon did not send
+	// the field": a new CLI must not pin v0 when it cannot know the recorded max.
+	ProjectAssetsPinned bool `json:"project_assets_pinned,omitempty"`
 	// ExpectedArtifacts is the compiled node's output contract. Empty = the
 	// run has no declared artifacts (owner runs, plain tasks, other roles).
 	ExpectedArtifacts []RunArtifactSpec `json:"expected_artifacts,omitempty"`

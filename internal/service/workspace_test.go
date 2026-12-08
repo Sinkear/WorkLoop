@@ -151,6 +151,18 @@ func TestWorkspaceLayering(t *testing.T) {
 		t.Fatalf("repointed materials link must not be readable")
 	}
 
+	// Platform markers are never served, even when they contain credentials.
+	marker := filepath.Join(ScratchProjectMaterialsDir(dom.Name), ".workloop-materials.json")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte(`{"git_url":"https://oauth2:topsecret@example.com/x.git"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReadProjectFile(ctx, dom.ID, "materials/.workloop-materials.json", 1<<20); err == nil {
+		t.Fatalf("platform marker must not be readable")
+	}
+
 	// Repo projects have no workspace view.
 	repo, _ := NewDomainService(st, events.NewBus()).Create(ctx, Domain{Name: "代码项目", GitURL: "https://github.com/acme/repo.git"})
 	if _, err := st.DB().ExecContext(ctx,
