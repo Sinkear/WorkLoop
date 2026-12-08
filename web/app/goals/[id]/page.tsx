@@ -556,6 +556,7 @@ function GoalDetailPageInner() {
             面板自身不缩。 */}
         <div className="flex h-[930px] flex-col">
           <GoalComments
+            goal={goal}
             goalId={id}
             className="min-h-0"
             reviewSlot={

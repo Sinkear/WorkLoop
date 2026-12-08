@@ -37,7 +37,8 @@ import {
   truncatePlain,
   type ChatParent,
 } from "@/components/goal-chat-message";
-import type { Comment } from "@/lib/types";
+import { GoalProposalEntry } from "@/components/goal-proposal-entry";
+import type { Comment, Goal } from "@/lib/types";
 
 // ── 任务对话：teamily 式多智能体对话窗口 ─────────────────────
 //
@@ -53,10 +54,13 @@ const INITIAL_WINDOW = 120; // 首屏渲染的条数；更早的历史点按钮�
 const WINDOW_STEP = 200;
 
 export function GoalComments({
+  goal,
   goalId,
   className,
   reviewSlot,
 }: {
+  /** 任务本体：终态且有提案时，对话末尾给出直达该任务工作流提案页签的入口。 */
+  goal: Goal;
   goalId: string;
   className?: string;
   /** review 态的审批卡：渲染为对话流末尾的系统级卡片（agent 汇报 → 人拍板
@@ -401,6 +405,9 @@ export function GoalComments({
               {rows}
             </div>
           )}
+          {/* 终态且有提案：对话流末尾给一张「有优化提案」跳转卡，直达该任务
+              自己的工作流提案页签。无提案/加载中/非终态时组件自身不渲染。 */}
+          <GoalProposalEntry goal={goal} />
           {/* 审批卡锚点渲染在消息三分支之外：评论还在加载/为空/加载失败时
               review 态 goal 也必须能定位到审批卡（goal-actions 的"待审批 ·
               去处理"按钮按 id 找它），否则 scrollIntoView 静默失效——卡是
