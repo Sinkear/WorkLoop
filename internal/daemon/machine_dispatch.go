@@ -626,12 +626,14 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	delete(d.machineLastEvent, p.RunID)
 	delete(d.machineRunMachine, p.RunID)
 	d.machineLastEventMu.Unlock()
-	// A completed goal/probe turn must leave a retrievable summary. The
-	// executor may have written its product only to a workdir report, a
-	// declared run_artifact, or a goal comment; backfill run.result_summary
-	// from the same priority chain the eval side reads so "completed" never
-	// means "no output" (Issue #11). The intake path stamps its own summary
-	// above and is untouched.
+	// A completed PROBE turn must leave a retrievable summary. The executor may
+	// have written its product only to a workdir report, a declared
+	// run_artifact, or a goal comment; backfill run.result_summary from the same
+	// priority chain the eval side reads so "completed" never means "no output"
+	// (Issue #11). Scope is deliberately narrow: only execution_context='probe'
+	// runs are backfilled (see backfillRunSummary), preserving 决策 4-4 revised
+	// for ordinary runs. The intake path stamps its own summary above and is
+	// untouched.
 	if p.Status == "completed" {
 		p.Summary = d.backfillRunSummary(ctx, p.RunID, p.Summary)
 	}
@@ -655,20 +657,32 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	}
 }
 
-// backfillRunSummary returns a non-empty summary for a completed run. When the
-// executor reported none, it resolves the turn's output through the shared
-// priority chain (result_summary → run_artifact → workdir reports → goal
-// comment). Resolution failures never fail the run; the original summary is
-// kept so the terminal path still completes.
+// backfillRunSummary returns a non-empty summary for a completed probe run.
+// When the executor reported none, it resolves the turn's output through the
+// shared priority chain (result_summary → run_artifact → workdir reports → goal
+// comment), scoped to THIS run. Resolution failures never fail the run; the
+// original summary is kept so the terminal path still completes.
+//
+// Scope (Issue #11 review): only execution_context='probe' goals are backfilled.
+// Ordinary completed runs keep the 决策 4-4 revised semantics — the platform does
+// NOT extract a result_summary for them; their product is the agent's goal
+// comment, rendered by the notify layer. This is an explicit, deliberate
+// revision of that decision for the probe/eval slice only, recorded in
+// docs/design/probe-output-contract.md.
 func (d *Daemon) backfillRunSummary(ctx context.Context, runID, summary string) string {
 	if strings.TrimSpace(summary) != "" || d.st == nil {
 		return summary
 	}
-	var goalID string
-	if err := d.st.DB().QueryRowContext(ctx, `SELECT goal_id FROM run WHERE id=?`, runID).Scan(&goalID); err != nil || goalID == "" {
+	var goalID, execContext string
+	if err := d.st.DB().QueryRowContext(ctx,
+		`SELECT r.goal_id, COALESCE(g.execution_context,'') FROM run r LEFT JOIN goal g ON g.id=r.goal_id WHERE r.id=?`,
+		runID).Scan(&goalID, &execContext); err != nil || goalID == "" {
 		return summary
 	}
-	out, err := service.CollectProbeOutput(ctx, d.st, goalID)
+	if execContext != service.GoalExecutionContextProbe {
+		return summary
+	}
+	out, err := service.CollectProbeOutputForRun(ctx, d.st, goalID, runID)
 	if err != nil {
 		logging.Warnf("daemon: run %s: resolve completed output: %v", runID, err)
 		return summary

@@ -308,7 +308,7 @@ func (g *GoalJudgeInvoker) abandon(goalID string) {
 func (g *GoalJudgeInvoker) collect(ctx context.Context, goalID string) (string, error) {
 	out, err := CollectProbeOutput(ctx, g.Store, goalID)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("resolve judging output: %w", err)
 	}
 	return out.Text, nil
 }
