@@ -5,6 +5,7 @@ import {
   isGatewayStatus,
   isGatewayTimeoutBody,
 } from "./gateway";
+import { linkAbort } from "./abort-link";
 import { pollEvalJob } from "./eval-jobs";
 import type { Runtime, Agent, Goal, Run, Comment, Squad, SquadMember, SquadRole, SquadRoleView, Schedule, Domain, TimelineItem, TeamImportResponse, TemplateSummary, TemplateDetail, ApplySquadOverrides, ApplySquadResult, ApplyProjectOverrides, ApplyProjectResult, ApplyWorkflowOverrides, ApplyWorkflowResult, TemplateRepoConfig, TemplateFetchResult, WebhookStatus, WebhookRegisterResult, Connection, ConnectionWebhookStatus, ProjectSquad, ExecutionMode, RsiSession, RsiDetail, RsiOverview, RsiRound, RsiFindingStatus, WorkflowGraph, WorkflowGoalSummary, TrainingLoop, TaskUsage, Blueprint, BlueprintVersion } from "./types";
 
@@ -44,13 +45,17 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = init?.body instanceof FormData ? undefined : { "Content-Type": "application/json" };
   const controller = new AbortController();
   const callerSignal = init?.signal;
+  // 调用方的 signal 与自己的 30s 预算要同时生效：只把 caller 的 signal 交给
+  // fetch 会让超时彻底失效（fetch 只认一个 signal），只给自己的则丢掉调用方的
+  // 取消。linkAbort 把 caller 的 abort 转发进 controller（见 abort-link.test.ts）。
+  linkAbort(controller, callerSignal);
   const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       headers,
       ...init,
-      signal: callerSignal ?? controller.signal,
+      signal: controller.signal,
     });
   } catch (error) {
     // 我们自己把请求掐掉的 → 超时；调用方主动取消 → 原样抛出（轮询停止

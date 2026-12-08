@@ -13,8 +13,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +101,19 @@ func (r *EvalJobRunner) Submit(ctx context.Context, in EvalJobInput) (*EvalJob, 
 // goroutine is otherwise unobservable) and by a graceful shutdown.
 func (r *EvalJobRunner) Wait() { r.wg.Wait() }
 
+// failBeforeStart stamps a terminal state for a job that never reached the
+// execution phase. Without it the row stays pending/running: the poller keeps
+// asking for a state that cannot change any more, and only a daemon restart
+// would ever resolve it. The write uses its own short background context — the
+// failure may well be that the job context is already gone.
+func (r *EvalJobRunner) failBeforeStart(jobID, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.es.FinishJob(ctx, jobID, EvalJobFailed, EvalStageFailed, nil, reason); err != nil {
+		logging.Warnf("eval job %s: stamp failed: %v", jobID, err)
+	}
+}
+
 func (r *EvalJobRunner) run(jobID string) {
 	defer r.wg.Done()
 	// No request context here on purpose — this is the whole point.
@@ -110,11 +123,13 @@ func (r *EvalJobRunner) run(jobID string) {
 	job, err := r.es.GetJob(ctx, jobID)
 	if err != nil {
 		logging.Warnf("eval job %s: load: %v", jobID, err)
+		r.failBeforeStart(jobID, fmt.Sprintf("could not load the job row: %v", err))
 		return
 	}
 	won, err := r.es.ClaimJob(ctx, jobID, evalStageFor(job.Kind))
 	if err != nil {
 		logging.Warnf("eval job %s: claim: %v", jobID, err)
+		r.failBeforeStart(jobID, fmt.Sprintf("could not claim the job: %v", err))
 		return
 	}
 	if !won {
@@ -287,24 +302,10 @@ func decodeEvalJobPayload(raw json.RawMessage, out any) error {
 }
 
 // isEvalJobRejection recognizes a refusal to write into a suite that changed
-// while the turn was running. The service already says "rejected" / "immutable"
-// / "no longer draft" at those points; the job state mirrors that vocabulary
-// instead of reporting a generic failure the user would retry pointlessly.
+// while the turn was running. The service marks those points with a typed
+// ErrEvalSuiteChanged, so the job state mirrors the refusal instead of
+// reporting a generic failure the user would retry pointlessly — and an agent
+// turn that merely says "rejected" somewhere in its error text stays a failure.
 func isEvalJobRejection(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	for _, marker := range []string{"rejected", "immutable", "frozen", "no longer draft", "became "} {
-		if containsFold(msg, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsFold is a case-insensitive substring test; the rejection markers are
-// sentence fragments, not tokens, so equalFold alone is not enough.
-func containsFold(haystack, needle string) bool {
-	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
+	return errors.Is(err, ErrEvalSuiteChanged)
 }

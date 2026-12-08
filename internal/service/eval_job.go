@@ -130,27 +130,38 @@ func (s *EvalService) SubmitJob(ctx context.Context, in EvalJobInput) (*EvalJob,
 	now := nowRFC3339()
 	// INSERT OR IGNORE + the partial unique index is the whole idempotency
 	// story: the loser of a double click inserts nothing and reads back the
-	// winner's row below.
-	res, err := s.st.DB().ExecContext(ctx,
-		`INSERT OR IGNORE INTO eval_job (id,suite_id,kind,subject_id,state,stage,elapsed_ms,payload,result,error,created_at,updated_at)
-		 VALUES (?,?,?,?,?,?,0,?,'','',?,?)`,
-		newID(), in.SuiteID, in.Kind, in.SubjectID, EvalJobPending, "", payload, now, now)
-	if err != nil {
-		return nil, false, fmt.Errorf("submit eval job: %w", err)
+	// winner's row below. The read-back is retried once because the winner can
+	// also finish between the two statements: the row then leaves the partial
+	// index, `ErrNoRows` comes back, and reporting that as a 500 would turn a
+	// second click into an error instead of a job.
+	insert := `INSERT OR IGNORE INTO eval_job (id,suite_id,kind,subject_id,state,stage,elapsed_ms,payload,result,error,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,0,?,'','',?,?)`
+	var job *EvalJob
+	created := false
+	for attempt := 0; attempt < 2; attempt++ {
+		res, err := s.st.DB().ExecContext(ctx, insert,
+			newID(), in.SuiteID, in.Kind, in.SubjectID, EvalJobPending, "", payload, now, now)
+		if err != nil {
+			return nil, false, fmt.Errorf("submit eval job: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, false, fmt.Errorf("submit eval job: %w", err)
+		}
+		created = affected > 0
+		job, err = scanEvalJob(s.st.DB().QueryRowContext(ctx,
+			jobSelect+` WHERE suite_id=? AND kind=? AND subject_id=? AND state IN `+EvalJobActiveSQL+
+				` ORDER BY created_at, rowid LIMIT 1`,
+			in.SuiteID, in.Kind, in.SubjectID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // the active row finished mid-flight; insert again
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("read back eval job: %w", err)
+		}
+		return job, created, nil
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return nil, false, fmt.Errorf("submit eval job: %w", err)
-	}
-	created := affected > 0
-	job, err := scanEvalJob(s.st.DB().QueryRowContext(ctx,
-		jobSelect+` WHERE suite_id=? AND kind=? AND subject_id=? AND state IN `+EvalJobActiveSQL+
-			` ORDER BY created_at, rowid LIMIT 1`,
-		in.SuiteID, in.Kind, in.SubjectID))
-	if err != nil {
-		return nil, false, fmt.Errorf("read back eval job: %w", err)
-	}
-	return job, created, nil
+	return nil, false, fmt.Errorf("submit eval job: no active row for %s/%s after retry", in.Kind, in.SubjectID)
 }
 
 // GetJob reads one job; ErrNotFound drives the 404 the poller needs.

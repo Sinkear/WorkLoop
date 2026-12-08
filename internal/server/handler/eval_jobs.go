@@ -148,6 +148,14 @@ func (h *Handlers) submitEvalJobEndpoint(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, nil, err)
 			return
 		}
+		// The path suite must be the case's own suite: the idempotency key is
+		// (suite, kind, subject), so a mismatched pair would park the job under
+		// a suite the page never looks at — a job that runs invisibly.
+		if owner != suiteID {
+			writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf(
+				"case %s belongs to suite %s, not %s", caseID, owner, suiteID)))
+			return
+		}
 		h.submitEvalJob(w, r, service.EvalJobInput{
 			SuiteID: owner, Kind: body.Kind, SubjectID: caseID, Payload: payload})
 

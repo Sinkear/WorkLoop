@@ -199,7 +199,7 @@ func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAu
 		return nil, fmt.Errorf("re-check eval suite before saving authored cases: %w", err)
 	}
 	if draftStatus != SuiteDraft {
-		return nil, NewValidationError(fmt.Sprintf("eval suite %s became %s while cases were being authored: rejected", suiteID, draftStatus))
+		return nil, NewSuiteChangedError(fmt.Sprintf("eval suite %s became %s while cases were being authored: rejected", suiteID, draftStatus))
 	}
 	saved := make([]EvalCase, 0, len(cases))
 	for _, c := range cases {

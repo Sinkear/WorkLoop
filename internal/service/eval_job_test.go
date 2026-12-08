@@ -22,6 +22,7 @@ import (
 // turn on a channel so a test can act while the "agent" is mid-turn.
 type stubCaseAuthorInvoker struct {
 	reply   string
+	err     error
 	block   chan struct{}
 	entered chan struct{}
 	once    sync.Once
@@ -42,6 +43,9 @@ func (s *stubCaseAuthorInvoker) InvokeProposer(ctx context.Context, _ string) (s
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+	}
+	if s.err != nil {
+		return "", s.err
 	}
 	return s.reply, nil
 }
@@ -317,5 +321,62 @@ func TestEvalJobResultCarriesTheServicePayload(t *testing.T) {
 	// not a stuck 0.
 	if got.ElapsedMS < 0 {
 		t.Fatalf("elapsed_ms = %d", got.ElapsedMS)
+	}
+}
+
+// A rejection is a typed fact about the suite, not a word that happens to appear
+// in an error string: an agent turn that fails while mentioning "rejected" is a
+// failure the user can retry, and must not be reported as a frozen-suite refusal.
+func TestEvalJobAgentFailureMentioningRejectedStaysFailed(t *testing.T) {
+	es, dom := newEvalJobTestCluster(t)
+	su := draftSuiteForJob(t, es, dom)
+
+	invoker := &stubCaseAuthorInvoker{err: errors.New("upstream returned: rejected by the safety filter, retry later")}
+	runner := newTestJobRunner(es, invoker)
+
+	job, err := runner.Submit(context.Background(), EvalJobInput{
+		SuiteID: su.ID, Kind: EvalJobGenerateCases, Payload: CaseAuthorInput{Direction: "cover it", Count: 1}})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	runner.Wait()
+
+	got, err := es.GetJob(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if got.State != EvalJobFailed {
+		t.Fatalf("job state = %q (%s), want failed — a turn error is not a suite-version conflict", got.State, got.Error)
+	}
+	if !strings.Contains(got.Error, "case author turn failed") {
+		t.Fatalf("job error = %q, want the underlying turn failure", got.Error)
+	}
+}
+
+// A worker that cannot even load or claim its row must still leave a terminal
+// state behind: a pending/running row is exactly the "page spins forever" case a
+// restart-recovery sweep was needed for.
+func TestEvalJobWorkerCannotStartLeavesTerminalState(t *testing.T) {
+	es, dom := newEvalJobTestCluster(t)
+	su := draftSuiteForJob(t, es, dom)
+
+	job, _, err := es.SubmitJob(context.Background(), EvalJobInput{
+		SuiteID: su.ID, Kind: EvalJobGenerateCases, Payload: CaseAuthorInput{Direction: "cover it", Count: 1}})
+	if err != nil {
+		t.Fatalf("submit job row: %v", err)
+	}
+
+	runner := newTestJobRunner(es, &stubCaseAuthorInvoker{reply: authoredOneCase})
+	runner.failBeforeStart(job.ID, "could not load the job row")
+
+	got, err := es.GetJob(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if got.State != EvalJobFailed || got.Stage != EvalStageFailed {
+		t.Fatalf("job = %q/%q, want failed/failed", got.State, got.Stage)
+	}
+	if !strings.Contains(got.Error, "could not load the job row") {
+		t.Fatalf("job error = %q, want the start failure reason", got.Error)
 	}
 }

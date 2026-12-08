@@ -531,3 +531,37 @@ func TestEvalJobsListFindsInFlightTurn(t *testing.T) {
 		t.Fatalf("jobs = %+v, want the finished row", all)
 	}
 }
+
+// The suite-scoped job route must not accept a case that belongs to a different
+// suite: the idempotency key is (suite, kind, subject) and the page polls the
+// suite it has open, so the job would run where nobody can see it.
+func TestEvalJobValidateRejectsCaseFromAnotherSuite(t *testing.T) {
+	c := newHandlerEvalCluster(t, &service.EvalRuntime{Executor: handlerJudge{}, Judge: handlerJudge{}})
+	owner := c.createSuite(t)
+	other := c.createSuite(t)
+
+	rec := c.call(t, http.MethodPost, "/eval/suites/"+owner.ID+"/cases",
+		`{"title":"job case","prompt":"do it","points":[{"kind":"functional","text":"artifact exists","mandatory":true,"check_kind":"rule","check_ref":"rule:nonempty","evidence_hint":"artifact"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add case: %d %s", rec.Code, rec.Body.String())
+	}
+	var added service.EvalCase
+	if err := json.Unmarshal(rec.Body.Bytes(), &added); err != nil {
+		t.Fatalf("decode case: %v", err)
+	}
+
+	rec = c.call(t, http.MethodPost, "/eval/suites/"+other.ID+"/jobs",
+		`{"kind":"validate","case_id":"`+added.ID+`"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched suite: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "belongs to suite") {
+		t.Fatalf("400 must say which suite owns the case: %s", rec.Body.String())
+	}
+
+	// The case-scoped route still works: it resolves the owner from the row.
+	rec = c.call(t, http.MethodPost, "/eval/cases/"+added.ID+"/validate", "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("case-scoped validate: %d %s, want 202", rec.Code, rec.Body.String())
+	}
+}

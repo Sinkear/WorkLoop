@@ -435,7 +435,7 @@ func (s *EvalService) requireDraftSuite(ctx context.Context, suiteID string) (*E
 		return nil, err
 	}
 	if su.Status != SuiteDraft {
-		return nil, NewValidationError(fmt.Sprintf(
+		return nil, NewSuiteChangedError(fmt.Sprintf(
 			"eval suite %s is %s and immutable: a frozen suite is a version — open version %d instead of editing it",
 			su.ID, su.Status, su.Version+1))
 	}
@@ -661,7 +661,7 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 		return nil, nil, fmt.Errorf("re-check eval suite before validation write: %w", err)
 	}
 	if freshStatus != SuiteDraft {
-		return nil, nil, NewValidationError(fmt.Sprintf(
+		return nil, nil, NewSuiteChangedError(fmt.Sprintf(
 			"eval suite %s became %s while case %s was validating: rejected — the frozen suite is immutable",
 			su.ID, freshStatus, c.ID))
 	}
