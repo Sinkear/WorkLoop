@@ -151,6 +151,11 @@ func main() {
 	// pinned version inside Activate; the server exposes the blueprint
 	// CRUD + spec-graph endpoints.
 	blueprintSvc := service.NewBlueprintService(st, bus)
+	// Scratch roots are keyed by immutable project ID. Move legacy name-keyed
+	// roots once before any workspace or run resolves a path.
+	if err := service.MigrateScratchRoots(ctx, st); err != nil {
+		logging.Warnf("scratch roots: migration: %v", err)
+	}
 	// Asset versions are exposed through assets/current; a crash can leave that
 	// link (or an unrecorded version dir) out of step with the DB. Align once on
 	// boot so new goals pin recorded inputs.

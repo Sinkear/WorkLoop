@@ -997,8 +997,8 @@ func (d *Daemon) onGoalDeleted(_ context.Context, e events.Event) {
 	// A scratch goal's persistent project directory dies with the row (the
 	// domain identity travels in the payload — the rows are already gone).
 	if t, _ := m["domain_type"].(string); t == "scratch" {
-		if name, _ := m["domain_name"].(string); name != "" && goalID != "" {
-			dir := service.ScratchGoalDir(name, goalID)
+		if projectID, _ := m["project_id"].(string); projectID != "" && goalID != "" {
+			dir := service.ScratchGoalDir(projectID, goalID)
 			if err := os.RemoveAll(dir); err != nil {
 				logging.Infof("daemon: remove scratch goal dir %s: %v", dir, err)
 			}
@@ -1029,14 +1029,14 @@ func (d *Daemon) onDomainDeleted(_ context.Context, e events.Event) {
 	if !ok {
 		return
 	}
-	name := m["name"]
-	if name == "" {
+	projectID := m["id"]
+	if projectID == "" {
 		return
 	}
 	// The payload does not carry the type (the row is gone) — a repo domain
-	// has no scratch/<name> dir, so the remove is a cheap no-op for it.
-	if err := removeTreeWritable(service.ScratchDomainRoot(name)); err != nil {
-		logging.Infof("daemon: remove scratch domain root %s: %v", name, err)
+	// has no scratch/<id> dir, so the remove is a cheap no-op for it.
+	if err := removeTreeWritable(service.ScratchDomainRoot(projectID)); err != nil {
+		logging.Infof("daemon: remove scratch domain root %s: %v", projectID, err)
 	}
 }
 
@@ -1558,16 +1558,15 @@ func sanitizeDirName(name string) string {
 	return out
 }
 
-// scratchDomainRoot is a scratch domain's persistent project root (named by
-// the domain name — unique per schema — so a human can browse it).
-func scratchDomainRoot(domainName string) string {
-	return filepath.Join(runsRoot(), "scratch", sanitizeDirName(domainName))
+// scratchDomainRoot is a scratch project's persistent root, keyed by the
+// immutable project ID (never the mutable name).
+func scratchDomainRoot(projectID string) string {
+	return filepath.Join(runsRoot(), "scratch", projectID)
 }
 
-// scratchGoalDir is a scratch goal's persistent project directory — the
-// branch analog: the goal's durable state lives HERE across runs.
-func scratchGoalDir(domainName, goalID string) string {
-	return filepath.Join(scratchDomainRoot(domainName), "goals", goalID)
+// scratchGoalDir is a scratch goal's persistent directory.
+func scratchGoalDir(projectID, goalID string) string {
+	return filepath.Join(scratchDomainRoot(projectID), "goals", goalID)
 }
 
 // copyDir copies a directory tree (best-effort) — the read-only scratch
@@ -2351,7 +2350,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 			ACPSpawn:             args, Env: dispatchEnv, Model: agentModel,
 			ArtifactFiles:    artifactFiles,
 			ProjectSkillsDir: d.projectSkillsDirFor(ctx, runtimeMachineID, args),
-			RunProfile:       d.buildRunProfile(ctx, q.GoalID, q.AgentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName, issueSection, subGoalID),
+			RunProfile:       d.buildRunProfile(ctx, q.GoalID, q.AgentID, agentName, runRole, goalTitle, goalDesc, domainType, projectID, domainName, issueSection, subGoalID),
 			PriorSessionID:   priorSession,
 			PriorWorkDir:     priorWorkdir,
 			McpServers:       d.extraMcpServers(ctx, q.AgentID),

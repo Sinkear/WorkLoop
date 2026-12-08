@@ -260,7 +260,7 @@ func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 // fillScratchDir computes the on-disk project root for a scratch domain.
 func fillScratchDir(d *Domain) {
 	if d.Type == "scratch" {
-		d.ScratchDir = ScratchDomainRoot(d.Name)
+		d.ScratchDir = ScratchDomainRoot(d.ID)
 	}
 }
 

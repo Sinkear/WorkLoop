@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Sinkear/workloop/internal/events"
+	"github.com/Sinkear/workloop/internal/paths"
 )
 
 // TestDomainCRUD covers the domain lifecycle: create with defaults, read
@@ -349,5 +352,41 @@ func TestDomainScratchRootCollisionConcurrent(t *testing.T) {
 	}
 	if success != 1 {
 		t.Fatalf("exactly one colliding create may succeed, got %d", success)
+	}
+}
+
+// Legacy name-keyed scratch roots migrate to the immutable project-ID layout.
+func TestMigrateScratchRoots(t *testing.T) {
+	t.Setenv("WORKLOOP_HOME", t.TempDir())
+	st := newTestStore(t)
+	svc := NewDomainService(st, events.NewBus())
+	ctx := context.Background()
+	dom, err := svc.Create(ctx, Domain{Type: "scratch", Name: "legacy name"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	oldRoot := filepath.Join(paths.Runs(), "scratch", SanitizeDirName(dom.Name))
+	if err := os.MkdirAll(filepath.Join(oldRoot, "materials"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldRoot, "materials", "x.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateScratchRoots(ctx, st); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	newRoot := ScratchDomainRoot(dom.ID)
+	if b, err := os.ReadFile(filepath.Join(newRoot, "materials", "x.md")); err != nil || string(b) != "x" {
+		t.Fatalf("migrated root missing data: %q %v", b, err)
+	}
+	if _, err := os.Stat(oldRoot); !os.IsNotExist(err) {
+		t.Fatalf("old root should be gone: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(newRoot, ScratchRootOwnerMarker)); err != nil || string(b) != dom.ID {
+		t.Fatalf("owner marker: %q %v", b, err)
+	}
+	// Idempotent.
+	if err := MigrateScratchRoots(ctx, st); err != nil {
+		t.Fatalf("second migrate: %v", err)
 	}
 }

@@ -44,9 +44,33 @@ import (
 const (
 	materialsSourceMarker = ".workloop-materials.json"
 	goalInputsMarker      = ".workloop-inputs.json"
+	projectOwnerMarker    = ".workloop-project-id"
 )
 
 var fullSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ensureProjectOwner writes/verifies the immutable project-id marker at the
+// project root. A copied or stale tree with another owner is refused.
+func ensureProjectOwner(projectRoot, projectID string) error {
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		return fmt.Errorf("inputs: create project root: %w", err)
+	}
+	path := filepath.Join(projectRoot, projectOwnerMarker)
+	if b, err := os.ReadFile(path); err == nil {
+		if got := strings.TrimSpace(string(b)); got != projectID {
+			return fmt.Errorf("inputs: project root belongs to %q, not %q", got, projectID)
+		}
+		return nil
+	}
+	tmp := path + ".tmp-" + uniqueSuffix()
+	if err := os.WriteFile(tmp, []byte(projectID), 0o644); err != nil {
+		return fmt.Errorf("inputs: write project owner: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("inputs: publish project owner: %w", err)
+	}
+	return nil
+}
 
 // projectInputs is the goal's pinned view of project-level inputs.
 type projectInputs struct {
@@ -61,24 +85,27 @@ type projectInputs struct {
 // versions the goal works from. The fetch/copy happens only when the project
 // has no version yet; every subsequent run reuses the pinned directories.
 func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*projectInputs, error) {
-	if p.GoalID == "" || p.DomainName == "" {
-		return nil, fmt.Errorf("inputs: run has no goal/domain identity")
+	if p.GoalID == "" || p.ProjectID == "" || p.DomainName == "" {
+		return nil, fmt.Errorf("inputs: run has no goal/project identity")
 	}
-	project := paths.ScratchDomain(sanitizeName(p.DomainName))
-	goalRoot := paths.ScratchGoal(sanitizeName(p.DomainName), p.GoalID)
+	project := paths.ScratchDomain(p.ProjectID)
+	goalRoot := paths.ScratchGoal(p.ProjectID, p.GoalID)
 	if err := os.MkdirAll(goalRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("inputs: create goal root: %w", err)
+	}
+	if err := ensureProjectOwner(project, p.ProjectID); err != nil {
+		return nil, err
 	}
 	in := &projectInputs{}
 
 	if p.Materials != nil && strings.TrimSpace(p.Materials.GitURL) != "" {
-		dir, key, sha, err := pinGoalMaterials(ctx, p, project, goalRoot)
+		dir, key, sha, err := pinGoalMaterials(ctx, p, goalRoot)
 		if err != nil {
 			return nil, err
 		}
 		in.MaterialsDir, in.MaterialsKey, in.MaterialsSHA = dir, key, sha
 	}
-	assetsDir, assetsVer, err := pinGoalAssets(project, goalRoot, p.ProjectAssetsVersion, p.ProjectAssetsPinned)
+	assetsDir, assetsVer, err := pinGoalAssets(p.ProjectID, goalRoot, p.ProjectAssetsVersion, p.ProjectAssetsPinned)
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +118,8 @@ func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*proje
 
 // pinGoalMaterials returns the goal's pinned materials version, materializing
 // the project-level version first when this goal (or the project) has none.
-func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, goalRoot string) (dir, key, sha string, err error) {
-	matsRoot := paths.ScratchProjectMaterials(sanitizeName(p.DomainName))
+func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, goalRoot string) (dir, key, sha string, err error) {
+	matsRoot := paths.ScratchProjectMaterials(p.ProjectID)
 	projectMarker := filepath.Join(matsRoot, materialsSourceMarker)
 	goalMarker := filepath.Join(goalRoot, materialsSourceMarker)
 	// The goal marker is the authority for an in-flight goal: a project ref /
@@ -151,7 +178,10 @@ func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, go
 		if e != nil {
 			return fmt.Errorf("fetch %s@%s: %w", gitutil.SanitizeURL(p.Materials.GitURL), ref, e)
 		}
-		key = cacheKey[:8] + "-" + resolved[:12]
+		// The version identity includes the declared subtree: the checkout cache
+		// is shared by URL/ref, but two paths at the same URL/ref must never
+		// share one version dir.
+		key = hashMaterialsVersion(p.Materials.GitURL, ref, sub)[:8] + "-" + resolved[:12]
 		versionDir = filepath.Join(matsRoot, "versions", key)
 		if info, serr := os.Stat(versionDir); serr == nil && info.IsDir() {
 			return nil
@@ -245,11 +275,11 @@ func writeGoalMaterialPin(path string, v materialMarker) (dir, key, sha string, 
 
 // pinGoalAssets returns the goal's pinned asset version. Version 0 is the
 // empty baseline; promotions create immutable versions under assets/versions.
-func pinGoalAssets(project, goalRoot string, dispatchVersion int, pinned bool) (dir string, version int, err error) {
+func pinGoalAssets(projectID, goalRoot string, dispatchVersion int, pinned bool) (dir string, version int, err error) {
 	goalMarker := filepath.Join(goalRoot, "assets-version")
 	if raw, err := os.ReadFile(goalMarker); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-			d := filepath.Join(paths.ScratchProjectAssets(filepath.Base(project)), "versions", strconv.Itoa(n))
+			d := filepath.Join(paths.ScratchProjectAssets(projectID), "versions", strconv.Itoa(n))
 			if info, serr := os.Stat(d); serr == nil && info.IsDir() {
 				return d, n, nil
 			}
@@ -260,12 +290,12 @@ func pinGoalAssets(project, goalRoot string, dispatchVersion int, pinned bool) (
 		// A new CLI paired with an older daemon cannot know the recorded max;
 		// fall back to the filesystem current pointer rather than pinning v0.
 		var cerr error
-		v, _, cerr = currentAssetsVersion(paths.ScratchProjectAssets(filepath.Base(project)))
+		v, _, cerr = currentAssetsVersion(paths.ScratchProjectAssets(projectID))
 		if cerr != nil {
 			return "", 0, cerr
 		}
 	}
-	dir = filepath.Join(paths.ScratchProjectAssets(filepath.Base(project)), "versions", strconv.Itoa(v))
+	dir = filepath.Join(paths.ScratchProjectAssets(projectID), "versions", strconv.Itoa(v))
 	if _, serr := os.Stat(dir); serr != nil {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", 0, fmt.Errorf("inputs: create assets v%d: %w", v, err)
@@ -550,6 +580,11 @@ func markMaterialsReadOnly(root string) {
 
 func hashMaterialsKey(url, ref string) string {
 	sum := sha256.Sum256([]byte(url + "\x00" + ref))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func hashMaterialsVersion(url, ref, sub string) string {
+	sum := sha256.Sum256([]byte(url + "\x00" + ref + "\x00" + sub))
 	return hex.EncodeToString(sum[:])[:16]
 }
 

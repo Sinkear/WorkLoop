@@ -49,10 +49,10 @@ func TestProjectInputs(t *testing.T) {
 
 	domain := "案例 项目"
 	p := link.RunDispatchParams{
-		GoalID: "goal-1", DomainName: domain,
+		GoalID: "goal-1", ProjectID: "proj-1", DomainName: domain,
 		Materials: &link.RunMaterials{GitURL: "file://" + src, Path: "cases/case-a"},
 	}
-	workdir := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	workdir := paths.ScratchGoalWork(p.ProjectID, p.GoalID)
 	if err := os.MkdirAll(workdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestProjectInputs(t *testing.T) {
 	}
 
 	// Project-level materials, not per-goal copies.
-	projectMats := paths.ScratchProjectMaterials(sanitizeName(domain))
+	projectMats := paths.ScratchProjectMaterials(p.ProjectID)
 	if !pathHasPrefix(in.MaterialsDir, projectMats) {
 		t.Fatalf("materials dir %q must live under project root %q", in.MaterialsDir, projectMats)
 	}
@@ -101,7 +101,7 @@ func TestProjectInputs(t *testing.T) {
 		Materials map[string]string `json:"materials"`
 		Assets    map[string]int    `json:"assets"`
 	}
-	raw, err := os.ReadFile(filepath.Join(paths.ScratchGoal(sanitizeName(domain), p.GoalID), goalInputsMarker))
+	raw, err := os.ReadFile(filepath.Join(paths.ScratchGoal(p.ProjectID, p.GoalID), goalInputsMarker))
 	if err != nil || json.Unmarshal(raw, &marker) != nil {
 		t.Fatalf("inputs marker: %v %v", raw, err)
 	}
@@ -140,7 +140,7 @@ func TestProjectInputs(t *testing.T) {
 	mustGit("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2")
 	mustGit("branch", "main2")
 	p.GoalID = "goal-2"
-	work2 := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	work2 := paths.ScratchGoalWork(p.ProjectID, p.GoalID)
 	if err := os.MkdirAll(work2, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestProjectInputs(t *testing.T) {
 	}
 	p.GoalID = "goal-3"
 	p.Materials.Ref = "main2"
-	work3 := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	work3 := paths.ScratchGoalWork(p.ProjectID, p.GoalID)
 	if err := os.MkdirAll(work3, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestProjectInputsRejectsGitPath(t *testing.T) {
 	}
 	for _, path := range []string{".git", "a/.git", "a/.git/config"} {
 		p := link.RunDispatchParams{
-			GoalID: "g", DomainName: "p",
+			GoalID: "g", ProjectID: "proj-git", DomainName: "p",
 			Materials: &link.RunMaterials{GitURL: "file://" + src, Path: path},
 		}
 		if _, err := prepareProjectInputs(ctx, p); err == nil {
@@ -306,14 +306,14 @@ func TestLegacyMaterialMarkerKeepsPinnedVersion(t *testing.T) {
 	domain := "legacy 项目"
 	rawURL := "file://" + src
 	p := link.RunDispatchParams{
-		GoalID: "g1", DomainName: domain,
+		GoalID: "g1", ProjectID: "proj-legacy", DomainName: domain,
 		Materials: &link.RunMaterials{GitURL: rawURL, Path: "data.md"},
 	}
 	in, err := prepareProjectInputs(ctx, p)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	matsRoot := paths.ScratchProjectMaterials(sanitizeName(domain))
+	matsRoot := paths.ScratchProjectMaterials(p.ProjectID)
 	markerPath := filepath.Join(matsRoot, materialsSourceMarker)
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
@@ -380,14 +380,14 @@ func TestGoalMarkerHitScrubsLegacyProjectMarker(t *testing.T) {
 
 	domain := "scrub 项目"
 	p := link.RunDispatchParams{
-		GoalID: "g1", DomainName: domain,
+		GoalID: "g1", ProjectID: "proj-scrub", DomainName: domain,
 		Materials: &link.RunMaterials{GitURL: "file://" + src, Path: "data.md"},
 	}
 	if _, err := prepareProjectInputs(ctx, p); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	goalRoot := paths.ScratchGoal(sanitizeName(domain), p.GoalID)
-	projectMarker := filepath.Join(paths.ScratchProjectMaterials(sanitizeName(domain)), materialsSourceMarker)
+	goalRoot := paths.ScratchGoal(p.ProjectID, p.GoalID)
+	projectMarker := filepath.Join(paths.ScratchProjectMaterials(p.ProjectID), materialsSourceMarker)
 	goalMarker := filepath.Join(goalRoot, materialsSourceMarker)
 	rawSecret := "https://oauth2:topsecret@example.invalid/case.git"
 	for _, path := range []string{projectMarker, goalMarker} {
@@ -422,5 +422,62 @@ func TestGoalMarkerHitScrubsLegacyProjectMarker(t *testing.T) {
 		if m["url_hash"] == nil || m["url_hash"] == "" {
 			t.Fatalf("marker %s was not upgraded with url_hash: %s", path, b)
 		}
+	}
+}
+
+// The materials version key must include the declared subtree: two paths at
+// the same URL/ref get distinct dirs, each containing only its own input.
+func TestMaterialsPathChangesVersionIdentity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
+	ctx := context.Background()
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := runGit(ctx, src, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(src, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("cases/a/data.md", "A\n")
+	write("cases/b/data.md", "B\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
+	git("branch", "-M", "main")
+
+	domain := "path 项目"
+	mk := func(goal, path string) link.RunDispatchParams {
+		return link.RunDispatchParams{
+			GoalID: goal, ProjectID: "proj-path", DomainName: domain,
+			Materials: &link.RunMaterials{GitURL: "file://" + src, Path: path},
+		}
+	}
+	a, err := prepareProjectInputs(ctx, mk("ga", "cases/a"))
+	if err != nil {
+		t.Fatalf("prepare a: %v", err)
+	}
+	b, err := prepareProjectInputs(ctx, mk("gb", "cases/b"))
+	if err != nil {
+		t.Fatalf("prepare b: %v", err)
+	}
+	if a.MaterialsDir == b.MaterialsDir {
+		t.Fatalf("different paths must use different version dirs")
+	}
+	if data, _ := os.ReadFile(filepath.Join(a.MaterialsDir, "cases/a/data.md")); string(data) != "A\n" {
+		t.Fatalf("version A content: %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(b.MaterialsDir, "cases/b/data.md")); string(data) != "B\n" {
+		t.Fatalf("version B content: %q", data)
 	}
 }

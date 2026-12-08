@@ -56,21 +56,21 @@ func TestOwnerContractTellsTheTruthAboutMaterialization(t *testing.T) {
 	insertGoal("g-compiled", "bv1", true)
 	insertGoal("g-empty", "bv1", false)
 
-	compiled := d.buildFixedBlock(ctx, "g-compiled", "a1", "owner", "owner", "t", "", "scratch", "d")
+	compiled := d.buildFixedBlock(ctx, "g-compiled", "a1", "owner", "owner", "t", "", "scratch", "p1", "d")
 	if !strings.Contains(compiled, "The work plan is COMPILED") {
 		t.Fatalf("materialized plan must keep the compiled contract")
 	}
 	if strings.Contains(compiled, "PLAN NOT MATERIALIZED") {
 		t.Fatalf("materialized plan must not claim otherwise")
 	}
-	wantWork := filepath.Join(scratchGoalDir("d", "g-compiled"), "work")
+	wantWork := filepath.Join(scratchGoalDir("p1", "g-compiled"), "work")
 	if !strings.Contains(compiled, wantWork) {
 		t.Fatalf("scratch prompt must name the work sandbox %q", wantWork)
 	}
 	if strings.Contains(compiled, "PARENT directory is user-maintained") {
 		t.Fatalf("scratch prompt must not describe the parent as shared material")
 	}
-	empty := d.buildFixedBlock(ctx, "g-empty", "a1", "owner", "owner", "t", "", "scratch", "d")
+	empty := d.buildFixedBlock(ctx, "g-empty", "a1", "owner", "owner", "t", "", "scratch", "p1", "d")
 	if !strings.Contains(empty, "PLAN NOT MATERIALIZED") {
 		t.Fatalf("empty ledger must be stated, got:\n%s", empty)
 	}

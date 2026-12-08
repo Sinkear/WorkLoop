@@ -29,7 +29,7 @@ import (
 // intro, goal, the agent's own identity + role contract, and the CLI tool
 // surface. Written in English (platform text is English, 决策 6-18); the
 // MATERIALS (titles, instructions, names) keep their own language.
-func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName string) string {
+func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, projectID, domainName string) string {
 	// The team comes from the goal's own squad assignment (empty = solo). The
 	// leader flag drives the owner contract's reviewer-only rule.
 	var squadID string
@@ -88,7 +88,7 @@ func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName
 	if domainType == "scratch" {
 		// The scratch contract (决策 6-16): the project directory IS the
 		// deliverable — files persist across turns, the feed is coordination.
-		work := filepath.Join(scratchGoalDir(domainName, goalID), "work")
+		work := filepath.Join(scratchGoalDir(projectID, goalID), "work")
 		b.WriteString("This is a scratch project (no git repository): you work inside the goal\n")
 		b.WriteString("sandbox (" + work + "). This sandbox is the ONLY writable area; it\n")
 		b.WriteString("survives between turns and the comment feed is only for coordination.\n")
@@ -195,8 +195,8 @@ func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName
 // block (platform background, goal, role contract, tool surface) plus the
 // team profile. Shipped in the dispatch payload and merged into the
 // workdir's AGENTS.md at spawn — the user message carries the task only.
-func (d *Daemon) buildRunProfile(ctx context.Context, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName, issueSection, subGoalID string) string {
-	block := d.buildFixedBlock(ctx, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName)
+func (d *Daemon) buildRunProfile(ctx context.Context, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, projectID, domainName, issueSection, subGoalID string) string {
+	block := d.buildFixedBlock(ctx, goalID, agentID, agentName, runRole, goalTitle, goalDesc, domainType, projectID, domainName)
 	// The public-issue contract + the remote conversation snapshot are
 	// CONTEXT (standing rules for this run), not the task — they ride
 	// AGENTS.md like the rest of the profile.

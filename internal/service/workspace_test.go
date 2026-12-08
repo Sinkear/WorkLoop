@@ -30,8 +30,8 @@ func TestWorkspaceLayering(t *testing.T) {
 		t.Fatalf("insert goal: %v", err)
 	}
 
-	materials := filepath.Join(ScratchProjectMaterialsDir(dom.Name), "versions", "v1")
-	assets := filepath.Join(ScratchProjectAssetsDir(dom.Name), "versions", "0")
+	materials := filepath.Join(ScratchProjectMaterialsDir(dom.ID), "versions", "v1")
+	assets := filepath.Join(ScratchProjectAssetsDir(dom.ID), "versions", "0")
 	for _, dir := range []string{filepath.Join(materials, "cases/x"), assets} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -45,15 +45,15 @@ func TestWorkspaceLayering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(filepath.Join("versions", "v1"), filepath.Join(ScratchProjectMaterialsDir(dom.Name), "current")); err != nil {
+	if err := os.Symlink(filepath.Join("versions", "v1"), filepath.Join(ScratchProjectMaterialsDir(dom.ID), "current")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("versions", "0"), filepath.Join(ScratchProjectAssetsDir(dom.Name), "current")); err != nil {
+	if err := os.Symlink(filepath.Join("versions", "0"), filepath.Join(ScratchProjectAssetsDir(dom.ID), "current")); err != nil {
 		t.Fatal(err)
 	}
 
-	work := ScratchGoalWorkDir(dom.Name, "goal-ws")
-	goalRoot := ScratchGoalDir(dom.Name, "goal-ws")
+	work := ScratchGoalWorkDir(dom.ID, "goal-ws")
+	goalRoot := ScratchGoalDir(dom.ID, "goal-ws")
 	for _, dir := range []string{filepath.Join(work, "outputs"), filepath.Join(work, "sg", "sg-1")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -152,7 +152,7 @@ func TestWorkspaceLayering(t *testing.T) {
 	}
 
 	// Platform markers are never served, even when they contain credentials.
-	marker := filepath.Join(ScratchProjectMaterialsDir(dom.Name), ".workloop-materials.json")
+	marker := filepath.Join(ScratchProjectMaterialsDir(dom.ID), ".workloop-materials.json")
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -175,5 +175,44 @@ func TestWorkspaceLayering(t *testing.T) {
 	}
 	if _, err := svc.ListProject(ctx, repo.ID, "", 100); !errors.Is(err, ErrWorkspaceUnsupported) {
 		t.Fatalf("repo project should be unsupported, got %v", err)
+	}
+}
+
+// Renaming a scratch project must not move or leak its tree, and a new
+// project taking the old name must not inherit it.
+func TestScratchRenameKeepsRootAndDoesNotLeak(t *testing.T) {
+	t.Setenv("WORKLOOP_HOME", t.TempDir())
+	st := newTestStore(t)
+	ctx := context.Background()
+	svc := NewDomainService(st, events.NewBus())
+	old, err := svc.Create(ctx, Domain{Type: "scratch", Name: "case old"})
+	if err != nil {
+		t.Fatalf("create old: %v", err)
+	}
+	root := ScratchDomainRoot(old.ID)
+	if err := os.MkdirAll(filepath.Join(root, "materials", "versions", "v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "materials", "versions", "v1", "data.md"), []byte("A-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := svc.Update(ctx, old.ID, Domain{Name: "case new"})
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	ws := NewWorkspaceService(st)
+	if b, err := ws.ReadProjectFile(ctx, renamed.ID, "materials/versions/v1/data.md", 1<<20); err != nil || string(b.Data) != "A-secret" {
+		t.Fatalf("renamed project lost its tree: %q %v", b, err)
+	}
+	// A new project with the old name gets a new ID root and no inheritance.
+	recreated, err := svc.Create(ctx, Domain{Type: "scratch", Name: "case old"})
+	if err != nil {
+		t.Fatalf("recreate: %v", err)
+	}
+	if ScratchDomainRoot(recreated.ID) == root {
+		t.Fatalf("distinct projects must not share a scratch root")
+	}
+	if _, err := ws.ReadProjectFile(ctx, recreated.ID, "materials/versions/v1/data.md", 1<<20); err == nil {
+		t.Fatalf("recreated project inherited the old tree")
 	}
 }

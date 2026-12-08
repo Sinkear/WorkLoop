@@ -51,7 +51,7 @@ func TestAssetPromotion(t *testing.T) {
 	if err != nil || len(vs) != 1 || vs[0].Version != 1 {
 		t.Fatalf("versions: %+v %v", vs, err)
 	}
-	assets := ScratchProjectAssetsDir(dom.Name)
+	assets := ScratchProjectAssetsDir(dom.ID)
 	body, err := os.ReadFile(filepath.Join(assets, "versions", "1", "topic-bank", "current-topic.md"))
 	if err != nil || string(body) != "# 选题\n" {
 		t.Fatalf("promoted content: %q %v", body, err)
