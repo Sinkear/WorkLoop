@@ -251,21 +251,27 @@ func (e *executor) execute(p link.RunDispatchParams) {
 		}()
 	}
 
-	// Scratch projects may carry a pinned materials source. Materialize it
-	// read-only at <workspace>/materials before the agent starts; a fetch or
-	// copy failure is terminal (the brief's paths would otherwise be dead).
+	// Scratch projects layer their inputs: project-level materials/assets are
+	// pinned per goal and linked into the sandbox as materials/ and assets/.
+	// A fetch/copy failure is terminal (the brief's paths would otherwise be
+	// dead). Assets version 0 is the empty baseline; promotions move current.
 	if p.Scratch && !p.Proc {
-		matsDir, err := materializeMaterials(ctx, p, workdir)
+		inputs, err := prepareProjectInputs(ctx, p)
 		if err != nil {
-			e.finish(p, "", "", "failed", "materials: "+err.Error())
+			e.finish(p, "", "", "failed", "inputs: "+err.Error())
 			return
 		}
-		if matsDir != "" {
-			if p.Env == nil {
-				p.Env = map[string]string{}
-			}
-			p.Env["WORKLOOP_MATERIALS_DIR"] = matsDir
+		if err := linkGoalInputs(workdir, inputs); err != nil {
+			e.finish(p, "", "", "failed", "inputs: "+err.Error())
+			return
 		}
+		if p.Env == nil {
+			p.Env = map[string]string{}
+		}
+		if inputs.MaterialsDir != "" {
+			p.Env["WORKLOOP_MATERIALS_DIR"] = filepath.Join(workdir, "materials")
+		}
+		p.Env["WORKLOOP_ASSETS_DIR"] = filepath.Join(workdir, "assets")
 	}
 
 	// The agent's persona (pushed via config.push) rides AGENTS.md in the
@@ -1050,11 +1056,11 @@ func machineProcWorkdir(runID string) string {
 	return paths.Proc(runID)
 }
 
-// scratchWorkdir derives the local workdir for a scratch-domain run
-// (mirrors the daemon's layout: runs/scratch/<domain>/goals/<goalID>,
-// sub-goals under sg/<subGoalID>).
+// scratchWorkdir derives the goal's writable sandbox
+// (runs/scratch/<domain>/goals/<goalID>/work; sub-goals under work/sg/<id>).
+// Project inputs live one level up and are linked into the sandbox.
 func scratchWorkdir(p link.RunDispatchParams) (string, error) {
-	base := paths.ScratchGoal(sanitizeName(p.DomainName), p.GoalID)
+	base := paths.ScratchGoalWork(sanitizeName(p.DomainName), p.GoalID)
 	if p.SubGoalID != "" {
 		base = filepath.Join(base, "sg", p.SubGoalID)
 	}

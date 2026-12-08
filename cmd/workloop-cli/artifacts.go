@@ -65,9 +65,16 @@ func collectNodeArtifacts(workdir string, specs []link.RunArtifactSpec) ([]link.
 		if real != root && !strings.HasPrefix(real, root+string(os.PathSeparator)) {
 			return nil, fmt.Errorf("artifact %q resolves outside the workspace", spec.Name)
 		}
-		materialsRoot := filepath.Join(root, "materials")
-		if real == materialsRoot || strings.HasPrefix(real, materialsRoot+string(os.PathSeparator)) {
-			return nil, fmt.Errorf("artifact %q resolves into the read-only materials tree", spec.Name)
+		// materials/ and assets/ are links to project-level, pinned versions.
+		// They are inputs (assets are promoted by humans), never node outputs.
+		for _, name := range []string{"materials", "assets"} {
+			inputRoot, lerr := filepath.EvalSymlinks(filepath.Join(root, name))
+			if lerr != nil {
+				continue
+			}
+			if real == inputRoot || strings.HasPrefix(real, inputRoot+string(os.PathSeparator)) {
+				return nil, fmt.Errorf("artifact %q resolves into the read-only %s/ tree", spec.Name, name)
+			}
 		}
 		info, err := os.Stat(real)
 		if err != nil {

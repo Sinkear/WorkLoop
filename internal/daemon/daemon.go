@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1034,9 +1035,27 @@ func (d *Daemon) onDomainDeleted(_ context.Context, e events.Event) {
 	}
 	// The payload does not carry the type (the row is gone) — a repo domain
 	// has no scratch/<name> dir, so the remove is a cheap no-op for it.
-	if err := os.RemoveAll(service.ScratchDomainRoot(name)); err != nil {
+	if err := removeTreeWritable(service.ScratchDomainRoot(name)); err != nil {
 		logging.Infof("daemon: remove scratch domain root %s: %v", name, err)
 	}
+}
+
+// removeTreeWritable chmods a project tree back to writable before deleting
+// it. materials/ and assets/ version trees are read-only guards, so a plain
+// os.RemoveAll would fail on them.
+func removeTreeWritable(root string) error {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		} else {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
 }
 
 // onSubGoalCancelled terminates a cancelled sub-goal's running run (the

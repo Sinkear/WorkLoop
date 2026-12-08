@@ -243,6 +243,44 @@ export function goalArtifactUrl(id: string, download = false): string {
   return `${API_BASE}/artifacts/${id}${download ? "?download=1" : ""}`;
 }
 
+// ── Project workspace / assets (scratch projects) ──
+export const listProjectWorkspace = (domainId: string, path = "") =>
+  api<import("./types").WorkspaceListing>(
+    `/domains/${domainId}/workspace?path=${encodeURIComponent(path)}`
+  );
+
+export function projectWorkspaceFileUrl(domainId: string, path: string, download = false): string {
+  const q = new URLSearchParams({ path });
+  if (download) q.set("download", "1");
+  return `${API_BASE}/domains/${domainId}/workspace/file?${q.toString()}`;
+}
+
+export async function getProjectWorkspaceFileText(domainId: string, path: string): Promise<string> {
+  const res = await fetch(projectWorkspaceFileUrl(domainId, path));
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(null, text, res.status);
+  }
+  return res.text();
+}
+
+export const listProjectArtifacts = (domainId: string, goalId?: string) =>
+  api<import("./types").RunArtifact[]>(
+    `/domains/${domainId}/artifacts${goalId ? `?goal_id=${encodeURIComponent(goalId)}` : ""}`
+  );
+
+export const listProjectAssetVersions = (domainId: string) =>
+  api<import("./types").ProjectAssetVersion[]>(`/domains/${domainId}/assets/versions`);
+
+export const promoteProjectAsset = (
+  domainId: string,
+  body: { artifact_id: string; path: string; note?: string }
+) =>
+  api<{ version: number }>(`/domains/${domainId}/assets/promote`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
 export async function getGoalArtifactText(id: string): Promise<string> {
   const res = await fetch(goalArtifactUrl(id));
   if (!res.ok) {

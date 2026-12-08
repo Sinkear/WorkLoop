@@ -15,23 +15,23 @@ import (
 	"github.com/Sinkear/workloop/internal/store"
 )
 
-// ErrWorkspaceUnsupported means the goal belongs to a repo project: its
-// durable work lives on git branches, not in a browsable directory. The
-// workspace view is the scratch-project counterpart (materials in, outputs
-// out) and is intentionally not a second view over the bare repo in v1.
+// ErrWorkspaceUnsupported means the project is a repo project: its durable
+// work lives on git branches, not in a browsable directory. The workspace
+// view is the scratch-project counterpart (materials/assets in, sandbox out)
+// and is intentionally not a second view over the bare repo in v1.
 var ErrWorkspaceUnsupported = errors.New("workspace view is only available for scratch projects")
 
-// WorkspaceEntry is one file/dir row in a goal workspace listing.
+// WorkspaceEntry is one file/dir row in a workspace listing.
 type WorkspaceEntry struct {
 	Name       string `json:"name"`
-	Path       string `json:"path"` // relative to the goal root
+	Path       string `json:"path"` // relative to the listed root
 	Dir        bool   `json:"dir"`
 	Symlink    bool   `json:"symlink,omitempty"`
 	Size       int64  `json:"size,omitempty"`
 	ModifiedAt string `json:"modified_at,omitempty"`
 }
 
-// WorkspaceListing is one directory page under a goal's workspace.
+// WorkspaceListing is one directory page.
 type WorkspaceListing struct {
 	Exists    bool             `json:"exists"`
 	Path      string           `json:"path"` // relative path that was listed ("" = root)
@@ -47,9 +47,14 @@ type WorkspaceFile struct {
 	ModifiedAt  string
 }
 
-// WorkspaceService reads a scratch goal's persistent project directory. The
-// directory is the machine-side path: in a single-machine deployment the
-// daemon can read it directly. Remote-machine projects need an artifact/
+// WorkspaceService reads the two scratch-project surfaces:
+//
+//	project root: materials/ (pinned inputs), assets/ (promoted, versioned),
+//	              goals/ (each goal's record dir)
+//	goal work:    the sandbox (materials/ + assets/ links, outputs/, sg/…)
+//
+// The directories are machine-side paths: in a single-machine deployment the
+// daemon can read them directly. Remote-machine projects need an artifact/
 // file-transfer channel (phase 2), so v1 returns Exists=false there.
 type WorkspaceService struct {
 	st *store.Store
@@ -59,12 +64,35 @@ func NewWorkspaceService(st *store.Store) *WorkspaceService {
 	return &WorkspaceService{st: st}
 }
 
-// GoalRoot resolves a goal's workspace root. It rejects repo projects and
-// unknown goals.
-func (s *WorkspaceService) GoalRoot(ctx context.Context, goalID string) (string, error) {
+// ProjectRoot resolves a scratch project's root and rejects repo projects.
+func (s *WorkspaceService) ProjectRoot(ctx context.Context, domainID string) (string, error) {
+	domainID = strings.TrimSpace(domainID)
+	if domainID == "" {
+		return "", NewFieldRequiredError("domain id")
+	}
+	var name, typ string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, domainID).
+		Scan(&name, &typ)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("load project workspace: %w", err)
+	}
+	if typ != "scratch" {
+		return "", ErrWorkspaceUnsupported
+	}
+	return ScratchDomainRoot(name), nil
+}
+
+// goalWorkRoot resolves the goal's sandbox plus the project-level input dirs
+// its materials/assets links point at. Both must be readable through the
+// workspace view even though they live outside the sandbox.
+func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (string, []string, error) {
 	goalID = strings.TrimSpace(goalID)
 	if goalID == "" {
-		return "", NewFieldRequiredError("goal id")
+		return "", nil, NewFieldRequiredError("goal id")
 	}
 	var domainName, domainType string
 	err := s.st.DB().QueryRowContext(ctx,
@@ -72,25 +100,69 @@ func (s *WorkspaceService) GoalRoot(ctx context.Context, goalID string) (string,
 		 FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).
 		Scan(&domainName, &domainType)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return "", nil, ErrNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("load goal workspace: %w", err)
+		return "", nil, fmt.Errorf("load goal workspace: %w", err)
 	}
 	if domainType != "scratch" {
-		return "", ErrWorkspaceUnsupported
+		return "", nil, ErrWorkspaceUnsupported
 	}
-	return ScratchGoalDir(domainName, goalID), nil
+	root := ScratchGoalWorkDir(domainName, goalID)
+	allowed := []string{root}
+	for _, name := range []string{"materials", "assets"} {
+		if real, err := filepath.EvalSymlinks(filepath.Join(root, name)); err == nil {
+			allowed = append(allowed, real)
+		}
+	}
+	return root, allowed, nil
 }
 
-// List returns one directory page. relPath is relative to the goal root;
-// "" = root. Missing directories are reported as Exists=false (a goal that
-// has not run yet), never as an error.
-func (s *WorkspaceService) List(ctx context.Context, goalID, relPath string, limit int) (*WorkspaceListing, error) {
-	root, err := s.GoalRoot(ctx, goalID)
+// GoalRoot returns the goal's sandbox root (kept for callers that only need
+// existence checks).
+func (s *WorkspaceService) GoalRoot(ctx context.Context, goalID string) (string, error) {
+	root, _, err := s.goalWorkRoot(ctx, goalID)
+	return root, err
+}
+
+// ListGoal lists one directory page of a goal's sandbox.
+func (s *WorkspaceService) ListGoal(ctx context.Context, goalID, relPath string, limit int) (*WorkspaceListing, error) {
+	root, allowed, err := s.goalWorkRoot(ctx, goalID)
 	if err != nil {
 		return nil, err
 	}
+	return listInRoots(root, allowed, relPath, limit)
+}
+
+// ReadGoalFile reads one file from a goal's sandbox.
+func (s *WorkspaceService) ReadGoalFile(ctx context.Context, goalID, relPath string, maxBytes int64) (*WorkspaceFile, error) {
+	root, allowed, err := s.goalWorkRoot(ctx, goalID)
+	if err != nil {
+		return nil, err
+	}
+	return readInRoots(root, allowed, relPath, maxBytes)
+}
+
+// ListProject lists one directory page of the project root (materials/assets/
+// goals).
+func (s *WorkspaceService) ListProject(ctx context.Context, domainID, relPath string, limit int) (*WorkspaceListing, error) {
+	root, err := s.ProjectRoot(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	return listInRoots(root, []string{root}, relPath, limit)
+}
+
+// ReadProjectFile reads one file under the project root.
+func (s *WorkspaceService) ReadProjectFile(ctx context.Context, domainID, relPath string, maxBytes int64) (*WorkspaceFile, error) {
+	root, err := s.ProjectRoot(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	return readInRoots(root, []string{root}, relPath, maxBytes)
+}
+
+func listInRoots(root string, allowed []string, relPath string, limit int) (*WorkspaceListing, error) {
 	clean, err := cleanWorkspaceRel(relPath)
 	if err != nil {
 		return nil, err
@@ -99,7 +171,7 @@ func (s *WorkspaceService) List(ctx context.Context, goalID, relPath string, lim
 		return &WorkspaceListing{Exists: false, Path: clean, Entries: []WorkspaceEntry{}}, nil
 	}
 	target := filepath.Join(root, clean)
-	if err := ensureInside(root, target); err != nil {
+	if err := ensureInsideAny(allowed, target); err != nil {
 		return nil, err
 	}
 	if info, err := os.Stat(target); err == nil && !info.IsDir() {
@@ -118,7 +190,7 @@ func (s *WorkspaceService) List(ctx context.Context, goalID, relPath string, lim
 	out := &WorkspaceListing{Exists: true, Path: clean, Entries: make([]WorkspaceEntry, 0, len(entries))}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".workloop-") {
+		if strings.HasPrefix(name, ".workloop-") || name == ".current.tmp" {
 			continue // platform markers, not user output
 		}
 		full := filepath.Join(target, name)
@@ -129,8 +201,8 @@ func (s *WorkspaceService) List(ctx context.Context, goalID, relPath string, lim
 		symlink := false
 		if li, lerr := os.Lstat(full); lerr == nil && li.Mode()&os.ModeSymlink != 0 {
 			symlink = true
-			if err := ensureInside(root, full); err != nil {
-				continue // a symlink escaping the goal root is not ours to show
+			if err := ensureInsideAny(allowed, full); err != nil {
+				continue // a symlink escaping the allowed roots is not ours to show
 			}
 		}
 		if len(out.Entries) >= limit {
@@ -155,14 +227,7 @@ func (s *WorkspaceService) List(ctx context.Context, goalID, relPath string, lim
 	return out, nil
 }
 
-// ReadFile reads one regular file from the goal workspace. Symlinks are
-// resolved and must remain inside the goal root; size is capped so a runaway
-// artifact cannot exhaust the HTTP layer.
-func (s *WorkspaceService) ReadFile(ctx context.Context, goalID, relPath string, maxBytes int64) (*WorkspaceFile, error) {
-	root, err := s.GoalRoot(ctx, goalID)
-	if err != nil {
-		return nil, err
-	}
+func readInRoots(root string, allowed []string, relPath string, maxBytes int64) (*WorkspaceFile, error) {
 	clean, err := cleanWorkspaceRel(relPath)
 	if err != nil {
 		return nil, err
@@ -171,7 +236,7 @@ func (s *WorkspaceService) ReadFile(ctx context.Context, goalID, relPath string,
 		return nil, NewValidationError("请选择一个文件")
 	}
 	target := filepath.Join(root, clean)
-	if err := ensureInside(root, target); err != nil {
+	if err := ensureInsideAny(allowed, target); err != nil {
 		return nil, err
 	}
 	info, err := os.Stat(target)
@@ -211,7 +276,7 @@ func (s *WorkspaceService) ReadFile(ctx context.Context, goalID, relPath string,
 }
 
 // cleanWorkspaceRel normalizes a client-supplied relative path and rejects
-// absolute paths / any attempt to leave the goal root lexically.
+// absolute paths / any attempt to leave the root lexically.
 func cleanWorkspaceRel(rel string) (string, error) {
 	rel = strings.TrimSpace(rel)
 	rel = strings.TrimPrefix(rel, "/")
@@ -226,24 +291,26 @@ func cleanWorkspaceRel(rel string) (string, error) {
 	return clean, nil
 }
 
-// ensureInside resolves symlinks (when the target exists) and checks the real
-// path stays under root. A lexical check alone would let `materials/../../..`
-// or a crafted symlink escape.
-func ensureInside(root, target string) error {
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		realRoot = root
-	}
+// ensureInsideAny resolves symlinks (when the target exists) and checks the
+// real path stays under one of the allowed roots. A lexical check alone would
+// let `materials/../../..` or a crafted symlink escape.
+func ensureInsideAny(roots []string, target string) error {
 	realTarget, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		realTarget = target
 	}
-	rootClean := filepath.Clean(realRoot)
-	targetClean := filepath.Clean(realTarget)
-	if targetClean != rootClean && !strings.HasPrefix(targetClean, rootClean+string(os.PathSeparator)) {
-		return NewValidationError("工作区路径不能跳出任务目录")
+	realTarget = filepath.Clean(realTarget)
+	for _, root := range roots {
+		realRoot, rerr := filepath.EvalSymlinks(root)
+		if rerr != nil {
+			realRoot = root
+		}
+		realRoot = filepath.Clean(realRoot)
+		if realTarget == realRoot || strings.HasPrefix(realTarget, realRoot+string(os.PathSeparator)) {
+			return nil
+		}
 	}
-	return nil
+	return NewValidationError("工作区路径不能跳出任务目录")
 }
 
 func isLikelyText(data []byte) bool {

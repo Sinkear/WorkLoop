@@ -31,6 +31,20 @@ func (h *Handlers) listRunArtifacts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out, err)
 }
 
+// listProjectArtifacts returns the project's artifact catalog (all goals, or
+// one goal via ?goal_id=). This is the project-level view over per-goal
+// snapshots.
+//
+//	GET /domains/{id}/artifacts?goal_id=<optional>
+func (h *Handlers) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
+	if h.Artifacts == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("交付物服务未配置"))
+		return
+	}
+	out, err := h.Artifacts.ListByDomain(r.Context(), r.PathValue("id"), r.URL.Query().Get("goal_id"))
+	writeJSON(w, out, err)
+}
+
 // getArtifact serves one immutable snapshot.
 //
 //	GET /artifacts/{id}            inline-safe preview

@@ -228,6 +228,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		ChatHistory:  service.NewChatHistoryService(s.st),
 		Workspace:    service.NewWorkspaceService(s.st),
 		Artifacts:    service.NewArtifactService(s.st),
+		Assets:       service.NewAssetService(s.st),
 		// M4-B: the real-time issue triggers (github + gitcode) share the
 		// poller's create path (source_ref idempotency makes webhook + poll
 		// racing safe). A repo's own webhook_secret wins over the

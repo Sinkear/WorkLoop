@@ -908,12 +908,13 @@ func TestValidateSpecTaskArtifacts(t *testing.T) {
 		{Name: "abs", Path: "/etc/passwd"},
 		{Name: "up", Path: "../escape.md"},
 		{Name: "materials", Path: "materials/case/data.md"},
+		{Name: "assets", Path: "assets/topic-bank.json"},
 		{Name: "dup", Path: "outputs/a.md"},
 		{Name: "dup", Path: "outputs/b.md"},
 		{Name: "dupPath", Path: "outputs/a.md"},
 	}
 	probs := strings.Join(ValidateSpec(graph(bad)), "\n")
-	for _, want := range []string{"artifact[0].name is required", "inside the workspace", "must not write into materials/", "duplicate artifact name", "duplicate artifact path"} {
+	for _, want := range []string{"artifact[0].name is required", "inside the workspace", "must not write into materials/", "must not write into assets/", "duplicate artifact name", "duplicate artifact path"} {
 		if !strings.Contains(probs, want) {
 			t.Fatalf("missing expected problem %q in:\n%s", want, probs)
 		}

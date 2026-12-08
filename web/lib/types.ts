@@ -1585,3 +1585,14 @@ export interface RunArtifact {
   encoding?: string;
   created_at: string;
 }
+
+// ── 项目资产（从交付物 promote 而来的长期资产）──
+export interface ProjectAssetVersion {
+  id: string;
+  domain_id: string;
+  version: number;
+  artifact_id: string;
+  path: string;
+  note: string;
+  created_at: string;
+}

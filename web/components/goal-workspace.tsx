@@ -80,11 +80,11 @@ export function GoalWorkspace({ goalId, className }: { goalId: string; className
     <SectionCard
       title="工作区"
       count={data?.entries.length}
-      desc="这个任务的持久目录：materials 是只读输入，outputs 与子任务目录是 agent 产出"
+      desc="goal 沙箱：materials 只读输入、assets 项目资产都是项目级版本的链接；outputs 与子任务目录是本次产出"
       className={className}
       titleExtra={
         <span className="inline-flex items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
-          <FolderOpen className="h-3 w-3" /> scratch
+          <FolderOpen className="h-3 w-3" /> sandbox
         </span>
       }
       action={

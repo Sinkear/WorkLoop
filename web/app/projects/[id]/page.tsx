@@ -13,12 +13,13 @@ import {
 import { ProjectForm } from "@/components/project-form";
 import { ScheduleCreateForm } from "@/components/schedule-create-form";
 import { ProjectAccessTab } from "@/components/projects/project-access-tab";
+import { ProjectWorkspace } from "@/components/project-workspace";
 import { useCreateDialog } from "@/components/create/create-dialog";
 import { cn, relTime } from "@/lib/utils";
 import type { Domain, Goal, Schedule } from "@/lib/types";
 
 const TABS = ["概览", "任务", "定时任务"] as const;
-type Tab = (typeof TABS)[number] | "接入";
+type Tab = (typeof TABS)[number] | "接入" | "工作区";
 
 const ACCEPTANCE_LABEL: Record<string, string> = {
   hitl: "HITL 人工验收",
@@ -118,7 +119,7 @@ export default function ProjectDetailPage() {
       />
 
       <div className="flex items-center gap-1 border-b border-line pb-px">
-        {[...TABS, ...(project.issue_repo ? (["接入"] as const) : [])].map((item) => (
+        {[...TABS, ...(project.type === "scratch" ? (["工作区"] as const) : []), ...(project.issue_repo ? (["接入"] as const) : [])].map((item) => (
           <button
             key={item}
             type="button"
@@ -243,6 +244,12 @@ export default function ProjectDetailPage() {
         </div>
       )}
 
+      {tab === "工作区" && project.type === "scratch" && (
+        <ProjectWorkspace
+          project={project}
+          goalTitles={Object.fromEntries(projectGoals.map((g) => [g.id, g.title]))}
+        />
+      )}
       {tab === "任务" && <GoalsTab projectId={project.id} goals={projectGoals} />}
       {tab === "定时任务" && <SchedulesTab projectId={project.id} schedules={projectSchedules} />}
       {tab === "接入" && project.issue_repo && <ProjectAccessTab project={project} />}

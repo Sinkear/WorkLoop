@@ -1,22 +1,36 @@
-// Materials materialization for scratch runs.
+// Project inputs for scratch runs: materials (read-only, pinned source) and
+// assets (project-durable, promoted).
 //
-// A scratch project may point at a PINNED input source (a benchmark / case
-// repo). The executor clones it into a machine-local cache and copies the
-// configured subdirectory into the goal's persistent workspace under
-// materials/. Nothing is ever committed or pushed back: materials are inputs,
-// the workspace is the output. The source is marked read-only (files) so an
-// agent cannot silently mutate the benchmark between turns.
+// Layering (the hierarchy the agent works inside):
+//
+//	runs/scratch/<project>/
+//	  materials/versions/<key>/   immutable copies of the pinned source
+//	  materials/current -> versions/<key>
+//	  assets/versions/<n>/        immutable promoted asset snapshots
+//	  assets/current -> versions/<n>
+//	  goals/<goalID>/
+//	    .workloop-inputs.json     pinned versions this goal started from
+//	    work/                     the only writable sandbox
+//	      materials -> ../../materials/versions/<key>
+//	      assets    -> ../../assets/versions/<n>
+//	      outputs/ ...
+//
+// A goal pins its input versions at first run: a later project ref change or a
+// promotion does NOT mutate an in-flight goal's inputs. Nothing is ever pushed
+// back to the source repo.
 package main
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Sinkear/workloop/internal/gitutil"
@@ -24,104 +38,271 @@ import (
 	"github.com/Sinkear/workloop/internal/paths"
 )
 
-// materialsSourceMarker records which (url, ref, resolved sha, path) the goal
-// workspace was materialized from. A different value re-materializes.
-const materialsSourceMarker = ".workloop-source"
+const (
+	materialsSourceMarker = ".workloop-materials.json"
+	goalInputsMarker      = ".workloop-inputs.json"
+)
 
 var fullSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// materializeMaterials prepares <goalRoot>/materials for a scratch run and
-// links the run's workdir to it. It returns the goal-level materials dir (for
-// WORKLOOP_MATERIALS_DIR), or "" when the project declares no materials.
-//
-// The goal dir is shared by owner and sub-goal runs; the copy happens once
-// per (url, ref, path, resolved sha) and sub-goals get a symlink into it.
-func materializeMaterials(ctx context.Context, p link.RunDispatchParams, workdir string) (string, error) {
-	if p.Materials == nil || strings.TrimSpace(p.Materials.GitURL) == "" {
-		return "", nil
-	}
+// projectInputs is the goal's pinned view of project-level inputs.
+type projectInputs struct {
+	MaterialsDir string // absolute version dir ('' = the project has no materials)
+	MaterialsKey string
+	MaterialsSHA string
+	AssetsDir    string // absolute version dir
+	AssetsVer    int
+}
+
+// prepareProjectInputs resolves (and pins on first run) the material and asset
+// versions the goal works from. The fetch/copy happens only when the project
+// has no version yet; every subsequent run reuses the pinned directories.
+func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*projectInputs, error) {
 	if p.GoalID == "" || p.DomainName == "" {
-		return "", fmt.Errorf("materials: run has no goal/domain identity")
+		return nil, fmt.Errorf("inputs: run has no goal/domain identity")
 	}
+	project := paths.ScratchDomain(sanitizeName(p.DomainName))
+	goalRoot := paths.ScratchGoal(sanitizeName(p.DomainName), p.GoalID)
+	if err := os.MkdirAll(goalRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("inputs: create goal root: %w", err)
+	}
+	in := &projectInputs{}
+
+	if p.Materials != nil && strings.TrimSpace(p.Materials.GitURL) != "" {
+		dir, key, sha, err := pinGoalMaterials(ctx, p, project, goalRoot)
+		if err != nil {
+			return nil, err
+		}
+		in.MaterialsDir, in.MaterialsKey, in.MaterialsSHA = dir, key, sha
+	}
+	assetsDir, assetsVer, err := pinGoalAssets(project, goalRoot)
+	if err != nil {
+		return nil, err
+	}
+	in.AssetsDir, in.AssetsVer = assetsDir, assetsVer
+	if err := writeGoalInputsMarker(goalRoot, in); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+// pinGoalMaterials returns the goal's pinned materials version, materializing
+// the project-level version first when this goal (or the project) has none.
+func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, goalRoot string) (dir, key, sha string, err error) {
+	goalMarker := filepath.Join(goalRoot, materialsSourceMarker)
+	if v, err := readMaterialMarker(goalMarker); err == nil && v.Dir != "" {
+		if info, serr := os.Stat(v.Dir); serr == nil && info.IsDir() {
+			return v.Dir, v.Key, v.SHA, nil
+		}
+	}
+
 	ref := strings.TrimSpace(p.Materials.Ref)
 	if ref == "" {
 		ref = "main"
 	}
 	sub := strings.Trim(strings.TrimSpace(p.Materials.Path), "/")
 	if strings.Contains(sub, "..") {
-		return "", fmt.Errorf("materials: invalid path %q", p.Materials.Path)
+		return "", "", "", fmt.Errorf("inputs: invalid materials path %q", p.Materials.Path)
 	}
-	url := gitutil.CloneURL(p.Materials.GitURL, p.GitCredentials)
+	matsRoot := paths.ScratchProjectMaterials(sanitizeName(p.DomainName))
+	projectMarker := filepath.Join(matsRoot, materialsSourceMarker)
+	if v, err := readMaterialMarker(projectMarker); err == nil && v.Ref == ref && v.Path == sub && v.GitURL == p.Materials.GitURL {
+		if info, serr := os.Stat(v.Dir); serr == nil && info.IsDir() {
+			return writeGoalMaterialPin(goalMarker, v)
+		}
+	}
 
+	url := gitutil.CloneURL(p.Materials.GitURL, p.GitCredentials)
 	cacheKey := hashMaterialsKey(p.Materials.GitURL, ref)
 	cache := paths.MaterialsCache(cacheKey)
-
-	goalRoot := paths.ScratchGoal(sanitizeName(p.DomainName), p.GoalID)
-	goalMaterials := filepath.Join(goalRoot, "materials")
-	markerPath := filepath.Join(goalMaterials, materialsSourceMarker)
-
-	// The goal copy is the durable artifact; once it matches (url, ref,
-	// path) there is nothing to fetch. This keeps the 7 sub-goal runs of a
-	// workflow from re-cloning the same benchmark seven times.
-	upToDate := false
-	if current, err := os.ReadFile(markerPath); err == nil {
-		lines := strings.Split(strings.TrimSpace(string(current)), "\n")
-		if len(lines) == 3 && lines[0] == cacheKey && lines[2] == sub {
-			upToDate = true
-		}
+	resolved, err := ensureMaterialsCache(ctx, cache, url, ref)
+	if err != nil {
+		return "", "", "", fmt.Errorf("inputs: fetch %s@%s: %w", gitutil.SanitizeURL(p.Materials.GitURL), ref, err)
 	}
-	if !upToDate {
-		resolved, err := ensureMaterialsCache(ctx, cache, url, ref)
-		if err != nil {
-			return "", fmt.Errorf("materials: fetch %s@%s: %w", gitutil.SanitizeURL(p.Materials.GitURL), ref, err)
+	key = cacheKey[:8] + "-" + resolved[:12]
+	versionDir := filepath.Join(matsRoot, "versions", key)
+	if info, serr := os.Stat(versionDir); serr != nil || !info.IsDir() {
+		if err := os.MkdirAll(filepath.Join(matsRoot, "versions"), 0o755); err != nil {
+			return "", "", "", fmt.Errorf("inputs: create materials versions: %w", err)
 		}
-		if err := os.RemoveAll(goalMaterials); err != nil {
-			return "", fmt.Errorf("materials: reset workspace copy: %w", err)
-		}
-		src := cache
-		dst := goalMaterials
+		tmp := versionDir + ".tmp-" + strconv.Itoa(os.Getpid())
+		_ = os.RemoveAll(tmp)
+		src, dst := cache, tmp
 		if sub != "" {
 			src = filepath.Join(cache, sub)
-			dst = filepath.Join(goalMaterials, sub)
+			dst = filepath.Join(tmp, sub)
 		}
 		if err := copyMaterialsTree(src, dst); err != nil {
-			return "", fmt.Errorf("materials: copy %s: %w", sub, err)
+			_ = os.RemoveAll(tmp)
+			return "", "", "", fmt.Errorf("inputs: copy %s: %w", sub, err)
 		}
-		if err := os.MkdirAll(goalMaterials, 0o755); err != nil {
-			return "", fmt.Errorf("materials: create workspace dir: %w", err)
-		}
-		want := strings.Join([]string{cacheKey, resolved, sub}, "\n") + "\n"
-		if err := os.WriteFile(markerPath, []byte(want), 0o644); err != nil {
-			return "", fmt.Errorf("materials: write marker: %w", err)
-		}
-		markMaterialsReadOnly(goalMaterials)
-	}
-
-	// Sub-goal workdirs live under .../sg/<id>/; give each a symlink to the
-	// goal-level materials so every run sees the same relative path.
-	if filepath.Clean(workdir) != filepath.Clean(goalRoot) {
-		linkPath := filepath.Join(workdir, "materials")
-		if info, err := os.Lstat(linkPath); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-				if err := os.RemoveAll(linkPath); err != nil {
-					return "", fmt.Errorf("materials: clear old link: %w", err)
-				}
+		if err := os.Rename(tmp, versionDir); err != nil {
+			_ = os.RemoveAll(tmp)
+			if info, serr := os.Stat(versionDir); serr != nil || !info.IsDir() {
+				return "", "", "", fmt.Errorf("inputs: publish materials version: %w", err)
 			}
 		}
-		rel, err := filepath.Rel(workdir, goalMaterials)
-		if err != nil {
-			return "", fmt.Errorf("materials: relative link path: %w", err)
-		}
-		if err := os.Symlink(rel, linkPath); err != nil {
-			return "", fmt.Errorf("materials: link into workdir: %w", err)
+		markMaterialsReadOnly(versionDir)
+	}
+	if err := updateCurrentSymlink(matsRoot, filepath.Join("versions", key)); err != nil {
+		return "", "", "", err
+	}
+	v := materialMarker{GitURL: p.Materials.GitURL, Ref: ref, Path: sub, Dir: versionDir, Key: key, SHA: resolved}
+	if err := writeMaterialMarker(projectMarker, v); err != nil {
+		return "", "", "", err
+	}
+	return writeGoalMaterialPin(goalMarker, v)
+}
+
+func writeGoalMaterialPin(path string, v materialMarker) (dir, key, sha string, err error) {
+	if err := writeMaterialMarker(path, v); err != nil {
+		return "", "", "", err
+	}
+	return v.Dir, v.Key, v.SHA, nil
+}
+
+// pinGoalAssets returns the goal's pinned asset version. Version 0 is the
+// empty baseline; promotions create immutable versions under assets/versions.
+func pinGoalAssets(project, goalRoot string) (dir string, version int, err error) {
+	goalMarker := filepath.Join(goalRoot, "assets-version")
+	if raw, err := os.ReadFile(goalMarker); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+			d := filepath.Join(paths.ScratchProjectAssets(filepath.Base(project)), "versions", strconv.Itoa(n))
+			if info, serr := os.Stat(d); serr == nil && info.IsDir() {
+				return d, n, nil
+			}
 		}
 	}
-	return goalMaterials, nil
+	assetsRoot := paths.ScratchProjectAssets(filepath.Base(project))
+	v, dir, err := currentAssetsVersion(assetsRoot)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := os.WriteFile(goalMarker, []byte(strconv.Itoa(v)), 0o644); err != nil {
+		return "", 0, fmt.Errorf("inputs: pin assets version: %w", err)
+	}
+	return dir, v, nil
+}
+
+// currentAssetsVersion resolves <assets>/current, creating version 0 on first
+// use. The returned directory is immutable.
+func currentAssetsVersion(assetsRoot string) (int, string, error) {
+	current := filepath.Join(assetsRoot, "current")
+	if target, err := os.Readlink(current); err == nil {
+		base := filepath.Base(target)
+		if n, err := strconv.Atoi(base); err == nil {
+			dir := filepath.Join(assetsRoot, "versions", base)
+			if info, serr := os.Stat(dir); serr == nil && info.IsDir() {
+				return n, dir, nil
+			}
+		}
+	}
+	base := filepath.Join(assetsRoot, "versions", "0")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return 0, "", fmt.Errorf("inputs: create assets v0: %w", err)
+	}
+	markMaterialsReadOnly(base)
+	if err := updateCurrentSymlink(assetsRoot, filepath.Join("versions", "0")); err != nil {
+		return 0, "", err
+	}
+	return 0, base, nil
+}
+
+func updateCurrentSymlink(root, target string) error {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("inputs: create root: %w", err)
+	}
+	tmp := filepath.Join(root, ".current.tmp")
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		return fmt.Errorf("inputs: link current: %w", err)
+	}
+	if err := os.Rename(tmp, filepath.Join(root, "current")); err != nil {
+		return fmt.Errorf("inputs: switch current: %w", err)
+	}
+	return nil
+}
+
+// linkGoalInputs wires the goal sandbox to the pinned project versions. Every
+// run (owner and sub-goal) sees the same relative paths: materials/, assets/.
+func linkGoalInputs(workdir string, in *projectInputs) error {
+	if in.MaterialsDir != "" {
+		if err := replaceSymlink(workdir, "materials", in.MaterialsDir); err != nil {
+			return err
+		}
+	}
+	if err := replaceSymlink(workdir, "assets", in.AssetsDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func replaceSymlink(workdir, name, target string) error {
+	linkPath := filepath.Join(workdir, name)
+	if info, err := os.Lstat(linkPath); err == nil {
+		if info.Mode()&os.ModeSymlink == 0 && !info.IsDir() {
+			return fmt.Errorf("inputs: %s exists and is not a link", name)
+		}
+		_ = os.RemoveAll(linkPath)
+	}
+	rel, err := filepath.Rel(workdir, target)
+	if err != nil {
+		return fmt.Errorf("inputs: relative link %s: %w", name, err)
+	}
+	if err := os.Symlink(rel, linkPath); err != nil {
+		return fmt.Errorf("inputs: link %s: %w", name, err)
+	}
+	return nil
+}
+
+func writeGoalInputsMarker(goalRoot string, in *projectInputs) error {
+	body := map[string]any{
+		"materials": map[string]string{"key": in.MaterialsKey, "sha": in.MaterialsSHA},
+		"assets":    map[string]int{"version": in.AssetsVer},
+	}
+	b, err := json.MarshalIndent(body, "", "  ")
+	if err != nil {
+		return fmt.Errorf("inputs: encode marker: %w", err)
+	}
+	return os.WriteFile(filepath.Join(goalRoot, goalInputsMarker), b, 0o644)
+}
+
+type materialMarker struct {
+	GitURL string `json:"git_url"`
+	Ref    string `json:"ref"`
+	Path   string `json:"path"`
+	Dir    string `json:"dir"`
+	Key    string `json:"key"`
+	SHA    string `json:"sha"`
+}
+
+func readMaterialMarker(path string) (materialMarker, error) {
+	var v materialMarker
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return v, err
+	}
+	return v, json.Unmarshal(b, &v)
+}
+
+func writeMaterialMarker(path string, v materialMarker) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("inputs: encode marker: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // ensureMaterialsCache fetches (url, ref) into cache and returns the resolved
-// commit SHA. A full SHA cache hit needs no network; a branch/tag is refreshed
-// every run so a moved ref is observed (pin a tag/SHA for stable benchmarks).
+// commit SHA. A full SHA cache hit needs no network; a tag/branch refreshes
+// once per project materialization (the project marker then keeps it stable).
 func ensureMaterialsCache(ctx context.Context, cache, url, ref string) (string, error) {
 	if _, err := os.Stat(filepath.Join(cache, ".git")); err != nil {
 		if err := os.RemoveAll(cache); err != nil {
@@ -210,16 +391,20 @@ func copyMaterialsTree(src, dst string) error {
 	})
 }
 
-// markMaterialsReadOnly keeps files from being edited in place (directories
-// stay writable so the next re-materialization can replace the tree). Agents
-// can still chmod if they try; this is a guard, not a sandbox.
+// markMaterialsReadOnly makes a version tree non-writable (dirs 0555, files
+// 0444). Agents can still chmod if they try; this is a guard, not a sandbox.
+// Project deletion chmods the tree back before removing it.
 func markMaterialsReadOnly(root string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return nil
 		}
 		info, ierr := d.Info()
 		if ierr != nil || info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, info.Mode().Perm()&0o555|0o555)
 			return nil
 		}
 		_ = os.Chmod(path, info.Mode().Perm()&0o555|0o444)

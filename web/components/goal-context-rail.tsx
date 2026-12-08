@@ -84,7 +84,9 @@ export function GoalContextRail({
           </>
         )}
 
-        {tab === "artifacts" && <GoalArtifacts goalId={goalId} />}
+        {tab === "artifacts" && (
+          <GoalArtifacts goalId={goalId} domainId={goal.domain_id} canPromote={workspaceAvailable} />
+        )}
 
         {tab === "workspace" && workspaceAvailable && <GoalWorkspace goalId={goalId} />}
 

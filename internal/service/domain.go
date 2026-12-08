@@ -321,6 +321,16 @@ func (s *DomainService) Delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM connection WHERE domain_id=?`, id); err != nil {
 		return fmt.Errorf("delete domain: connections: %w", err)
 	}
+	// Project-level derived state: promoted asset versions and frozen
+	// artifact snapshots are keyed by domain and have no FK (artifacts must
+	// outlive goal cleanup). Delete them with the project so a recreated
+	// project can never inherit stale rows.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM project_asset_version WHERE domain_id=?`, id); err != nil {
+		return fmt.Errorf("delete domain: asset versions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM run_artifact WHERE domain_id=?`, id); err != nil {
+		return fmt.Errorf("delete domain: artifacts: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM domain WHERE id=?`, id); err != nil {
 		return fmt.Errorf("delete domain: %w", err)
 	}
