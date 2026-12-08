@@ -945,6 +945,38 @@ export const saveChatConversation = (
 export const deleteChatConversation = (id: string) =>
   api<void>(`/chat/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
 
+// ── 对话回合日志（Issue #4）：服务端可回放的 summary + 有界窗口 + 会话锚点 ──
+export type ChatTurn = {
+  conversation_id: string;
+  seq: number;
+  agent_id?: string;
+  session_id?: string;
+  role: "user" | "assistant" | "system" | "summary";
+  text: string;
+  created_at: number;
+};
+
+export type ChatTurnReplay = {
+  conversation_id: string;
+  summary?: string;
+  turns: ChatTurn[];
+  session_id?: string;
+  total: number;
+};
+
+export const getChatTurnReplay = (id: string, params?: { agentId?: string; limit?: number }) => {
+  const q = new URLSearchParams();
+  if (params?.agentId) q.set("agent_id", params.agentId);
+  if (params?.limit) q.set("limit", String(params.limit));
+  const qs = q.toString();
+  return api<ChatTurnReplay>(
+    `/chat/conversations/${encodeURIComponent(id)}/replay${qs ? `?${qs}` : ""}`
+  );
+};
+
+export const deleteChatTurns = (id: string) =>
+  api<void>(`/chat/conversations/${encodeURIComponent(id)}/turns`, { method: "DELETE" });
+
 
 // ── Loop 工作台 · 训练生命周期 ──
 export const getTrainingLifecycle = (params?: { projectId?: string; days?: number }) => {
