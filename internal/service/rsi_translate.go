@@ -72,8 +72,9 @@ type translateCtx struct {
 	g         *WorkflowGraph
 	remaining int // remaining cap budget; -1 = uncapped
 	seen      map[string]bool
-	touched   map[string]bool   // node/edge keys already claimed by a draft (this run + live proposals)
-	owners    map[string]string // patch key → proposal id of the live pending/approved proposal that claimed it (P3 visibility)
+	touched   map[string]bool       // node/edge keys already claimed by a draft (this run + live proposals)
+	owners    map[string]string     // patch key → proposal id of the live pending/approved proposal that claimed it (P3 visibility)
+	claims    map[string]claimedKey // patch key → full claim (status + applied draft) of the live proposal (manual conflict text)
 	blocked   []translationBlock
 	cats      map[string]bool
 }
@@ -111,6 +112,113 @@ var findingTranslators = map[string]findingTranslator{
 	"consult_repeat":      translateConsultRepeat,
 	"ping_pong":           translatePingPong,
 	"plan_deviation":      translatePlanDeviation,
+}
+
+// claimedKey is one live proposal's claim on a node/edge key. It carries the
+// applied-draft facts so a conflict message can say the truth ("approved, draft
+// v2 unpublished") instead of the old blanket "pending proposal" wording.
+type claimedKey struct {
+	ProposalID           string
+	Status               string
+	AppliedVersionID     string
+	AppliedVersionNumber int
+	AppliedVersionStatus string
+}
+
+// liveClaimedKeys is the single release predicate shared by the automatic
+// (draftAutoProposals) and manual (DraftProposalFromFinding) paths: it returns
+// the keys still owned by a pending/approved proposal whose applied draft has
+// NOT been published. Publishing the applied draft moves the edit into the
+// blueprint's authority, so the key is released and later rounds may iterate
+// on it. Keeping both paths on this helper is what stops their SQL from
+// drifting apart again (the defect behind Issue #9).
+func (s *RSIService) liveClaimedKeys(ctx context.Context, blueprintID string) map[string]claimedKey {
+	out := map[string]claimedKey{}
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT p.id, p.status, p.patches_json, COALESCE(p.applied_version_id,''),
+		        COALESCE(av.version,0), COALESCE(av.status,'')
+		 FROM blueprint_proposal p
+		 JOIN blueprint_version v ON v.id=p.base_version_id
+		 LEFT JOIN blueprint_version av ON av.id=p.applied_version_id
+		 WHERE v.blueprint_id=? AND p.status IN ('pending','approved')
+		   AND NOT (p.status='approved' AND COALESCE(p.applied_version_id,'')!='' AND av.status='published')
+		 ORDER BY p.created_at, p.id`, blueprintID)
+	if err != nil {
+		logging.Warnf("[rsi] load live claimed keys for blueprint %s: %v", blueprintID, err)
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c claimedKey
+		var raw string
+		if err := rows.Scan(&c.ProposalID, &c.Status, &raw, &c.AppliedVersionID, &c.AppliedVersionNumber, &c.AppliedVersionStatus); err != nil {
+			logging.Warnf("[rsi] scan live claimed key for blueprint %s: %v", blueprintID, err)
+			continue
+		}
+		var patches []BlueprintPatch
+		if err := json.Unmarshal([]byte(raw), &patches); err != nil {
+			continue
+		}
+		for k := range patchKeys(patches) {
+			if _, seen := out[k]; !seen {
+				out[k] = c // earliest proposal wins (ORDER BY created_at)
+			}
+		}
+	}
+	return out
+}
+
+// sortedConflictKeys returns the sorted intersection of a patch's keys with
+// the live claims. Sorting makes the reported conflict reproducible across
+// runs (map iteration order is random, the old code picked an arbitrary key).
+func sortedConflictKeys(keys map[string]bool, claims map[string]claimedKey) []string {
+	out := make([]string, 0)
+	for k := range keys {
+		if _, ok := claims[k]; ok {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// describePatchKey renders a patch key for a human: nodes as "节点 \"id\"",
+// edges as "边 \"src\"→\"target\"" (the key carries src\x00handle\x00target).
+func describePatchKey(key string) string {
+	if strings.HasPrefix(key, "e:") {
+		parts := strings.Split(strings.TrimPrefix(key, "e:"), "\x00")
+		if len(parts) == 3 {
+			return fmt.Sprintf("边 %q→%q", parts[0], parts[2])
+		}
+		return fmt.Sprintf("边 %q", strings.TrimPrefix(key, "e:"))
+	}
+	return fmt.Sprintf("节点 %q", strings.TrimPrefix(key, "n:"))
+}
+
+// claimConflictMessage states who holds the key, the proposal's real status,
+// the applied draft's version/status, and the next action. It never calls an
+// approved proposal "pending" (Issue #9: that wording made a normal approval
+// look like an unreviewed proposal).
+func claimConflictMessage(key string, c claimedKey) string {
+	var state, next string
+	switch c.Status {
+	case "pending":
+		state = fmt.Sprintf("已被提案 %s 占用（状态：pending）", c.ProposalID)
+		next = "请先批准或驳回该提案后重试"
+	case "approved":
+		if c.AppliedVersionID != "" {
+			state = fmt.Sprintf("已被提案 %s 占用（状态：approved，应用草稿 v%d 状态：%s）",
+				c.ProposalID, c.AppliedVersionNumber, c.AppliedVersionStatus)
+			next = fmt.Sprintf("请先发布或驳回草稿 v%d 后重试", c.AppliedVersionNumber)
+		} else {
+			state = fmt.Sprintf("已被提案 %s 占用（状态：approved，尚无应用草稿）", c.ProposalID)
+			next = "请检查该提案的应用草稿后重试"
+		}
+	default:
+		state = fmt.Sprintf("已被提案 %s 占用（状态：%s）", c.ProposalID, c.Status)
+		next = "请先处理该提案后重试"
+	}
+	return fmt.Sprintf("提案会改动%s，但该位置%s — %s", describePatchKey(key), state, next)
 }
 
 // draftAutoProposals runs every matching translator over this analysis'
@@ -188,6 +296,7 @@ func (s *RSIService) draftAutoProposals(ctx context.Context, goalID string, g *W
 	t.seen = map[string]bool{}
 	t.touched = map[string]bool{}
 	t.owners = map[string]string{}
+	t.claims = map[string]claimedKey{}
 	t.blocked = nil
 	// Collision guard across runs: an existing pending/approved proposal owns
 	// its nodes/edges. Drafting a second proposal touching them would stack
@@ -202,29 +311,14 @@ func (s *RSIService) draftAutoProposals(ctx context.Context, goalID string, g *W
 	//    stack. Without the release, R1's approved proposals would claim
 	//    their nodes FOREVER and every later round would silently draft
 	//    nothing (the 11-26 stall: R2/R3 produced zero proposals all day).
-	if prow, err := s.st.DB().QueryContext(ctx,
-		`SELECT p.id, p.patches_json FROM blueprint_proposal p JOIN blueprint_version v ON v.id=p.base_version_id
-		 WHERE v.blueprint_id=? AND p.status IN ('pending','approved')
-		   AND NOT (p.status='approved' AND COALESCE(p.applied_version_id,'')!='' AND EXISTS (
-		     SELECT 1 FROM blueprint_version av WHERE av.id=p.applied_version_id AND av.status='published'))`,
-		t.version.BlueprintID); err == nil {
-		for prow.Next() {
-			var pid, raw string
-			if err := prow.Scan(&pid, &raw); err != nil {
-				break
-			}
-			var patches []BlueprintPatch
-			if err := json.Unmarshal([]byte(raw), &patches); err != nil {
-				continue
-			}
-			for k := range patchKeys(patches) {
-				t.touched[k] = true
-				if t.owners[k] == "" {
-					t.owners[k] = pid
-				}
-			}
+	// The release predicate lives in liveClaimedKeys and is shared with the
+	// manual path so the two can never disagree again.
+	for k, c := range s.liveClaimedKeys(ctx, t.version.BlueprintID) {
+		t.touched[k] = true
+		t.claims[k] = c
+		if t.owners[k] == "" {
+			t.owners[k] = c.ProposalID
 		}
-		prow.Close()
 	}
 	t.cats = map[string]bool{}
 	for _, f := range findings {
@@ -269,7 +363,7 @@ func (s *RSIService) draftAutoProposals(ctx context.Context, goalID string, g *W
 			// P3: zero proposals because live pending/approved proposals own the
 			// touched nodes (or the exact title) — say so, don't pretend no
 			// transform matched.
-			logging.Warnf("[rsi] auto-proposal: %d translations blocked by live proposals for goal %s (categories=%s) — 审批或拒绝待审提案后下一轮分析可继续", len(t.blocked), goalID, strings.Join(findingCategories(findings), ","))
+			logging.Warnf("[rsi] auto-proposal: %d translations blocked by live proposals for goal %s (categories=%s) — 处理占用提案（批准/驳回，或发布已批准草稿）后下一轮分析可继续", len(t.blocked), goalID, strings.Join(findingCategories(findings), ","))
 		} else {
 			logging.Debugf("[rsi] auto-proposal: no deterministic transform matched for goal %s (categories=%s)", goalID, strings.Join(findingCategories(findings), ","))
 		}
@@ -350,6 +444,19 @@ func (s *RSIService) draftProposal(ctx context.Context, t *translateCtx, d *prop
 			// nobody learned why. Record the block for the goal feed and log
 			// at Warn so the daemon log names the blocker.
 			owner := t.owners[k]
+			hint := "批准或拒绝该提案以释放节点"
+			if c, ok := t.claims[k]; ok {
+				switch c.Status {
+				case "pending":
+					hint = "请先批准或拒绝该提案"
+				case "approved":
+					if c.AppliedVersionID != "" {
+						hint = fmt.Sprintf("该提案已批准、草稿 v%d 未发布，请先发布或驳回草稿", c.AppliedVersionNumber)
+					} else {
+						hint = "该提案已批准但尚无应用草稿，请检查提案状态"
+					}
+				}
+			}
 			t.blocked = append(t.blocked, translationBlock{
 				FindingCategory: f.Category,
 				ProposalTitle:   d.Title,
@@ -357,7 +464,7 @@ func (s *RSIService) draftProposal(ctx context.Context, t *translateCtx, d *prop
 				Key:             k,
 				OwnerProposalID: owner,
 			})
-			logging.Warnf("[rsi] auto-proposal skipped for goal %s: %q touches %s already owned by proposal %s — 批准或拒绝该提案以释放节点", t.goalID, d.Title, k, owner)
+			logging.Warnf("[rsi] auto-proposal skipped for goal %s: %q touches %s already owned by proposal %s — %s", t.goalID, d.Title, k, owner, hint)
 			return false, nil
 		}
 	}
@@ -378,8 +485,9 @@ func (s *RSIService) draftProposal(ctx context.Context, t *translateCtx, d *prop
 		logging.Warnf("[rsi] auto-proposal skipped for goal %s: proposal %q already exists (%s) — 批准或拒绝该提案以解除去重阻塞", t.goalID, d.Title, ownerID)
 		return false, nil
 	}
-	if _, err := s.blueprintSvc.CreateProposal(ctx, t.version.BlueprintID, t.versionID, d.Title, d.Hypothesis,
-		d.Metric, d.Direction, d.Patches, f.ID, translatorCreatedByType, translatorCreatedByID); err != nil {
+	p, err := s.blueprintSvc.CreateProposal(ctx, t.version.BlueprintID, t.versionID, d.Title, d.Hypothesis,
+		d.Metric, d.Direction, d.Patches, f.ID, translatorCreatedByType, translatorCreatedByID)
+	if err != nil {
 		// A validation refusal means the transform shape is not acceptable to
 		// the spec rules — that is a legitimate silent skip, not an error worth
 		// failing the analysis for. Real I/O errors still surface.
@@ -390,8 +498,14 @@ func (s *RSIService) draftProposal(ctx context.Context, t *translateCtx, d *prop
 		return false, fmt.Errorf("create auto-proposal %q: %w", d.Title, err)
 	}
 	t.seen[string(sig)] = true
+	// Record the newly created proposal as the owner of every key it claims.
+	// Without this the SAME round's blocked findings report an empty owner
+	// ("touches X already owned by proposal ") because only live proposals
+	// loaded before the loop had their id in t.owners (Issue #9).
 	for k := range keys {
 		t.touched[k] = true
+		t.owners[k] = p.ID
+		t.claims[k] = claimedKey{ProposalID: p.ID, Status: p.Status}
 	}
 	if t.remaining > 0 {
 		t.remaining--
@@ -1343,6 +1457,11 @@ func (t *translateCtx) execNode(key string) *WorkflowNode {
 
 // patchKeys returns the node/edge identities a patch list owns. Used by the
 // collision guard so two drafts never edit the same node or edge.
+//
+// Granularity matters (Issue #9): an edge patch claims ONLY its exact edge key
+// (source\x00sourceHandle\x00target). It must NOT claim its two endpoint nodes:
+// editing A→B is not editing A or B, and the old endpoint-claim made a fix on
+// one edge block every other finding that touched either endpoint.
 func patchKeys(patches []BlueprintPatch) map[string]bool {
 	out := map[string]bool{}
 	add := func(id string) {
@@ -1357,8 +1476,6 @@ func patchKeys(patches []BlueprintPatch) map[string]bool {
 		}
 		if p.Edge != nil {
 			out["e:"+p.Edge.Source+"\x00"+p.Edge.SourceHandle+"\x00"+p.Edge.Target] = true
-			add(p.Edge.Source)
-			add(p.Edge.Target)
 		}
 	}
 	return out
@@ -1536,27 +1653,16 @@ func (s *RSIService) DraftProposalFromFinding(ctx context.Context, findingID str
 	t.remaining = -1
 	t.seen = map[string]bool{}
 	t.touched = map[string]bool{}
+	t.claims = map[string]claimedKey{}
 	t.cats = map[string]bool{}
-	// Nodes/edges already claimed by a pending or approved proposal: patching
-	// them again would stack conflicting edits on the same base version. The
-	// auto path drops the draft silently; a manual request must be told.
-	if prow, err := s.st.DB().QueryContext(ctx,
-		`SELECT p.patches_json FROM blueprint_proposal p JOIN blueprint_version v ON v.id=p.base_version_id
-		 WHERE v.blueprint_id=? AND p.status IN ('pending','approved')`, t.version.BlueprintID); err == nil {
-		for prow.Next() {
-			var raw string
-			if err := prow.Scan(&raw); err != nil {
-				break
-			}
-			var patches []BlueprintPatch
-			if err := json.Unmarshal([]byte(raw), &patches); err != nil {
-				continue
-			}
-			for k := range patchKeys(patches) {
-				t.touched[k] = true
-			}
-		}
-		prow.Close()
+	// Nodes/edges already claimed by a live proposal: patching them again would
+	// stack conflicting edits on the same base version. This uses the SAME
+	// release predicate as the auto path (liveClaimedKeys), including "approved
+	// AND applied draft published → released", so a published iteration no
+	// longer blocks new proposals (Issue #9).
+	t.claims = s.liveClaimedKeys(ctx, t.version.BlueprintID)
+	for k := range t.claims {
+		t.touched[k] = true
 	}
 	draft, err := translate(ctx, s, t, f)
 	if err != nil {
@@ -1566,15 +1672,8 @@ func (s *RSIService) DraftProposalFromFinding(ctx context.Context, findingID str
 		return nil, NewValidationError("这条发现没有可安全转换的结构改动，无法生成提案")
 	}
 	keys := patchKeys(draft.Patches)
-	conflict := ""
-	for k := range keys {
-		if t.touched[k] {
-			conflict = k
-			break
-		}
-	}
-	if conflict != "" {
-		return nil, NewConflictError(fmt.Sprintf("提案会改动节点 %q，而已有待审提案占用了它 — 先处理那条提案", conflict))
+	if conflicts := sortedConflictKeys(keys, t.claims); len(conflicts) > 0 {
+		return nil, NewConflictError(claimConflictMessage(conflicts[0], t.claims[conflicts[0]]))
 	}
 	// Exact-title dedup: the same transform from a re-run would produce a
 	// byte-identical title. Returning that proposal is truthful (it IS the

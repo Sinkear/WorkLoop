@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -558,4 +560,229 @@ func TestTranslatorCollisionGuard(t *testing.T) {
 		t.Fatalf("colliding categories drafted %d proposals, want 1 (touched-set guard)", len(props))
 	}
 	approveLegal(t, bs, &props[0])
+}
+
+// TestPatchKeysEdgeClaimsOnlyExactEdge guards the granularity root cause of
+// Issue #9: an edge patch must claim its exact edge key, NOT its endpoint
+// nodes, so fixing A→B no longer blocks a finding that edits A or B.
+func TestPatchKeysEdgeClaimsOnlyExactEdge(t *testing.T) {
+	patches := []BlueprintPatch{{
+		Op:   "delete_edge",
+		Edge: &SpecEdge{Source: "a", SourceHandle: "done", Target: "b"},
+	}}
+	keys := patchKeys(patches)
+	want := "e:a\x00done\x00b"
+	if len(keys) != 1 || !keys[want] {
+		t.Fatalf("patchKeys=%v, want only %q (no n:a / n:b endpoint claims)", keys, want)
+	}
+	if keys["n:a"] || keys["n:b"] {
+		t.Fatalf("edge patch must not claim endpoint nodes, got %v", keys)
+	}
+
+	// Same node, different edges: no shared key → no collision.
+	toC := patchKeys([]BlueprintPatch{{Op: "delete_edge", Edge: &SpecEdge{Source: "a", SourceHandle: "done", Target: "c"}}})
+	for k := range keys {
+		if toC[k] {
+			t.Fatalf("A→B and A→C share key %q, want none (same node, different edges)", k)
+		}
+	}
+
+	// Same exact edge: identical key → still a collision.
+	same := patchKeys([]BlueprintPatch{{Op: "delete_edge", Edge: &SpecEdge{Source: "a", SourceHandle: "done", Target: "b"}}})
+	if !same[want] {
+		t.Fatalf("identical edge lost its key %q", want)
+	}
+}
+
+// TestSortedConflictKeysStableOrder proves the reported conflict key is
+// deterministic (sorted) instead of depending on random map iteration order.
+func TestSortedConflictKeysStableOrder(t *testing.T) {
+	keys := map[string]bool{"n:b": true, "n:a": true, "e:x": true, "n:c": true}
+	claims := map[string]claimedKey{
+		"n:b": {ProposalID: "p1"},
+		"n:a": {ProposalID: "p1"},
+		"n:c": {ProposalID: "p1"},
+	}
+	want := []string{"n:a", "n:b", "n:c"}
+	for i := 0; i < 20; i++ {
+		got := sortedConflictKeys(keys, claims)
+		if len(got) != len(want) {
+			t.Fatalf("conflicts=%v, want %v", got, want)
+		}
+		for j := range want {
+			if got[j] != want[j] {
+				t.Fatalf("conflicts=%v, want sorted %v", got, want)
+			}
+		}
+	}
+}
+
+// TestDraftAutoProposalsSameRoundOwnerVisible covers the "same round blocks
+// itself with an empty owner" defect: when three findings all target t1, the
+// first drafts and the remaining two are blocked with the FIRST proposal's id
+// as owner (never an empty string).
+func TestDraftAutoProposalsSameRoundOwnerVisible(t *testing.T) {
+	_, _, bs, rsi, st, goalID, _, bpID, _ := translateFixture(t, plainTaskEndJSON)
+	sg := sgOf(t, st, goalID)
+	g := graphFor(t, st, goalID, []string{"t1"}, map[string]int64{"t1": 30000})
+	g.Nodes[0].Attempt = 3 // retry_amplification signal
+	g.Nodes = append(g.Nodes, WorkflowNode{Key: "v:t1", Kind: "verify", SubGoalID: sg["t1"], Reworks: 2, Attempt: 3})
+
+	findings := []RsiFinding{
+		{ID: newID(), Category: "retry_amplification", Title: "retry"},
+		{ID: newID(), Category: "brief_quality", Title: "brief"},
+		{ID: newID(), Category: "plan_deviation", Title: "plan"},
+	}
+	blocked := rsi.draftAutoProposals(context.Background(), goalID, g, findings)
+	props, err := bs.ListProposals(context.Background(), bpID)
+	if err != nil {
+		t.Fatalf("list proposals: %v", err)
+	}
+	if len(props) != 1 {
+		t.Fatalf("same-round findings drafted %d proposals, want 1 draft + queued blocks", len(props))
+	}
+	touchedBlocks := 0
+	for _, b := range blocked {
+		if b.Reason != "touched" {
+			continue
+		}
+		touchedBlocks++
+		if b.OwnerProposalID == "" {
+			t.Fatalf("blocked finding %q has empty owner (same-round proposal not written back)", b.ProposalTitle)
+		}
+		if b.OwnerProposalID != props[0].ID {
+			t.Fatalf("blocked finding owner=%q, want same-round proposal %q", b.OwnerProposalID, props[0].ID)
+		}
+	}
+	if touchedBlocks < 2 {
+		t.Fatalf("touched blocks=%d, want 2 (the two findings after the first draft)", touchedBlocks)
+	}
+}
+
+// TestManualConflictReportsApprovedDraftThenReleasesAfterPublish covers the
+// manual-entry release predicate and wording:
+//   - approve but don't publish → conflict names proposal id, approved status,
+//     the draft version + status and a发布/驳回 next step (never "待审提案");
+//   - the auto path reports the same node key (shared predicate);
+//   - publish the applied draft → the manual request succeeds.
+func TestManualConflictReportsApprovedDraftThenReleasesAfterPublish(t *testing.T) {
+	ctx := context.Background()
+	_, _, bs, rsi, st, goalID, _, _, _ := translateFixture(t, plainTaskEndJSON)
+	sg := sgOf(t, st, goalID)
+	g := graphFor(t, st, goalID, []string{"t1"}, map[string]int64{"t1": 30000})
+	g.Nodes[0].Attempt = 3
+	g.Nodes = append(g.Nodes, WorkflowNode{Key: "v:t1", Kind: "verify", SubGoalID: sg["t1"], Reworks: 2, Attempt: 3})
+	sessionID := prepReviewSession(t, st, rsi, goalID, g)
+	findingFirst := insertFinding(t, st, sessionID, "retry_amplification")
+
+	first, err := rsi.DraftProposalFromFinding(ctx, findingFirst)
+	if err != nil {
+		t.Fatalf("draft first proposal: %v", err)
+	}
+	_, draftVersion, err := bs.ApproveProposal(ctx, first.ID, "human", "tester")
+	if err != nil {
+		t.Fatalf("approve first proposal: %v", err)
+	}
+	if draftVersion == nil || draftVersion.Status != "draft" {
+		t.Fatalf("approve must open an unpublished draft, got %+v", draftVersion)
+	}
+
+	// Auto path must claim the same node key (shared liveClaimedKeys).
+	blocked := rsi.draftAutoProposals(ctx, goalID, g, []RsiFinding{{ID: newID(), Category: "retry_amplification", Title: "retry"}})
+	sawSameKey := false
+	for _, b := range blocked {
+		if b.Reason == "touched" && b.Key == "n:t1" && b.OwnerProposalID == first.ID {
+			sawSameKey = true
+		}
+	}
+	if !sawSameKey {
+		t.Fatalf("auto path did not block on n:t1 owned by %s, blocked=%+v", first.ID, blocked)
+	}
+
+	// Manual path: approved + draft unpublished → truthful conflict message.
+	findingSecond := insertFinding(t, st, sessionID, "plan_deviation")
+	_, err = rsi.DraftProposalFromFinding(ctx, findingSecond)
+	if err == nil {
+		t.Fatal("manual draft succeeded while an approved unpublished draft still claims t1")
+	}
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("error %v is not ErrConflict", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		first.ID, "approved", "draft", fmt.Sprintf("v%d", draftVersion.Version), "发布或驳回",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("conflict message %q missing %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "待审提案") {
+		t.Fatalf("conflict message still mislabels approved as待审: %q", msg)
+	}
+
+	// Publishing the applied draft releases the key.
+	if _, err := bs.Publish(ctx, draftVersion.ID, "publish approved draft"); err != nil {
+		t.Fatalf("publish applied draft: %v", err)
+	}
+	second, err := rsi.DraftProposalFromFinding(ctx, findingSecond)
+	if err != nil {
+		t.Fatalf("manual draft after publish must succeed: %v", err)
+	}
+	if second == nil || second.ID == "" {
+		t.Fatalf("no proposal after release: %+v", second)
+	}
+}
+
+// TestClaimConflictMessageStates locks the conflict wording: pending says批准/驳回,
+// approved+draft names the real status/version and a publish next step, and an
+// approved proposal without an applied draft is explained instead of guessed.
+func TestClaimConflictMessageStates(t *testing.T) {
+	pending := claimConflictMessage("n:t1", claimedKey{ProposalID: "p-pending", Status: "pending"})
+	for _, want := range []string{"p-pending", "pending", "批准或驳回"} {
+		if !strings.Contains(pending, want) {
+			t.Fatalf("pending message %q missing %q", pending, want)
+		}
+	}
+	if strings.Contains(pending, "待审提案") {
+		t.Fatalf("pending message still uses待审提案: %q", pending)
+	}
+
+	approved := claimConflictMessage("e:a\x00done\x00b",
+		claimedKey{ProposalID: "p-approved", Status: "approved", AppliedVersionID: "v2", AppliedVersionNumber: 4, AppliedVersionStatus: "draft"})
+	for _, want := range []string{"p-approved", "approved", "v4", "draft", "发布或驳回", "a", "b"} {
+		if !strings.Contains(approved, want) {
+			t.Fatalf("approved message %q missing %q", approved, want)
+		}
+	}
+
+	noDraft := claimConflictMessage("n:t1", claimedKey{ProposalID: "p-nodraft", Status: "approved"})
+	for _, want := range []string{"p-nodraft", "approved", "尚无应用草稿"} {
+		if !strings.Contains(noDraft, want) {
+			t.Fatalf("approved-no-draft message %q missing %q", noDraft, want)
+		}
+	}
+}
+
+// TestLiveClaimedKeysReleasesRejectedProposal proves the live set is exactly
+// pending/approved-unpublished: a rejected proposal no longer claims keys.
+func TestLiveClaimedKeysReleasesRejectedProposal(t *testing.T) {
+	ctx := context.Background()
+	_, _, bs, rsi, st, goalID, _, bpID, _ := translateFixture(t, plainTaskEndJSON)
+	g := graphFor(t, st, goalID, []string{"t1"}, map[string]int64{"t1": 30000})
+	g.Nodes[0].Attempt = 3
+	sessionID := prepReviewSession(t, st, rsi, goalID, g)
+	findingID := insertFinding(t, st, sessionID, "retry_amplification")
+	p, err := rsi.DraftProposalFromFinding(ctx, findingID)
+	if err != nil {
+		t.Fatalf("draft proposal: %v", err)
+	}
+	if _, ok := rsi.liveClaimedKeys(ctx, bpID)["n:t1"]; !ok {
+		t.Fatalf("pending proposal %s should claim n:t1", p.ID)
+	}
+	if _, err := bs.RejectProposal(ctx, p.ID, "human", "tester"); err != nil {
+		t.Fatalf("reject proposal: %v", err)
+	}
+	if _, ok := rsi.liveClaimedKeys(ctx, bpID)["n:t1"]; ok {
+		t.Fatalf("rejected proposal %s must release n:t1", p.ID)
+	}
 }
