@@ -228,17 +228,17 @@ func (d *Daemon) onGoalFinished(_ context.Context, e events.Event) {
 // 7-4 LOCK CONTRACT) relies on the caller here.
 func (d *Daemon) cleanupCancelledGoalBranches(goalID string) {
 	ctx := d.ctx
-	var goalTitle, domainID, gitURL, gitCredentials string
+	var goalTitle, projectID, gitURL, gitCredentials string
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT g.title, d.id, d.git_url, d.git_credentials FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).
-		Scan(&goalTitle, &domainID, &gitURL, &gitCredentials)
+		`SELECT g.title, d.id, d.git_url, d.git_credentials FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).
+		Scan(&goalTitle, &projectID, &gitURL, &gitCredentials)
 	if err != nil {
 		// Goal row gone (deleted concurrently) or domain missing — nothing to
 		// clean. Not an error worth surfacing.
 		logging.Infof("git: cleanup cancelled %s: load domain: %v", goalID, err)
 		return
 	}
-	unlock := d.lockDomain(domainID)
+	unlock := d.lockDomain(projectID)
 	defer unlock()
-	d.cleanupGoalBranches(ctx, goalID, goalTitle, domainID, gitURL, gitCredentials)
+	d.cleanupGoalBranches(ctx, goalID, goalTitle, projectID, gitURL, gitCredentials)
 }

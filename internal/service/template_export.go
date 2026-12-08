@@ -333,12 +333,12 @@ func (s *TemplateExportService) exportProject(ctx context.Context, opts Template
 	} else {
 		ids := map[string]bool{}
 		for _, g := range goals {
-			if g.DomainID == d.ID && g.AssigneeType == "squad" && g.AssigneeID != "" {
+			if g.ProjectID == d.ID && g.AssigneeType == "squad" && g.AssigneeID != "" {
 				ids[g.AssigneeID] = true
 			}
 		}
 		for _, sc := range scheds {
-			if sc.DomainID == d.ID && sc.AssigneeType == "squad" && sc.AssigneeID != "" {
+			if sc.ProjectID == d.ID && sc.AssigneeType == "squad" && sc.AssigneeID != "" {
 				ids[sc.AssigneeID] = true
 			}
 		}
@@ -364,7 +364,7 @@ func (s *TemplateExportService) exportProject(ctx context.Context, opts Template
 
 	tplGoals := []tplGoal{}
 	for _, g := range goals {
-		if g.DomainID != d.ID {
+		if g.ProjectID != d.ID {
 			continue
 		}
 		switch g.Status {
@@ -387,7 +387,7 @@ func (s *TemplateExportService) exportProject(ctx context.Context, opts Template
 	}
 	tplScheds := []tplSchedule{}
 	for _, sc := range scheds {
-		if sc.DomainID != d.ID {
+		if sc.ProjectID != d.ID {
 			continue
 		}
 		if sc.BuiltIn {

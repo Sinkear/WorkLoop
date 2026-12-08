@@ -58,7 +58,7 @@ func autoGateScenario(t *testing.T, autoJSON, seedSummary string) (*GoalService,
 	ctx := context.Background()
 	v := seedPublishedContent(t, bs, "auto-bp", autoGateJSON(worker, autoJSON))
 	g, err := gs.Create(ctx, Goal{
-		Title: "auto goal", Description: "d", DomainID: domID,
+		Title: "auto goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})

@@ -23,7 +23,7 @@ import (
 type Connection struct {
 	ID          string   `json:"id"`
 	SquadID     string   `json:"squad_id"`
-	DomainID    string   `json:"domain_id"`
+	ProjectID    string   `json:"project_id"`
 	Provider    string   `json:"provider"`
 	Repo        string   `json:"repo"`
 	Events      []string `json:"events"`
@@ -34,10 +34,10 @@ type Connection struct {
 }
 
 // CreateConnectionInput is one binding request. SquadID comes from the path,
-// DomainID from the body; Events/Secret are optional.
+// ProjectID from the body; Events/Secret are optional.
 type CreateConnectionInput struct {
 	SquadID  string
-	DomainID string
+	ProjectID string
 	Events   []string
 	Secret   string
 }
@@ -151,14 +151,14 @@ func generateConnectionSecret() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-const connectionSelectCols = `id, squad_id, domain_id, provider, repo, events, secret, created_at`
+const connectionSelectCols = `id, squad_id, project_id, provider, repo, events, secret, created_at`
 
 func (s *ConnectionService) scanConnection(sc interface {
 	Scan(dest ...any) error
 }) (*Connection, error) {
 	var c Connection
 	var eventsRaw string
-	if err := sc.Scan(&c.ID, &c.SquadID, &c.DomainID, &c.Provider, &c.Repo, &eventsRaw, &c.Secret, &c.CreatedAt); err != nil {
+	if err := sc.Scan(&c.ID, &c.SquadID, &c.ProjectID, &c.Provider, &c.Repo, &eventsRaw, &c.Secret, &c.CreatedAt); err != nil {
 		return nil, err
 	}
 	if c.Provider == "" {
@@ -221,12 +221,12 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM squad WHERE id=?`, in.SquadID, "squad"); err != nil {
 		return nil, err
 	}
-	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, in.DomainID, "domain"); err != nil {
+	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, in.ProjectID, "domain"); err != nil {
 		return nil, err
 	}
 	var repo, provider string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT issue_repo, COALESCE(issue_provider,'') FROM domain WHERE id=?`, in.DomainID).
+		`SELECT issue_repo, COALESCE(issue_provider,'') FROM domain WHERE id=?`, in.ProjectID).
 		Scan(&repo, &provider); err != nil {
 		return nil, fmt.Errorf("read domain issue config: %w", err)
 	}
@@ -242,8 +242,8 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	// separate event flags on the SAME connection, not separate connections.
 	var dup int
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM connection WHERE squad_id=? AND domain_id=?`,
-		in.SquadID, in.DomainID).Scan(&dup); err != nil {
+		`SELECT COUNT(*) FROM connection WHERE squad_id=? AND project_id=?`,
+		in.SquadID, in.ProjectID).Scan(&dup); err != nil {
 		return nil, fmt.Errorf("check existing connection: %w", err)
 	}
 	if dup > 0 {
@@ -266,7 +266,7 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	c := &Connection{
 		ID:          newID(),
 		SquadID:     in.SquadID,
-		DomainID:    in.DomainID,
+		ProjectID:    in.ProjectID,
 		Provider:    provider,
 		Repo:        repo,
 		Events:      events,
@@ -283,9 +283,9 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO connection (id,squad_id,domain_id,provider,repo,events,secret,created_at)
+		`INSERT INTO connection (id,squad_id,project_id,provider,repo,events,secret,created_at)
 		 VALUES (?,?,?,?,?,?,?,?)`,
-		c.ID, c.SquadID, c.DomainID, c.Provider, c.Repo,
+		c.ID, c.SquadID, c.ProjectID, c.Provider, c.Repo,
 		strings.Join(c.Events, ","), c.Secret, c.CreatedAt); err != nil {
 		return nil, fmt.Errorf("insert connection: %w", err)
 	}
@@ -293,7 +293,7 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	// polling/webhook firing alongside the connection — clear it. The TYPE
 	// columns are preserved (they are harmless without an assignee).
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE domain SET issue_assignee='', pull_assignee='' WHERE id=?`, c.DomainID); err != nil {
+		`UPDATE domain SET issue_assignee='', pull_assignee='' WHERE id=?`, c.ProjectID); err != nil {
 		return nil, fmt.Errorf("clear legacy domain assignees: %w", err)
 	}
 	// A repo binding implies collaboration: the squad becomes a member of the
@@ -301,8 +301,8 @@ func (s *ConnectionService) Create(ctx context.Context, in CreateConnectionInput
 	// webhook changes, so "which squads work on this project" no longer
 	// depends on whether a repo is connected.
 	if _, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO project_squad (domain_id, squad_id, created_at) VALUES (?,?,?)`,
-		c.DomainID, c.SquadID, c.CreatedAt); err != nil {
+		`INSERT OR IGNORE INTO project_squad (project_id, squad_id, created_at) VALUES (?,?,?)`,
+		c.ProjectID, c.SquadID, c.CreatedAt); err != nil {
 		return nil, fmt.Errorf("add project squad: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

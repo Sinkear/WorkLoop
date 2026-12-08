@@ -178,7 +178,7 @@ export function SquadConnections({ squadId }: { squadId: string }) {
               <ConnectionCard
                 key={conn.id}
                 conn={conn}
-                domain={domainOf(conn.domain_id)}
+                domain={domainOf(conn.project_id)}
                 onEdit={() => setEditTarget(conn)}
                 onDelete={() => setDeleteTarget(conn)}
               />
@@ -194,7 +194,7 @@ export function SquadConnections({ squadId }: { squadId: string }) {
         <CreateConnectionDialog
           squadId={squadId}
           domains={domains}
-          connectedDomainIds={list.map((c) => c.domain_id)}
+          connectedDomainIds={list.map((c) => c.project_id)}
           onClose={() => setShowCreate(false)}
         />
       )}
@@ -260,9 +260,9 @@ function ConnectionCard({
             <Link
               href="/projects"
               className="min-w-0 truncate text-ink-2 transition-colors hover:text-accent"
-              title={domain?.name ?? conn.domain_id}
+              title={domain?.name ?? conn.project_id}
             >
-              {domain?.name ?? conn.domain_id.slice(0, 8)}
+              {domain?.name ?? conn.project_id.slice(0, 8)}
             </Link>
             <span>·</span>
             <span className={conn.secret_set ? "text-green-400" : "text-amber-400"}>
@@ -371,7 +371,7 @@ function CreateConnectionDialog({
   const origin = useOrigin();
   const register = useRegisterConnectionWebhook("");
   const { copied, copy } = useCopy();
-  const [domainId, setDomainId] = useState("");
+  const [projectId, setDomainId] = useState("");
   const [events, setEvents] = useState<string[]>(["issues", "pull_request"]);
   const [created, setCreated] = useState<Connection | null>(null);
   const [autoReg, setAutoReg] = useState<"idle" | "pending" | "ok" | "error">("idle");
@@ -386,19 +386,19 @@ function CreateConnectionDialog({
       (d) => d.type === "repo" && d.issue_repo !== "" && !taken.has(d.id),
     );
   }, [domains, connectedDomainIds]);
-  const domain = (domains ?? []).find((d) => d.id === domainId);
+  const domain = (domains ?? []).find((d) => d.id === projectId);
 
   // 默认选中第一个可用仓库（列表数据是异步到的）。
   useEffect(() => {
-    if (domainId || eligible.length === 0) return;
+    if (projectId || eligible.length === 0) return;
     setDomainId(eligible[0].id);
-  }, [domainId, eligible]);
+  }, [projectId, eligible]);
 
   // GitHub + 有 git 凭据时自动注册到宿主仓库；失败只提示，不回滚连接。
   // 注册只触发一次（autoStarted 守卫），效果依赖省略 mutation 对象。
   useEffect(() => {
     if (!created || !origin || autoStarted.current) return;
-    const d = (domains ?? []).find((x) => x.id === created.domain_id);
+    const d = (domains ?? []).find((x) => x.id === created.project_id);
     if (created.provider !== "github" || !d?.git_credentials) return;
     autoStarted.current = true;
     setAutoReg("pending");
@@ -420,9 +420,9 @@ function CreateConnectionDialog({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!domainId || events.length === 0 || create.isPending) return;
+    if (!projectId || events.length === 0 || create.isPending) return;
     create.mutate(
-      { squadId, domain_id: domainId, events },
+      { squadId, project_id: projectId, events },
       { onSuccess: (conn) => setCreated(conn) },
     );
   };
@@ -445,7 +445,7 @@ function CreateConnectionDialog({
             <Button
               type="submit"
               form="connection-create-form"
-              disabled={create.isPending || !domainId || events.length === 0}
+              disabled={create.isPending || !projectId || events.length === 0}
             >
               {create.isPending ? "创建中…" : "创建连接"}
             </Button>
@@ -548,7 +548,7 @@ function CreateConnectionDialog({
               </div>
             ) : (
               <select
-                value={domainId}
+                value={projectId}
                 onChange={(e) => setDomainId(e.target.value)}
                 className={inputCls}
                 required

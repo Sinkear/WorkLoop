@@ -740,7 +740,7 @@ func TestApplyProjectFullFlow(t *testing.T) {
 	if res.Goals[1].Status != "backlog" {
 		t.Fatalf("start:false goal should be backlog, got %q", res.Goals[1].Status)
 	}
-	if res.Goals[0].DomainID != res.Domain.ID {
+	if res.Goals[0].ProjectID != res.Domain.ID {
 		t.Fatal("goal not bound to the new domain")
 	}
 	// Squad assignee resolved through the team section.

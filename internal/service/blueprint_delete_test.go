@@ -22,7 +22,7 @@ func TestBlueprintDeleteRefusesWhileNonTerminalGoalPins(t *testing.T) {
 	v := seedPublishedBlueprint(t, bs, worker, "delete-pinned", "second step")
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "pinned backlog", Description: "d", DomainID: domID,
+		Title: "pinned backlog", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: worker, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -44,7 +44,7 @@ func TestBlueprintDeleteCascadesVersionsAndProposals(t *testing.T) {
 	v := seedPublishedBlueprint(t, bs, worker, "delete-unused", "second step")
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "terminal history", Description: "d", DomainID: domID,
+		Title: "terminal history", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: worker, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})

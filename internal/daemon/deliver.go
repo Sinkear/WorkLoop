@@ -113,9 +113,9 @@ func (d *Daemon) pendingDeliverGoalIDs(ctx context.Context, minAge time.Duration
 
 // domainGitIdentity returns the commit identity configured on the domain
 // (falling back to the bot identity).
-func (d *Daemon) domainGitIdentity(ctx context.Context, domainID string) string {
+func (d *Daemon) domainGitIdentity(ctx context.Context, projectID string) string {
 	var id string
-	_ = d.st.DB().QueryRowContext(ctx, `SELECT git_identity FROM domain WHERE id=?`, domainID).Scan(&id)
+	_ = d.st.DB().QueryRowContext(ctx, `SELECT git_identity FROM domain WHERE id=?`, projectID).Scan(&id)
 	return id
 }
 
@@ -136,10 +136,10 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 	// system, humans read titles.
 	var goalTitle string
 	_ = d.st.DB().QueryRowContext(ctx, `SELECT title FROM goal WHERE id=?`, goalID).Scan(&goalTitle)
-	var domainID, defaultBranch, gitURL, gitCredentials, domainType string
+	var projectID, defaultBranch, gitURL, gitCredentials, domainType string
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT d.id, d.default_branch, d.git_url, d.git_credentials, COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).
-		Scan(&domainID, &defaultBranch, &gitURL, &gitCredentials, &domainType)
+		`SELECT d.id, d.default_branch, d.git_url, d.git_credentials, COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).
+		Scan(&projectID, &defaultBranch, &gitURL, &gitCredentials, &domainType)
 	if err != nil {
 		d.finishDeliver(ctx, goalID, false, "deliver: goal has no domain: "+err.Error())
 		return
@@ -192,11 +192,11 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 
 	// All git writes on the shared repo are serialized per domain (decision
 	// 2-10): concurrent deliveries (or a fetch) would collide.
-	unlock := d.lockDomain(domainID)
+	unlock := d.lockDomain(projectID)
 	defer unlock()
 
-	repo := domainRepoPath(domainID)
-	if err := d.ensureSharedRepo(ctx, domainID, gitURL, gitCredentials); err != nil {
+	repo := domainRepoPath(projectID)
+	if err := d.ensureSharedRepo(ctx, projectID, gitURL, gitCredentials); err != nil {
 		d.finishDeliver(ctx, goalID, false, "deliver: prepare repo: "+err.Error())
 		return
 	}
@@ -250,7 +250,7 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 		// the merged and already-merged paths. cleanupGoalBranches tolerates
 		// a missing local/remote ref (the zero-commit case often has none).
 		logging.Infof("daemon: deliver %q (%s): branch has no commits — approving as-is", goalTitle, goalID)
-		d.cleanupGoalBranches(ctx, goalID, goalTitle, domainID, gitURL, gitCredentials)
+		d.cleanupGoalBranches(ctx, goalID, goalTitle, projectID, gitURL, gitCredentials)
 		d.finishDeliver(ctx, goalID, true, "no changes to deliver — approved as-is")
 		return
 	}
@@ -268,7 +268,7 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 		// Runs inside deliverGoal's held domain lock; cleanupGoalBranches
 		// does not re-lock (决策 7-4 LOCK CONTRACT) — no deadlock.
 		logging.Infof("daemon: deliver %q (%s): branch already merged (resume after crash?)", goalTitle, goalID)
-		d.cleanupGoalBranches(ctx, goalID, goalTitle, domainID, gitURL, gitCredentials)
+		d.cleanupGoalBranches(ctx, goalID, goalTitle, projectID, gitURL, gitCredentials)
 		d.finishDeliver(ctx, goalID, true, "already merged; nothing to push")
 		return
 	}
@@ -316,7 +316,7 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 	// "Committer identity unknown", which this path used to misreport as a
 	// merge conflict (deliver: merge conflict: …identity unknown…).
 	mergeName, mergeEmail := "workloop[bot]", "workloop@local"
-	if id := d.domainGitIdentity(ctx, domainID); id != "" {
+	if id := d.domainGitIdentity(ctx, projectID); id != "" {
 		if l, r, ok := strings.Cut(id, "<"); ok && strings.Contains(r, ">") {
 			mergeName = strings.TrimSpace(l)
 			mergeEmail = strings.TrimSuffix(strings.TrimSpace(r), ">")
@@ -379,7 +379,7 @@ func (d *Daemon) deliverGoal(ctx context.Context, goalID string) {
 	// cleanupGoalBranches. The domain git creds (loaded at the top of
 	// deliverGoal) are passed so the remote delete can authenticate, though
 	// the bare repo's origin config already carries them.
-	d.cleanupGoalBranches(ctx, goalID, goalTitle, domainID, gitURL, gitCredentials)
+	d.cleanupGoalBranches(ctx, goalID, goalTitle, projectID, gitURL, gitCredentials)
 
 	// The delivered note carries the merge info; the fix commits travel
 	// STRUCTURED to the delivered event (the close comment links them).
@@ -446,9 +446,9 @@ func gitRunCtx(ctx context.Context, dir string, args ...string) (string, error) 
 // with code already on main). The lock is the CALLER's responsibility: the
 // deliver paths hold it (no extra acquire), cancel/delete acquire it before
 // calling.
-func (d *Daemon) cleanupGoalBranches(ctx context.Context, goalID, goalTitle, domainID, gitURL, gitCredentials string) {
+func (d *Daemon) cleanupGoalBranches(ctx context.Context, goalID, goalTitle, projectID, gitURL, gitCredentials string) {
 	branchName := goalBranchName(goalID)
-	repo := domainRepoPath(domainID)
+	repo := domainRepoPath(projectID)
 	if _, err := os.Stat(filepath.Join(repo, "HEAD")); err != nil {
 		// No bare repo on disk (scratch domain, or the domain was never
 		// used) — nothing to clean. Not an error.

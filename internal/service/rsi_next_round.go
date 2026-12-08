@@ -89,7 +89,7 @@ func (s *GoalService) StartNextRoundFromProposal(ctx context.Context, proposalID
 	g := Goal{
 		Title:              "下一轮：" + p.Title,
 		Description:        nextRoundDescription(p, origin, v),
-		DomainID:           origin.DomainID,
+		ProjectID:           origin.ProjectID,
 		AssigneeType:       origin.AssigneeType,
 		AssigneeID:         origin.AssigneeID,
 		Status:             status,
@@ -132,7 +132,7 @@ func (s *GoalService) StartNextRoundFromProposal(ctx context.Context, proposalID
 type nextRoundOrigin struct {
 	GoalID         string
 	Title          string
-	DomainID       string
+	ProjectID       string
 	AssigneeType   string
 	AssigneeID     string
 	Category       string
@@ -146,7 +146,7 @@ type nextRoundOrigin struct {
 func (s *GoalService) nextRoundOrigin(ctx context.Context, findingID string) (nextRoundOrigin, error) {
 	var o nextRoundOrigin
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT g.id, g.title, COALESCE(g.domain_id,''), g.assignee_type, g.assignee_id,
+		`SELECT g.id, g.title, COALESCE(g.project_id,''), g.assignee_type, g.assignee_id,
 		        COALESCE(g.category,'hitl'), COALESCE(g.connection_id,''), COALESCE(g.iteration_focus,''),
 		        COALESCE(g.content_capture,'redacted'), COALESCE(g.budget_usd,2), COALESCE(g.sample_rate,1)
 		   FROM rsi_finding f
@@ -154,7 +154,7 @@ func (s *GoalService) nextRoundOrigin(ctx context.Context, findingID string) (ne
 		   JOIN training_session ts ON ts.id=rp.session_id
 		   JOIN goal g ON g.id=ts.goal_id
 		  WHERE f.id=?`, findingID).
-		Scan(&o.GoalID, &o.Title, &o.DomainID, &o.AssigneeType, &o.AssigneeID,
+		Scan(&o.GoalID, &o.Title, &o.ProjectID, &o.AssigneeType, &o.AssigneeID,
 			&o.Category, &o.ConnectionID, &o.IterationFocus, &o.ContentCapture, &o.BudgetUSD, &o.SampleRate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, NewValidationError("proposal has no linked training finding/goal — cannot infer the next round's domain and assignee")

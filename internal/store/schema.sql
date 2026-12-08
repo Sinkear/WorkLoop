@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS domain (
 
 -- webhook_delivery: one row per inbound webhook delivery (including rejected
 -- ones) — the ground truth for "is the repo's webhook actually reaching us?",
--- independent of whether the host token can list hooks. domain_id is '' when
+-- independent of whether the host token can list hooks. project_id is '' when
 -- the delivery's repo is not tracked. ok=1 means the signature verified and
 -- the payload was handled (untracked / no-handler is still ok for the
 -- platform — it is not an error). Trimmed to the newest 500 rows on insert.
@@ -56,14 +56,14 @@ CREATE TABLE IF NOT EXISTS webhook_delivery (
     id          TEXT PRIMARY KEY,
     provider    TEXT NOT NULL DEFAULT '',       -- github | gitcode
     repo        TEXT NOT NULL DEFAULT '',       -- owner/repo ('' when unparseable)
-    domain_id   TEXT NOT NULL DEFAULT '',       -- matched domain ('' = untracked repo)
+    project_id   TEXT NOT NULL DEFAULT '',       -- matched domain ('' = untracked repo)
     event       TEXT NOT NULL DEFAULT '',       -- issues | pull_request | ''
     action      TEXT NOT NULL DEFAULT '',       -- opened / reopened / synchronize / ...
     ok          INTEGER NOT NULL DEFAULT 0,     -- 1 = handled (signature + parse passed)
     error       TEXT NOT NULL DEFAULT '',
     received_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(domain_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(project_id, received_at);
 CREATE INDEX IF NOT EXISTS idx_webhook_delivery_repo ON webhook_delivery(repo, received_at);
 
 -- machine: one remote machine running `workloop connect` — the execution
@@ -222,7 +222,7 @@ CREATE INDEX IF NOT EXISTS idx_squad_role_squad ON squad_role(squad_id, name);
 
 -- goal: a work item (product plane). The sole holder of state authority.
 -- assignee is polymorphic (agent | squad | human).
--- domain_id: agent-executed goals must belong to a domain — the domain owns
+-- project_id: agent-executed goals must belong to a domain — the domain owns
 -- the worktree and execution config (DESIGN.md §2/§5).
 -- status 'review' (v2): the goal is parked waiting for a human checkpoint
 -- decision.
@@ -230,7 +230,7 @@ CREATE TABLE IF NOT EXISTS goal (
     id               TEXT PRIMARY KEY,
     title            TEXT NOT NULL,
     description      TEXT NOT NULL DEFAULT '',
-    domain_id        TEXT REFERENCES domain(id),      -- owning domain (required for agent goals)
+    project_id        TEXT REFERENCES domain(id),      -- owning domain (required for agent goals)
     assignee_type    TEXT NOT NULL DEFAULT 'agent',   -- agent | squad | human
     assignee_id      TEXT NOT NULL DEFAULT '',
     status           TEXT NOT NULL DEFAULT 'backlog', -- backlog|active|done|failed|review|cancelled
@@ -346,7 +346,7 @@ CREATE INDEX IF NOT EXISTS idx_blueprint_proposal_status ON blueprint_proposal(s
 CREATE TABLE IF NOT EXISTS infer_shape (
     id         TEXT PRIMARY KEY,
     goal_id    TEXT NOT NULL,
-    domain_id  TEXT NOT NULL DEFAULT '',
+    project_id  TEXT NOT NULL DEFAULT '',
     squad_id   TEXT NOT NULL DEFAULT '',
     signature  TEXT NOT NULL,
     skeleton   TEXT NOT NULL DEFAULT '',
@@ -354,7 +354,7 @@ CREATE TABLE IF NOT EXISTS infer_shape (
     drafted    INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_infer_shape_domain ON infer_shape(domain_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_infer_shape_domain ON infer_shape(project_id, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_goal_assignee ON goal(assignee_type, assignee_id);
 CREATE INDEX IF NOT EXISTS idx_goal_status ON goal(status);
@@ -376,7 +376,7 @@ CREATE TABLE IF NOT EXISTS run (
     agent_id           TEXT NOT NULL REFERENCES agent(id),
     run_kind           TEXT NOT NULL DEFAULT 'worker', -- worker|processor
     run_type           TEXT NOT NULL DEFAULT '',  -- processor tasks: intake|intake_web (M3)
-    domain_id          TEXT NOT NULL DEFAULT '',  -- processor runs: associated domain ('' for intake)
+    project_id          TEXT NOT NULL DEFAULT '',  -- processor runs: associated domain ('' for intake)
     prompt             TEXT NOT NULL DEFAULT '',  -- platform-internal runs only (processor): the processing instruction
     session_id         TEXT NOT NULL DEFAULT '',  -- protocol-returned; for history/future resume
     workdir            TEXT NOT NULL DEFAULT '',
@@ -719,7 +719,7 @@ CREATE TABLE IF NOT EXISTS schedule (
     description     TEXT NOT NULL DEFAULT '',  -- cloned goal description
     assignee_type   TEXT NOT NULL DEFAULT 'agent', -- agent|squad
     assignee_id     TEXT NOT NULL,
-    domain_id       TEXT REFERENCES domain(id),-- v2 (M1): fired goals belong to this domain
+    project_id       TEXT REFERENCES domain(id),-- v2 (M1): fired goals belong to this domain
     cron_expression TEXT NOT NULL,             -- 5-field standard cron
     timezone        TEXT NOT NULL DEFAULT 'UTC',
     category        TEXT NOT NULL DEFAULT 'hitl', -- cloned goal category: hitl | hootl
@@ -811,7 +811,7 @@ CREATE TABLE IF NOT EXISTS agent_pin (
 CREATE TABLE IF NOT EXISTS connection (
     id         TEXT PRIMARY KEY,
     squad_id   TEXT NOT NULL,
-    domain_id  TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
     provider   TEXT NOT NULL DEFAULT 'github',                    -- github | gitcode
     repo       TEXT NOT NULL,                                     -- owner/repo
     events     TEXT NOT NULL DEFAULT 'issues,pull_request',
@@ -819,7 +819,7 @@ CREATE TABLE IF NOT EXISTS connection (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_connection_squad ON connection(squad_id);
-CREATE INDEX IF NOT EXISTS idx_connection_domain ON connection(domain_id);
+CREATE INDEX IF NOT EXISTS idx_connection_domain ON connection(project_id);
 
 -- project_squad: a squad working for a project. This is deliberately separate
 -- from connection: joining a project is a collaboration relation, while a
@@ -827,10 +827,10 @@ CREATE INDEX IF NOT EXISTS idx_connection_domain ON connection(domain_id);
 -- with no repo (scratch) can still have squads; a squad can serve many
 -- projects without any webhook.
 CREATE TABLE IF NOT EXISTS project_squad (
-    domain_id  TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
     squad_id   TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    PRIMARY KEY (domain_id, squad_id)
+    PRIMARY KEY (project_id, squad_id)
 );
 CREATE INDEX IF NOT EXISTS idx_project_squad_squad ON project_squad(squad_id);
 
@@ -1063,7 +1063,7 @@ CREATE INDEX IF NOT EXISTS idx_env_change_env ON env_change(env_id, started_at);
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS eval_suite (
     id            TEXT PRIMARY KEY,
-    domain_id     TEXT NOT NULL REFERENCES domain(id),
+    project_id     TEXT NOT NULL REFERENCES domain(id),
     -- Owning squad (Phase E follow-up): a suite follows the squad that owns
     -- the pinned workflow. Empty is reserved for legacy global workflows.
     squad_id      TEXT NOT NULL DEFAULT '',
@@ -1077,8 +1077,8 @@ CREATE TABLE IF NOT EXISTS eval_suite (
     created_at    TEXT NOT NULL,
     frozen_at     TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_suite_version ON eval_suite(domain_id, blueprint_id, version);
-CREATE INDEX IF NOT EXISTS idx_eval_suite_domain ON eval_suite(domain_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_suite_version ON eval_suite(project_id, blueprint_id, version);
+CREATE INDEX IF NOT EXISTS idx_eval_suite_domain ON eval_suite(project_id, created_at);
 
 -- eval_case: one probe. Attachments and tags are opaque JSON (the runner owns
 -- their meaning). smoke=1 marks the fast-elimination subset; holdout=1 marks
@@ -1167,11 +1167,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_round_no ON eval_round(suite_id, round
 -- unchecked constraints (design D8/A9).
 CREATE TABLE IF NOT EXISTS eval_constraint (
     id         TEXT PRIMARY KEY,
-    domain_id  TEXT NOT NULL REFERENCES domain(id),
+    project_id  TEXT NOT NULL REFERENCES domain(id),
     text       TEXT NOT NULL,
     check_ref  TEXT NOT NULL DEFAULT '',
     enforced   INTEGER NOT NULL DEFAULT 0,
     source     TEXT NOT NULL DEFAULT 'user',      -- user|system
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_eval_constraint_domain ON eval_constraint(domain_id);
+CREATE INDEX IF NOT EXISTS idx_eval_constraint_domain ON eval_constraint(project_id);

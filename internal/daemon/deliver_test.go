@@ -60,7 +60,7 @@ func TestDeliverMergeIdentityNoGlobalGitConfig(t *testing.T) {
 	remote := filepath.Join(work, "remote.git")
 	mustRunGit(t, "", "clone", "--bare", seed, remote)
 
-	domainID := "dom-deliver-identity"
+	projectID := "dom-deliver-identity"
 	goalID := "test-goal-0001"
 	// The bare clone mirrors all branches into refs/heads/*; deliver's
 	// ensureSharedRepo re-points remote.origin.fetch to refs/remotes/origin/*.
@@ -89,13 +89,13 @@ func TestDeliverMergeIdentityNoGlobalGitConfig(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx,
 		`INSERT INTO domain (id,type,name,git_url,default_branch,git_identity,git_credentials,created_at)
 		 VALUES (?,?,?,?,?,?,?,?)`,
-		domainID, "repo", "deliver-test", "file://"+remote, "main", "", "", ts); err != nil {
+		projectID, "repo", "deliver-test", "file://"+remote, "main", "", "", ts); err != nil {
 		t.Fatalf("insert domain: %v", err)
 	}
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at)
+		`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at)
 		 VALUES (?,?,?,?,?,?,?)`,
-		goalID, "deliver identity test", domainID, "agent", "dummy", "review", ts); err != nil {
+		goalID, "deliver identity test", projectID, "agent", "dummy", "review", ts); err != nil {
 		t.Fatalf("insert goal: %v", err)
 	}
 
@@ -162,7 +162,7 @@ func TestRecoverPendingDeliversMinAge(t *testing.T) {
 	const freshID, staleID = "goal-fresh-0001", "goal-stale-0001"
 	for _, goalID := range []string{freshID, staleID} {
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,created_at)
+			`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,created_at)
 			 VALUES (?,?,?,?,?,?,?)`,
 			goalID, "recover "+goalID, "dom-recover", "agent", "dummy", "review", ts); err != nil {
 			t.Fatalf("insert goal %s: %v", goalID, err)

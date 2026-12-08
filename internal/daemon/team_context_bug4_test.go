@@ -41,7 +41,7 @@ func TestOwnerContractTellsTheTruthAboutMaterialization(t *testing.T) {
 	insertGoal := func(id, pin string, withNode bool) {
 		t.Helper()
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO goal (id,title,domain_id,assignee_type,assignee_id,status,blueprint_version_id,created_at)
+			`INSERT INTO goal (id,title,project_id,assignee_type,assignee_id,status,blueprint_version_id,created_at)
 			 VALUES (?,?,?,'agent','a1','active',?,?)`, id, id, "d1", pin, ts); err != nil {
 			t.Fatal(err)
 		}

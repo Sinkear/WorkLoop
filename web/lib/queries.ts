@@ -187,7 +187,7 @@ export const qk = {
   hooks: ["hooks"] as const,
   hookRuns: (id: string) => ["hooks", id, "runs"] as const,
   goalHooks: (goalId: string) => ["hooks", "goal", goalId] as const,
-  domainHooks: (domainId: string) => ["hooks", "domain", domainId] as const,
+  domainHooks: (projectId: string) => ["hooks", "domain", projectId] as const,
   agents: ["agents"] as const,
   pinnedAgents: ["agents", "pinned"] as const,
   agentDeleteImpact: (id: string) => ["agents", id, "delete-impact"] as const,
@@ -199,9 +199,9 @@ export const qk = {
   goalSubGoals: (goalId: string) => ["goals", goalId, "sub-goals"] as const,
   goalWorkspace: (goalId: string, path: string) => ["goals", goalId, "workspace", path] as const,
   goalArtifacts: (goalId: string) => ["goals", goalId, "artifacts"] as const,
-  projectWorkspace: (domainId: string, path: string) => ["domains", domainId, "workspace", path] as const,
-  projectArtifacts: (domainId: string) => ["domains", domainId, "artifacts"] as const,
-  projectAssetVersions: (domainId: string) => ["domains", domainId, "asset-versions"] as const,
+  projectWorkspace: (projectId: string, path: string) => ["projects", projectId, "workspace", path] as const,
+  projectArtifacts: (projectId: string) => ["projects", projectId, "artifacts"] as const,
+  projectAssetVersions: (projectId: string) => ["projects", projectId, "asset-versions"] as const,
   goalChanges: (goalId: string) => ["goals", goalId, "changes"] as const,
   subGoalVerifications: (goalId: string, subGoalId: string) =>
     ["goals", goalId, "sub-goals", subGoalId, "verifications"] as const,
@@ -227,7 +227,7 @@ export const qk = {
   domain: (id: string) => ["domains", id] as const,
   domainWebhook: (id: string) => ["domainWebhook", id] as const,
   connections: ["connections"] as const,
-  projectSquads: (domainId: string) => ["project-squads", domainId] as const,
+  projectSquads: (projectId: string) => ["project-squads", projectId] as const,
   squadProjects: (squadId: string) => ["squad-projects", squadId] as const,
   connectionsBySquad: (squadId: string) => ["connections", { squad_id: squadId }] as const,
   connectionWebhook: (id: string) => ["connectionWebhook", id] as const,
@@ -237,7 +237,7 @@ export const qk = {
   rsiSessions: ["rsi", "sessions"] as const,
   rsiSession: (id: string) => ["rsi", "sessions", id] as const,
   rsiOverview: (days: number) => ["rsi", "overview", days] as const,
-  trainingLifecycle: (domainId: string, days: number) => ["training", "lifecycle", domainId, days] as const,
+  trainingLifecycle: (projectId: string, days: number) => ["training", "lifecycle", projectId, days] as const,
   taskUsage: (days: number) => ["usage", "tasks", days] as const,
   rsiRounds: (id: string) => ["rsi", "sessions", id, "rounds"] as const,
   workflowGoal: (goalId: string) => ["workflows", "goals", goalId] as const,
@@ -492,10 +492,10 @@ export function useUnbindGoalHook() {
     },
   });
 }
-export function useDomainHooks(domainId: string, enabled = true) {
+export function useDomainHooks(projectId: string, enabled = true) {
   return useQuery({
-    queryKey: qk.domainHooks(domainId),
-    queryFn: () => listDomainHooks(domainId),
+    queryKey: qk.domainHooks(projectId),
+    queryFn: () => listDomainHooks(projectId),
     enabled,
   });
 }
@@ -503,11 +503,11 @@ export function useBindDomainHook() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (vars: {
-      domainId: string;
+      projectId: string;
       body: { hook_id: string; event: import("./types").HookEvent; seq?: number; params?: Record<string, string> };
-    }) => bindDomainHook(vars.domainId, vars.body),
+    }) => bindDomainHook(vars.projectId, vars.body),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: qk.domainHooks(vars.domainId) });
+      qc.invalidateQueries({ queryKey: qk.domainHooks(vars.projectId) });
       qc.invalidateQueries({ queryKey: qk.hooks });
     },
   });
@@ -515,10 +515,10 @@ export function useBindDomainHook() {
 export function useUnbindDomainHook() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (vars: { domainId: string; bindingId: string }) =>
-      unbindDomainHook(vars.domainId, vars.bindingId),
+    mutationFn: (vars: { projectId: string; bindingId: string }) =>
+      unbindDomainHook(vars.projectId, vars.bindingId),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: qk.domainHooks(vars.domainId) });
+      qc.invalidateQueries({ queryKey: qk.domainHooks(vars.projectId) });
       qc.invalidateQueries({ queryKey: qk.hooks });
     },
   });
@@ -774,36 +774,36 @@ export function useGoalArtifacts(goalId: string) {
 
 // Project-level workspace: materials/ (pinned inputs), assets/ (promoted) and
 // the goal list. Only scratch projects expose it.
-export function useProjectWorkspace(domainId: string, path: string) {
+export function useProjectWorkspace(projectId: string, path: string) {
   return useQuery({
-    queryKey: qk.projectWorkspace(domainId, path),
-    queryFn: () => listProjectWorkspace(domainId, path),
+    queryKey: qk.projectWorkspace(projectId, path),
+    queryFn: () => listProjectWorkspace(projectId, path),
   });
 }
 
-export function useProjectArtifacts(domainId: string) {
+export function useProjectArtifacts(projectId: string) {
   return useQuery({
-    queryKey: qk.projectArtifacts(domainId),
-    queryFn: () => listProjectArtifacts(domainId),
+    queryKey: qk.projectArtifacts(projectId),
+    queryFn: () => listProjectArtifacts(projectId),
     refetchInterval: 10000,
   });
 }
 
-export function useProjectAssetVersions(domainId: string) {
+export function useProjectAssetVersions(projectId: string) {
   return useQuery({
-    queryKey: qk.projectAssetVersions(domainId),
-    queryFn: () => listProjectAssetVersions(domainId),
+    queryKey: qk.projectAssetVersions(projectId),
+    queryFn: () => listProjectAssetVersions(projectId),
   });
 }
 
-export function usePromoteProjectAsset(domainId: string) {
+export function usePromoteProjectAsset(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: { artifact_id: string; path: string; note?: string }) =>
-      promoteProjectAsset(domainId, body),
+      promoteProjectAsset(projectId, body),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.projectAssetVersions(domainId) });
-      qc.invalidateQueries({ queryKey: ["domains", domainId, "workspace"] });
+      qc.invalidateQueries({ queryKey: qk.projectAssetVersions(projectId) });
+      qc.invalidateQueries({ queryKey: ["projects", projectId, "workspace"] });
     },
   });
 }
@@ -1022,14 +1022,14 @@ export function useSetDomainWebhookSecret(id: string) {
 }
 // Patches only the four routing fields (skips the git-connectivity gate).
 // `id` is optional so a page that owns one domain can pass it at the hook
-// level; otherwise the per-call domainId is used for invalidation.
+// level; otherwise the per-call projectId is used for invalidation.
 export function usePatchDomainAssignees(id?: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ domainId, ...body }: { domainId: string } & Parameters<typeof patchDomainAssignees>[1]) =>
-      patchDomainAssignees(domainId, body),
+    mutationFn: ({ projectId, ...body }: { projectId: string } & Parameters<typeof patchDomainAssignees>[1]) =>
+      patchDomainAssignees(projectId, body),
     onSuccess: (_data, vars) => {
-      const did = id || vars.domainId;
+      const did = id || vars.projectId;
       qc.invalidateQueries({ queryKey: qk.domains });
       qc.invalidateQueries({ queryKey: qk.domain(did) });
       qc.invalidateQueries({ queryKey: qk.domainWebhook(did) });
@@ -1040,11 +1040,11 @@ export function usePatchDomainAssignees(id?: string) {
 // ── Connection hooks（仓库连接：每条连接独立 webhook + secret） ──
 // A squad-scoped key lives under the same ["connections"] prefix, so every
 // mutation invalidates both the global list and any open squad's filtered view.
-export function useProjectSquads(domainId: string) {
+export function useProjectSquads(projectId: string) {
   return useQuery({
-    queryKey: qk.projectSquads(domainId),
-    queryFn: () => listProjectSquads(domainId),
-    enabled: !!domainId,
+    queryKey: qk.projectSquads(projectId),
+    queryFn: () => listProjectSquads(projectId),
+    enabled: !!projectId,
   });
 }
 export function useSquadProjects(squadId?: string) {
@@ -1057,10 +1057,10 @@ export function useSquadProjects(squadId?: string) {
 export function useAddProjectSquad() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ domainId, squadId }: { domainId: string; squadId: string }) =>
-      addProjectSquad(domainId, squadId),
+    mutationFn: ({ projectId, squadId }: { projectId: string; squadId: string }) =>
+      addProjectSquad(projectId, squadId),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: qk.projectSquads(vars.domainId) });
+      qc.invalidateQueries({ queryKey: qk.projectSquads(vars.projectId) });
       qc.invalidateQueries({ queryKey: qk.domains });
     },
   });
@@ -1068,10 +1068,10 @@ export function useAddProjectSquad() {
 export function useRemoveProjectSquad() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ domainId, squadId }: { domainId: string; squadId: string }) =>
-      removeProjectSquad(domainId, squadId),
+    mutationFn: ({ projectId, squadId }: { projectId: string; squadId: string }) =>
+      removeProjectSquad(projectId, squadId),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: qk.projectSquads(vars.domainId) });
+      qc.invalidateQueries({ queryKey: qk.projectSquads(vars.projectId) });
       qc.invalidateQueries({ queryKey: qk.domains });
     },
   });
@@ -1085,7 +1085,7 @@ export function useConnections(squadId?: string) {
 export function useCreateConnection() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ squadId, ...body }: { squadId: string; domain_id: string; events?: string[]; secret?: string }) =>
+    mutationFn: ({ squadId, ...body }: { squadId: string; project_id: string; events?: string[]; secret?: string }) =>
       createSquadConnection(squadId, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.connections });
@@ -1522,10 +1522,10 @@ export function useSquadWorkflows(squadId: string, limit = 10) {
 // 只读查询；写操作（新草稿/改草稿/发布）走 mutation 后失效 blueprints 键。
 
 // 工作流列表（列表页）。
-export function useBlueprints(squadId?: string, domainId?: string) {
+export function useBlueprints(squadId?: string, projectId?: string) {
   return useQuery({
-    queryKey: [...qk.blueprints, { squadId: squadId ?? "", domainId: domainId ?? "" }],
-    queryFn: () => listBlueprints(squadId, domainId),
+    queryKey: [...qk.blueprints, { squadId: squadId ?? "", projectId: projectId ?? "" }],
+    queryFn: () => listBlueprints(squadId, projectId),
   });
 }
 
@@ -1738,10 +1738,10 @@ export function useBlueprintAB(blueprintId: string | null, goalA: string | null,
 }
 
 // ── Phase E 评测集：suite 是版本化的（冻结后不可改），因此 key 带 id。
-export function useEvalSuites(domainId?: string, squadId?: string, enabled = true) {
+export function useEvalSuites(projectId?: string, squadId?: string, enabled = true) {
   return useQuery({
-    queryKey: ["eval-suites", domainId ?? "", squadId ?? ""],
-    queryFn: () => listEvalSuites(domainId, squadId),
+    queryKey: ["eval-suites", projectId ?? "", squadId ?? ""],
+    queryFn: () => listEvalSuites(projectId, squadId),
     enabled,
   });
 }
@@ -1842,10 +1842,10 @@ export function useProposeEvalPatch() {
 
 
 // Loop 工作台 · 训练生命周期（评测集 → 任务 → 发现 → 采纳 → 下一轮）。
-export function useTrainingLifecycle(domainId = "", days = 90) {
+export function useTrainingLifecycle(projectId = "", days = 90) {
   return useQuery({
-    queryKey: qk.trainingLifecycle(domainId, days),
-    queryFn: () => getTrainingLifecycle({ domainId, days }),
+    queryKey: qk.trainingLifecycle(projectId, days),
+    queryFn: () => getTrainingLifecycle({ projectId, days }),
     refetchInterval: 30_000,
   });
 }

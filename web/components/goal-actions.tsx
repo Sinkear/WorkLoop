@@ -135,7 +135,7 @@ export function ReviewPanel({ goal }: { goal: Goal }) {
   const { data: domains } = useDomains();
   // A scratch domain has nothing to merge — approval closes the loop
   // directly (the deliverable is the project directory's contents).
-  const scratch = domains?.find((d) => d.id === goal.domain_id)?.type === "scratch";
+  const scratch = domains?.find((d) => d.id === goal.project_id)?.type === "scratch";
   // An authorization gate (goal authorize): approve = release to continue.
   const authorizePark = goal.review_request?.startsWith("authorize:") ?? false;
   const { data: runs } = useGoalRuns(goal.id);

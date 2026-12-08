@@ -97,7 +97,7 @@ func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (str
 	var domainName, domainType string
 	err := s.st.DB().QueryRowContext(ctx,
 		`SELECT COALESCE(d.name,''), COALESCE(d.type,'')
-		 FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).
+		 FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).
 		Scan(&domainName, &domainType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, ErrNotFound

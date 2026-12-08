@@ -122,13 +122,13 @@ func TestTemplateExportProjectSkipsTerminalAndHumanGoals(t *testing.T) {
 		{"g4", "human goal", "human", "", "active"},
 	} {
 		if _, err := st.DB().ExecContext(ctx,
-			`INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+			`INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,created_at) VALUES (?,?,?,?,?,?,?,?)`,
 			g.id, g.title, "", "d1", g.atype, g.aid, g.status, "now"); err != nil {
 			t.Fatalf("insert goal: %v", err)
 		}
 	}
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,domain_id,cron_expression,timezone,enabled,created_at)
+		`INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,project_id,cron_expression,timezone,enabled,created_at)
 		 VALUES ('s1','nightly','nightly title','','squad',?, 'd1','0 3 * * *','UTC',1,'now')`, sq.ID); err != nil {
 		t.Fatalf("insert schedule: %v", err)
 	}

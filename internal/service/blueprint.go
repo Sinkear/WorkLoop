@@ -234,7 +234,7 @@ var templateNodeRefRe = regexp.MustCompile(`\{\{\s*node\.([a-z][a-z0-9_]{0,63})\
 // goalTemplateFields is the V5 allowlist of {{goal.X}} interpolation fields.
 var goalTemplateFields = map[string]bool{
 	"id": true, "title": true, "description": true, "source_ref": true,
-	"category": true, "domain_id": true, "connection_id": true,
+	"category": true, "project_id": true, "connection_id": true,
 	"execution_mode": true, "created_by_type": true,
 }
 
@@ -1368,12 +1368,12 @@ func (s *BlueprintService) ListBySquad(ctx context.Context, squadID string) ([]B
 // gate nodes (V7), so the pick list must not OFFER one — the guarantee is the
 // validator, this is the experience layer that keeps a human from choosing an
 // option that will be rejected. Non-hootl projects see the unfiltered list.
-func (s *BlueprintService) ListBySquadForDomain(ctx context.Context, squadID, domainID string) ([]Blueprint, error) {
+func (s *BlueprintService) ListBySquadForDomain(ctx context.Context, squadID, projectID string) ([]Blueprint, error) {
 	out, err := s.ListBySquad(ctx, squadID)
-	if err != nil || domainID == "" || len(out) == 0 {
+	if err != nil || projectID == "" || len(out) == 0 {
 		return out, err
 	}
-	level, found, err := effectiveDomainLevel(ctx, s.st.DB(), domainID)
+	level, found, err := effectiveDomainLevel(ctx, s.st.DB(), projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1963,17 +1963,17 @@ func (s *GoalService) compileBlueprintTx(ctx context.Context, tx *sql.Tx, goalID
 	}
 
 	// Goal fields for condition evaluation + {{goal.*}} interpolation.
-	var title, description, sourceRef, category, domainID, connID, createdByType string
+	var title, description, sourceRef, category, projectID, connID, createdByType string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT title, COALESCE(description,''), COALESCE(source_ref,''), category, COALESCE(domain_id,''), COALESCE(connection_id,''), created_by_type FROM goal WHERE id=?`,
-		goalID).Scan(&title, &description, &sourceRef, &category, &domainID, &connID, &createdByType); err != nil {
+		`SELECT title, COALESCE(description,''), COALESCE(source_ref,''), category, COALESCE(project_id,''), COALESCE(connection_id,''), created_by_type FROM goal WHERE id=?`,
+		goalID).Scan(&title, &description, &sourceRef, &category, &projectID, &connID, &createdByType); err != nil {
 		return fmt.Errorf("load goal for compile: %w", err)
 	}
 	// V7 at the compile boundary (RSI-SCOPE-2026-12 D2): Activate re-checks
 	// the pin because the project's acceptance level may have changed to
 	// hootl AFTER the goal was created — a stale pin must not start an
 	// unattended run that parks on a human gate nobody is watching for.
-	if level, found, err := effectiveDomainLevel(ctx, tx, domainID); err != nil {
+	if level, found, err := effectiveDomainLevel(ctx, tx, projectID); err != nil {
 		return err
 	} else if found {
 		if problems := ValidateAgainstAcceptance(&g, level); len(problems) > 0 {
@@ -1982,7 +1982,7 @@ func (s *GoalService) compileBlueprintTx(ctx context.Context, tx *sql.Tx, goalID
 	}
 	goalFields := map[string]string{
 		"id": goalID, "title": title, "description": description, "source_ref": sourceRef,
-		"category": category, "domain_id": domainID, "connection_id": connID,
+		"category": category, "project_id": projectID, "connection_id": connID,
 		"execution_mode": "", "created_by_type": createdByType,
 	}
 	// The goal's own squad — the vocabulary a capability:<slug> resolves
@@ -3687,7 +3687,7 @@ type PendingGate struct {
 	GoalID        string           `json:"goal_id"`
 	GoalTitle     string           `json:"goal_title"`
 	GoalStatus    string           `json:"goal_status"`
-	DomainID      string           `json:"domain_id"`
+	ProjectID      string           `json:"project_id"`
 	NodeKey       string           `json:"node_key"`
 	Title         string           `json:"title"`
 	Prompt        string           `json:"prompt"`
@@ -3709,7 +3709,7 @@ type PendingGate struct {
 // (goal + spec + gate queries) once per goal.
 func (s *GoalService) ListPendingGates(ctx context.Context) ([]PendingGate, error) {
 	rows, err := s.st.DB().QueryContext(ctx, `
-		SELECT g.id, g.title, g.status, COALESCE(g.domain_id,''), COALESCE(g.blueprint_version_id,''),
+		SELECT g.id, g.title, g.status, COALESCE(g.project_id,''), COALESCE(g.blueprint_version_id,''),
 		       bn.node_key, COALESCE(bn.resolved_config,''), COALESCE(sg.description,''), COALESCE(bn.sub_goal_id,''),
 		       COALESCE(bv.content,'')
 		FROM blueprint_node bn
@@ -3731,9 +3731,9 @@ func (s *GoalService) ListPendingGates(ctx context.Context) ([]PendingGate, erro
 	specs := map[string]*specEntry{}
 	out := []PendingGate{}
 	for rows.Next() {
-		var gid, title, status, domainID, versionID string
+		var gid, title, status, projectID, versionID string
 		var key, cfg, prompt, subGoalID, content string
-		if err := rows.Scan(&gid, &title, &status, &domainID, &versionID, &key, &cfg, &prompt, &subGoalID, &content); err != nil {
+		if err := rows.Scan(&gid, &title, &status, &projectID, &versionID, &key, &cfg, &prompt, &subGoalID, &content); err != nil {
 			return nil, err
 		}
 		e := specs[versionID]
@@ -3768,7 +3768,7 @@ func (s *GoalService) ListPendingGates(ctx context.Context) ([]PendingGate, erro
 			continue // spec drifted — hide rather than guess
 		}
 		hg := PendingGate{
-			GoalID: gid, GoalTitle: title, GoalStatus: status, DomainID: domainID,
+			GoalID: gid, GoalTitle: title, GoalStatus: status, ProjectID: projectID,
 			NodeKey: key, Title: n.Title, Prompt: prompt, Actions: n.Gate.Actions, SubGoalID: subGoalID,
 		}
 		var c struct {
@@ -4672,11 +4672,11 @@ func emergentDraftName(sig string, domainName string, label string) string {
 // nameSig keys the draft NAME: exact L1 signature for a 固化 draft, the L0
 // skeleton signature for a 近似固化 draft (later near-miss triples dedup
 // into the same draft instead of piling up).
-func (s *BlueprintService) DraftFromGoalExecution(ctx context.Context, goalID, domainID, nameSig, label string) (*Blueprint, error) {
+func (s *BlueprintService) DraftFromGoalExecution(ctx context.Context, goalID, projectID, nameSig, label string) (*Blueprint, error) {
 	// Idempotency: same shape in the same domain → same name → skip on conflict.
 	var domainName string
-	if domainID != "" {
-		_ = s.st.DB().QueryRowContext(ctx, `SELECT name FROM domain WHERE id=?`, domainID).Scan(&domainName)
+	if projectID != "" {
+		_ = s.st.DB().QueryRowContext(ctx, `SELECT name FROM domain WHERE id=?`, projectID).Scan(&domainName)
 	}
 	name := emergentDraftName(nameSig, domainName, label)
 	// Emergent drafts are owned by the goal's squad. A single-agent goal has

@@ -64,6 +64,14 @@ func Open(path string) (*Store, error) {
 		db.SetMaxOpenConns(1)
 	}
 
+	// Historical DBs named every project foreign key domain_id. Rename them
+	// BEFORE schema.sql runs: the fresh schema creates indexes on project_id,
+	// and an old table still carrying domain_id would make those fail.
+	if err := migrateLegacyProjectColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate legacy project columns: %w", err)
+	}
+
 	if _, err := db.Exec(schemaSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
@@ -113,15 +121,14 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE domain ADD COLUMN materials TEXT NOT NULL DEFAULT ''`,
 		// Artifact snapshots are catalogued at the project (domain) level so a
 		// project can browse every goal's deliverables. The column is named
-		// project_id (not domain_id): UI vocabulary wins at this boundary.
-		// Fresh DBs get it from schema.sql; the copy tolerates an intermediate
-		// dev DB that briefly used domain_id.
+		// project_id: UI vocabulary wins at this boundary. Fresh DBs get it
+		// from schema.sql; older DBs are renamed by migrateLegacyProjectColumns.
 		`ALTER TABLE run_artifact ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_run_artifact_project ON run_artifact(project_id, created_at)`,
 		// Promoted project assets are project-scoped too (same rename rule).
 		`ALTER TABLE project_asset_version ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_project_asset_version_project ON project_asset_version(project_id, version)`,
-		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(domain_id, received_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(project_id, received_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_repo ON webhook_delivery(repo, received_at)`,
 		// Per-connection webhook routing: one delivery row can now name the
 		// connection it was routed to ('' = legacy /webhooks/{provider} path).
@@ -371,7 +378,7 @@ func Open(path string) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS infer_shape (
 		    id         TEXT PRIMARY KEY,
 		    goal_id    TEXT NOT NULL,
-		    domain_id  TEXT NOT NULL DEFAULT '',
+		    project_id  TEXT NOT NULL DEFAULT '',
 		    squad_id   TEXT NOT NULL DEFAULT '',
 		    signature  TEXT NOT NULL,
 		    skeleton   TEXT NOT NULL DEFAULT '',
@@ -379,7 +386,7 @@ func Open(path string) (*Store, error) {
 		    drafted    INTEGER NOT NULL DEFAULT 0,
 		    created_at TEXT NOT NULL
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_infer_shape_domain ON infer_shape(domain_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_infer_shape_domain ON infer_shape(project_id, created_at)`,
 		`ALTER TABLE infer_shape ADD COLUMN skeleton TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE infer_shape ADD COLUMN drafted INTEGER NOT NULL DEFAULT 0`,
 
@@ -433,18 +440,6 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
-	// A short-lived dev schema named these columns domain_id. Copy the value
-	// only when the old column exists (fresh DBs never have it), so the
-	// project vocabulary rename keeps existing snapshots.
-	if err := copyColumnIfPresent(db, "run_artifact", "domain_id", "project_id"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate run_artifact project_id: %w", err)
-	}
-	if err := copyColumnIfPresent(db, "project_asset_version", "domain_id", "project_id"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate project_asset_version project_id: %w", err)
-	}
-
 	if err := backfillEvalSuiteSquads(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("backfill eval suite squads: %w", err)
@@ -459,12 +454,12 @@ func Open(path string) (*Store, error) {
 // explicit "加入项目" survives later connection edits.
 func backfillProjectSquads(db *sql.DB) error {
 	stmts := []string{
-		`INSERT OR IGNORE INTO project_squad (domain_id, squad_id, created_at)
-		 SELECT domain_id, squad_id, created_at FROM connection WHERE squad_id != '' AND domain_id != ''`,
-		`INSERT OR IGNORE INTO project_squad (domain_id, squad_id, created_at)
+		`INSERT OR IGNORE INTO project_squad (project_id, squad_id, created_at)
+		 SELECT project_id, squad_id, created_at FROM connection WHERE squad_id != '' AND project_id != ''`,
+		`INSERT OR IGNORE INTO project_squad (project_id, squad_id, created_at)
 		 SELECT id, issue_assignee, created_at FROM domain
 		 WHERE issue_assignee != '' AND issue_assignee_type = 'squad'`,
-		`INSERT OR IGNORE INTO project_squad (domain_id, squad_id, created_at)
+		`INSERT OR IGNORE INTO project_squad (project_id, squad_id, created_at)
 		 SELECT id, pull_assignee, created_at FROM domain
 		 WHERE pull_assignee != '' AND pull_assignee_type = 'squad'`,
 	}
@@ -479,32 +474,59 @@ func backfillProjectSquads(db *sql.DB) error {
 // backfillEvalSuiteSquads binds pre-existing suites to the squad that owns
 // their pinned workflow. Empty legacy workflows keep squad_id=” and remain
 // readable, but new suites are created from a squad-owned workflow.
-// copyColumnIfPresent copies from->to only when BOTH columns exist. Used by
-// the domain_id→project_id vocabulary rename for intermediate dev DBs.
-func copyColumnIfPresent(db *sql.DB, table, from, to string) error {
+// legacyProjectTables are the tables whose project foreign key was named
+// domain_id before the vocabulary cleanup.
+var legacyProjectTables = []string{
+	"goal", "schedule", "run", "connection", "project_squad", "infer_shape",
+	"webhook_delivery", "eval_suite", "eval_constraint", "run_artifact",
+	"project_asset_version",
+}
+
+// migrateLegacyProjectColumns renames domain_id -> project_id on old DBs. A
+// fresh DB has no tables yet (no-op) and schema.sql creates project_id. If an
+// intermediate dev DB has BOTH columns, values are copied and the old column
+// is left untouched (harmless, unused) instead of depending on DROP COLUMN.
+func migrateLegacyProjectColumns(db *sql.DB) error {
+	for _, table := range legacyProjectTables {
+		cols, err := tableColumns(db, table)
+		if err != nil {
+			return err
+		}
+		if !cols["domain_id"] {
+			continue
+		}
+		if !cols["project_id"] {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` RENAME COLUMN domain_id TO project_id`); err != nil {
+				return fmt.Errorf("%s rename: %w", table, err)
+			}
+			continue
+		}
+		if _, err := db.Exec(`UPDATE ` + table + ` SET project_id=domain_id WHERE project_id=''`); err != nil {
+			return fmt.Errorf("%s copy: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// tableColumns returns the column names of one table (empty for a missing
+// table; PRAGMA simply yields no rows).
+func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
 	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	has := map[string]bool{}
+	out := map[string]bool{}
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, typ string
 		var dflt any
 		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			return err
+			return nil, err
 		}
-		has[name] = true
+		out[name] = true
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if !has[from] || !has[to] {
-		return nil
-	}
-	_, err = db.Exec(`UPDATE ` + table + ` SET ` + to + `=` + from + ` WHERE ` + to + `=''`)
-	return err
+	return out, rows.Err()
 }
 
 func backfillEvalSuiteSquads(db *sql.DB) error {

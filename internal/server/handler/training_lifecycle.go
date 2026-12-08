@@ -14,7 +14,7 @@ func (h *Handlers) trainingLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	out, err := h.RSI.Lifecycle(r.Context(), r.URL.Query().Get("domain_id"), days)
+	out, err := h.RSI.Lifecycle(r.Context(), r.URL.Query().Get("project_id"), days)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

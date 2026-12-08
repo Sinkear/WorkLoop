@@ -79,13 +79,13 @@ export function ProjectAccessTab({ project }: { project: Domain }) {
   )));
   const [saved, setSaved] = useState(false);
 
-  const domainConnections = (connections ?? []).filter((connection) => connection.domain_id === project.id);
+  const domainConnections = (connections ?? []).filter((connection) => connection.project_id === project.id);
   const selectedIssue = parsePick(issue);
   const selectedPull = parsePick(pull);
 
   const save = () => {
     const body = {
-      domainId: project.id,
+      projectId: project.id,
       issue_assignee: selectedIssue?.id ?? "",
       issue_assignee_type: selectedIssue?.type ?? "agent",
       pull_assignee: selectedPull?.id ?? "",
@@ -174,7 +174,7 @@ export function ProjectAccessTab({ project }: { project: Domain }) {
             <div className="text-sm text-ink-2">{project.issue_provider || "github"}</div>
           </div>
         </div>
-        <WebhookPanel domainId={project.id} provider={project.issue_provider || "github"} repo={project.issue_repo} />
+        <WebhookPanel projectId={project.id} provider={project.issue_provider || "github"} repo={project.issue_repo} />
       </SectionCard>
 
       <SectionCard title="派发范围" bodyClassName="p-4">

@@ -144,7 +144,7 @@ func (s *EvalService) AuthorCases(ctx context.Context, suiteID string, in CaseAu
 	// Authoring creates a probe inside the suite's project, just like a judging
 	// or proposing turn. Without this stamp the goal-backed invoker cannot
 	// choose a domain and fails before the agent ever sees the prompt.
-	ctx = WithEvalDomain(ctx, su.DomainID)
+	ctx = WithEvalDomain(ctx, su.ProjectID)
 	direction := strings.TrimSpace(in.Direction)
 	if direction == "" {
 		return nil, NewFieldRequiredError("direction")

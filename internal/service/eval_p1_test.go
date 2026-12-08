@@ -30,7 +30,7 @@ func TestAdmitCountsUnknownPointOnce(t *testing.T) {
 func TestRecordRunRetryRoundsAreDistinct(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	cases := addValidatedCases(t, es, su.ID, 5)
 	c := cases[0]
 	if _, err := es.FreezeSuite(ctx, su.ID); err != nil {
@@ -67,7 +67,7 @@ func evalRunWithRound(base EvalRun, roundNo int) EvalRun {
 func TestReusableRunSkipsErrorBaselineRows(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c := addValidatedCases(t, es, su.ID, 5)[0]
 	if _, err := es.FreezeSuite(ctx, su.ID); err != nil {
 		t.Fatalf("freeze: %v", err)
@@ -120,14 +120,14 @@ func TestLifecycleIsScopedByProject(t *testing.T) {
 	for _, row := range []struct{ goal, domain string }{
 		{"g-a", "d-a"}, {"g-b", "d-b"},
 	} {
-		mustExec(`INSERT INTO goal(id,title,status,domain_id,assignee_type,assignee_id,execution_mode,blueprint_version_id,created_at)
+		mustExec(`INSERT INTO goal(id,title,status,project_id,assignee_type,assignee_id,execution_mode,blueprint_version_id,created_at)
 		          VALUES(?,'round','done',?,'squad','squad','train',?,?)`,
 			row.goal, row.domain, "bpv-shared-"+row.domain[len(row.domain)-1:], now)
 	}
 	for _, row := range []struct{ suite, domain string }{
 		{"su-a", "d-a"}, {"su-b", "d-b"},
 	} {
-		mustExec(`INSERT INTO eval_suite(id,domain_id,squad_id,blueprint_id,blueprint_version_id,version,status,case_count,created_at,frozen_at)
+		mustExec(`INSERT INTO eval_suite(id,project_id,squad_id,blueprint_id,blueprint_version_id,version,status,case_count,created_at,frozen_at)
 		          VALUES(?,?,'squad','bp-shared',?,1,'frozen',5,?,?)`,
 			row.suite, row.domain, "bpv-shared-"+row.domain[len(row.domain)-1:], now, now)
 		mustExec(`INSERT INTO eval_round(suite_id,suite_version,round_no,patch_status,p_value,created_at)
@@ -151,13 +151,13 @@ func TestLifecycleIsScopedByProject(t *testing.T) {
 func TestFreezeAndSmokeReservePairedCases(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "base"})
 	addValidatedCases(t, es, su.ID, 4)
 	if _, err := es.FreezeSuite(ctx, su.ID); err == nil || !strings.Contains(err.Error(), "at least 5") {
 		t.Fatalf("4-case suite must not freeze, got %v", err)
 	}
 
-	su2, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "base"})
+	su2, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "base"})
 	addValidatedCases(t, es, su2.ID, 5)
 	frozen, err := es.FreezeSuite(ctx, su2.ID)
 	if err != nil {
@@ -180,18 +180,18 @@ func TestConstraintCheckRefIsClosedGrammar(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
 	for _, ref := range []string{"rule:nope", "make check-deps"} {
-		if _, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "rule", CheckRef: ref}); err == nil {
+		if _, err := es.AddConstraint(ctx, Constraint{ProjectID: dom, Text: "rule", CheckRef: ref}); err == nil {
 			t.Fatalf("invalid check_ref %q must be rejected", ref)
 		}
 	}
-	valid, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "rule", CheckRef: "rule:contains=go.sum"})
+	valid, err := es.AddConstraint(ctx, Constraint{ProjectID: dom, Text: "rule", CheckRef: "rule:contains=go.sum"})
 	if err != nil {
 		t.Fatalf("valid check_ref rejected: %v", err)
 	}
 	if _, err := es.SetConstraintEnforced(ctx, valid.ID, true); err != nil {
 		t.Fatalf("enable valid constraint: %v", err)
 	}
-	malformed, err := es.AddConstraint(ctx, Constraint{DomainID: dom, Text: "legacy", CheckRef: "rule:contains=ok", Enforced: true})
+	malformed, err := es.AddConstraint(ctx, Constraint{ProjectID: dom, Text: "legacy", CheckRef: "rule:contains=ok", Enforced: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestConstraintCheckRefIsClosedGrammar(t *testing.T) {
 func TestAuthorCasesRejectsSuiteFrozenDuringGeneration(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	invoker := &blockedProposer{reply: authorBatchJSON(authoredCaseJSON("late", "rule:nonempty")), domain: make(chan string, 1), release: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
@@ -248,13 +248,13 @@ func TestReservedSourceRefRequiresInternalContext(t *testing.T) {
 	agent := seedAgent(t, st, "source-guard")
 	dom := seedLevelDomain(t, st, "source-guard", AcceptanceHITL)
 	if _, err := gs.Create(ctx, Goal{
-		Title: "ordinary", DomainID: dom, AssigneeType: "agent", AssigneeID: agent,
+		Title: "ordinary", ProjectID: dom, AssigneeType: "agent", AssigneeID: agent,
 		SourceRef: "rsi:training:fake",
 	}); err == nil || !strings.Contains(err.Error(), "reserved") {
 		t.Fatalf("ordinary create must reject reserved source ref, got %v", err)
 	}
 	if _, err := gs.Create(ctx, Goal{
-		Title: "probe", DomainID: dom, AssigneeType: "agent", AssigneeID: agent,
+		Title: "probe", ProjectID: dom, AssigneeType: "agent", AssigneeID: agent,
 		SourceRef: "rsi:training:fake", ExecutionContext: GoalExecutionContextProbe,
 	}); err != nil {
 		t.Fatalf("probe create must allow reserved source ref: %v", err)
@@ -264,7 +264,7 @@ func TestReservedSourceRefRequiresInternalContext(t *testing.T) {
 func TestValidateCaseRequiresMandatoryDegradedFailure(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c, err := es.AddCase(ctx, su.ID, sampleCase("discriminating", true))
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +318,7 @@ func (b *blockingExecutor) JudgeCase(context.Context, CaseInput, string, []EvalP
 func TestValidateCaseCannotWriteIntoFrozenSuite(t *testing.T) {
 	es, dom := evalCluster(t)
 	ctx := context.Background()
-	su, _ := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: "bv-test"})
+	su, _ := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: "bv-test"})
 	c, err := es.AddCase(ctx, su.ID, sampleCase("blocking", true))
 	if err != nil {
 		t.Fatal(err)

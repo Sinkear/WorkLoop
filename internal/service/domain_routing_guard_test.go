@@ -13,20 +13,20 @@ import (
 // page that could remove it is gone).
 func TestDomainDeleteCleansProjectLinks(t *testing.T) {
 	ctx := context.Background()
-	conn, ds, domainID, squadID := connectionFixture(t)
-	if _, err := conn.Create(ctx, CreateConnectionInput{SquadID: squadID, DomainID: domainID}); err != nil {
+	conn, ds, projectID, squadID := connectionFixture(t)
+	if _, err := conn.Create(ctx, CreateConnectionInput{SquadID: squadID, ProjectID: projectID}); err != nil {
 		t.Fatalf("create connection: %v", err)
 	}
 
-	if err := ds.Delete(ctx, domainID); err != nil {
+	if err := ds.Delete(ctx, projectID); err != nil {
 		t.Fatalf("delete project: %v", err)
 	}
 	for _, q := range []string{
-		`SELECT COUNT(*) FROM project_squad WHERE domain_id=?`,
-		`SELECT COUNT(*) FROM connection WHERE domain_id=?`,
+		`SELECT COUNT(*) FROM project_squad WHERE project_id=?`,
+		`SELECT COUNT(*) FROM connection WHERE project_id=?`,
 	} {
 		var n int
-		if err := conn.st.DB().QueryRowContext(ctx, q, domainID).Scan(&n); err != nil {
+		if err := conn.st.DB().QueryRowContext(ctx, q, projectID).Scan(&n); err != nil {
 			t.Fatalf("count %q: %v", q, err)
 		}
 		if n != 0 {

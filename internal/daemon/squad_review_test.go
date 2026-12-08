@@ -76,7 +76,7 @@ func squadWithReviewer(t *testing.T, d *Daemon, st *store.Store, gs *service.Goa
 	}
 	g, err := gs.Create(ctx, service.Goal{
 		Title: "work", Description: "do the thing",
-		DomainID: dom.ID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active",
+		ProjectID: dom.ID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active",
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -198,7 +198,7 @@ func TestStopQueuedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := gs.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: leaderID, Status: "active", DomainID: dom.ID})
+	g, err := gs.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: leaderID, Status: "active", ProjectID: dom.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

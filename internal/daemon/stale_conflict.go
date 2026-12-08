@@ -26,10 +26,10 @@ type staleConflictResolver struct {
 // result (scratch domain, missing repo, no conflict changes, git error) means
 // "nothing to clear"; the caller proceeds without cleanup.
 func (r *staleConflictResolver) StaleConflictChanges(ctx context.Context, goalID string) ([]string, error) {
-	var domainID, defaultBranch, domainType string
+	var projectID, defaultBranch, domainType string
 	err := r.st.DB().QueryRowContext(ctx,
-		`SELECT d.id, d.default_branch, COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`,
-		goalID).Scan(&domainID, &defaultBranch, &domainType)
+		`SELECT d.id, d.default_branch, COALESCE(d.type,'') FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`,
+		goalID).Scan(&projectID, &defaultBranch, &domainType)
 	if err == sql.ErrNoRows {
 		return nil, nil // goal vanished — nothing to resolve
 	}
@@ -40,7 +40,7 @@ func (r *staleConflictResolver) StaleConflictChanges(ctx context.Context, goalID
 	if domainType == "scratch" {
 		return nil, nil
 	}
-	repo := domainRepoPath(domainID)
+	repo := domainRepoPath(projectID)
 	if _, err := os.Stat(repo); err != nil {
 		return nil, nil // repo not on disk — nothing to resolve
 	}

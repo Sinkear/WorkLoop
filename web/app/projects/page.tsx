@@ -207,8 +207,8 @@ function ProjectsInner() {
         ) : (
           <div className="divide-y divide-line">
             {list.map((d) => {
-              const goalCount = (goals ?? []).filter((g) => g.domain_id === d.id).length;
-              const scheduleCount = (schedules ?? []).filter((s) => s.domain_id === d.id).length;
+              const goalCount = (goals ?? []).filter((g) => g.project_id === d.id).length;
+              const scheduleCount = (schedules ?? []).filter((s) => s.project_id === d.id).length;
               return (
                 <ProjectRow
                   key={d.id}

@@ -577,7 +577,7 @@ npm run build &amp;&amp; npm start        # 默认 127.0.0.1:47814</code></pre>
   <thead><tr><th>路径</th><th>内容</th><th>升级必须保留</th></tr></thead>
   <tbody>
     <tr><td><code>$WORKLOOP_HOME/workloop.db</code>（+ <code>-wal</code>/<code>-shm</code>）</td><td>51 张表：域、goal、run、协作、调度、蓝图、RSI、评测、设置。</td><td><span class="pill p-ok">必须</span></td></tr>
-    <tr><td><code>runs/repos/&lt;domainID&gt;/</code></td><td>每域的共享 bare 仓（机器推送的 <code>workloop/*</code> 分支在此汇合）。</td><td><span class="pill p-ok">必须</span></td></tr>
+    <tr><td><code>runs/repos/&lt;projectID&gt;/</code></td><td>每域的共享 bare 仓（机器推送的 <code>workloop/*</code> 分支在此汇合）。</td><td><span class="pill p-ok">必须</span></td></tr>
     <tr><td><code>runs/scratch/&lt;domain&gt;/goals/&lt;goalID&gt;/</code></td><td>scratch 项目的产物目录（不依赖 git）。</td><td><span class="pill p-ok">必须</span></td></tr>
     <tr><td><code>runs/skills/&lt;skillID&gt;/</code></td><td>技能包与解压内容。</td><td><span class="pill p-ok">必须</span></td></tr>
     <tr><td><code>agents.yaml</code>、<code>digest/</code></td><td>机器侧 CLI 清单；日报摘要缓存。</td><td><span class="pill p-wait">建议</span></td></tr>
@@ -661,7 +661,7 @@ npm run build &amp;&amp; npm start        # 默认 127.0.0.1:47814</code></pre>
 
 <p><b>对话式创建</b>：选择类型并说一句话，管家（steward）通过 <code>workloop create</code> 落库；没有在线机器时同一页可退回手动表单。会话状态放在模块级 store，切页不丢现场。<b>聊天工作台</b>可 @ 多个智能体共享上下文；未 @ 时由管家回应。</p>
 
-<p><b>RSI / 训练</b>：<code>/training</code> 以<b>工作流</b>为粒度成卡，而不是按单次任务平铺。每张卡先展示该工作流全部评测集版本（不受时间窗限制），再按 7/30/90/365 天展示轮次；每轮使用同一条五步流水线「评测集 → 发起任务 → 迭代发现 → 采纳 → 下一轮」，各步可直达任务、会话、提案或评测集。执行进度不再在每轮里重复一张同形卡，而是集中到<b>消息中心</b>的「训练进度」看板：所有正在执行、等待分析、分析中的训练轮次按工作流节点验收数显示进度条，并可直达对应会话。只有评测集、尚未训练的工作流也会成卡。从卡片新建训练任务时，表单先检查该<b>小队 + 工作流 + 执行项目</b>是否已有冻结评测集；没有就阻止发起并深链到评测集页，草稿只提示先冻结。每轮创建时选择一个<b>当前迭代轮次方向</b>（均衡 / 省 Token / 省工具 / 提速度 / 提通过率 / 执行效果）；它属于轮次而不是评测集，执行器、判读器与提案器自动继承，分析时对应 finding 优先、确定性提案也先尝试这些方向，但不放宽 mandatory 与质量门。<code>/training/eval</code> 支持人给方向、agent 生成整批用例草稿（复用提案者身份，严格 JSON，整批失败不落库）；出题只看开发者方向，不读取轮次方向。生成后仍需逐条双向校验与人工冻结；冻结会把用例和评分点锁成可复现基线。冻结后同题配对，<code>/training/eval?domain_id=…&amp;suite=…</code> 可深链到具体版本，<code>/training/{id}</code> 看单次会话、发现与轮次；没有独立的 <code>/rsi</code> 页面。<b>设置</b>：平台参数不在全局设置页，而在 IM / 项目等对应页面；<code>/settings</code> 只管浏览器主题（Studio Paper / Terminal Studio）与本机缓存。</p>
+<p><b>RSI / 训练</b>：<code>/training</code> 以<b>工作流</b>为粒度成卡，而不是按单次任务平铺。每张卡先展示该工作流全部评测集版本（不受时间窗限制），再按 7/30/90/365 天展示轮次；每轮使用同一条五步流水线「评测集 → 发起任务 → 迭代发现 → 采纳 → 下一轮」，各步可直达任务、会话、提案或评测集。执行进度不再在每轮里重复一张同形卡，而是集中到<b>消息中心</b>的「训练进度」看板：所有正在执行、等待分析、分析中的训练轮次按工作流节点验收数显示进度条，并可直达对应会话。只有评测集、尚未训练的工作流也会成卡。从卡片新建训练任务时，表单先检查该<b>小队 + 工作流 + 执行项目</b>是否已有冻结评测集；没有就阻止发起并深链到评测集页，草稿只提示先冻结。每轮创建时选择一个<b>当前迭代轮次方向</b>（均衡 / 省 Token / 省工具 / 提速度 / 提通过率 / 执行效果）；它属于轮次而不是评测集，执行器、判读器与提案器自动继承，分析时对应 finding 优先、确定性提案也先尝试这些方向，但不放宽 mandatory 与质量门。<code>/training/eval</code> 支持人给方向、agent 生成整批用例草稿（复用提案者身份，严格 JSON，整批失败不落库）；出题只看开发者方向，不读取轮次方向。生成后仍需逐条双向校验与人工冻结；冻结会把用例和评分点锁成可复现基线。冻结后同题配对，<code>/training/eval?project_id=…&amp;suite=…</code> 可深链到具体版本，<code>/training/{id}</code> 看单次会话、发现与轮次；没有独立的 <code>/rsi</code> 页面。<b>设置</b>：平台参数不在全局设置页，而在 IM / 项目等对应页面；<code>/settings</code> 只管浏览器主题（Studio Paper / Terminal Studio）与本机缓存。</p>
 
 <div class="callout">
   <span class="t">实时性与边界</span>
@@ -815,14 +815,14 @@ npm run build &amp;&amp; npm start        # 默认 127.0.0.1:47814</code></pre>
 <table>
   <thead><tr><th>层</th><th>回答的问题</th><th>结构化载体</th><th>与其它层的连接</th></tr></thead>
   <tbody>
-    <tr><td><b>项目（domain）</b></td><td>任务属于哪条业务线、按什么策略验收</td><td>domain 表 + 验收级别（hitl / hootl）</td><td>goal.domain_id；评测集主归属在 <code>eval_suite.squad_id</code>，<code>domain_id</code> 只决定用例在哪套代码与验收环境下执行</td></tr>
+    <tr><td><b>项目（domain）</b></td><td>任务属于哪条业务线、按什么策略验收</td><td>domain 表 + 验收级别（hitl / hootl）</td><td>goal.project_id；评测集主归属在 <code>eval_suite.squad_id</code>，<code>project_id</code> 只决定用例在哪套代码与验收环境下执行</td></tr>
     <tr><td><b>小队（squad）</b></td><td>有哪些岗位、谁能干什么活</td><td>squad_role 注册表（角色词+岗位说明书）+ 成员名册</td><td>蓝本节点写 <code>capability:角色词</code> 引用它；goal.assignee_type='squad'</td></tr>
     <tr><td><b>蓝本（blueprint）</b></td><td>按什么顺序、什么分支、什么人工卡点去执行</td><td>blueprint_version（JSON 规范图，版本不可变）</td><td>goal.blueprint_version_id 钉住某个已发布版本</td></tr>
   </tbody>
 </table>
 <div class="callout">
   <span class="t">为什么蓝本不绑项目</span>
-  「修复流程」可以跨项目复用——蓝本刻意只引用<b>能力</b>（capability），不引用<b>归属</b>（domain）。绑定发生在 goal 上：一个 goal 同时声明「属于哪个项目（domain_id）」和「按哪个蓝本跑（blueprint_version_id）」。
+  「修复流程」可以跨项目复用——蓝本刻意只引用<b>能力</b>（capability），不引用<b>归属</b>（domain）。绑定发生在 goal 上：一个 goal 同时声明「属于哪个项目（project_id）」和「按哪个蓝本跑（blueprint_version_id）」。
 </div>
 
 <h3>14.2 双簿记：菜谱与做菜日志永不合并</h3>
@@ -1079,7 +1079,7 @@ npm run build &amp;&amp; npm start        # 默认 127.0.0.1:47814</code></pre>
 <table>
   <thead><tr><th style="width:20%">字段</th><th style="width:44%">写什么</th><th>闭环里的作用</th></tr></thead>
   <tbody>
-    <tr><td><code>domain_id</code></td><td>项目（repo 或 scratch 工作区）</td><td>决定验收级别、评测集归属、基线样本域</td></tr>
+    <tr><td><code>project_id</code></td><td>项目（repo 或 scratch 工作区）</td><td>决定验收级别、评测集归属、基线样本域</td></tr>
     <tr><td><code>assignee_type/id</code></td><td><code>agent</code> 或 <code>squad</code>；squad 的 leader 成为 owner</td><td>决定谁接 owner run、capability 从哪个小队词表解析</td></tr>
     <tr><td><code>blueprint_version_id</code></td><td>可选；只能钉 <code>published</code> 版本</td><td>钉了＝按图施工；不钉＝<code>infer</code> 自由拆解，没有规范权威</td></tr>
     <tr><td><code>execution_mode</code></td><td><code>infer</code>（默认，零采集）或 <code>train</code></td><td><b>只有 train 才冻结执行图并进入 RSI</b></td></tr>
@@ -1315,7 +1315,7 @@ npm run build &amp;&amp; npm start        # 默认 127.0.0.1:47814</code></pre>
 <table>
   <thead><tr><th style="width:20%">对象</th><th style="width:40%">内容</th><th>关键约束</th></tr></thead>
   <tbody>
-    <tr><td><code>eval_suite</code></td><td>一支小队下、钉住该队某蓝图版本的一组题；<code>squad_id</code> 派生自钉住的工作流，<code>domain_id</code> 只决定执行项目；有 <code>version</code>、<code>status</code>（draft/frozen/retired）、<code>content_hash</code></td><td>只有 <code>frozen</code> 能被训练引用；内容完全相同的新套件会被拒（「byte-identical … reuse that version」），否则历史分数不可比</td></tr>
+    <tr><td><code>eval_suite</code></td><td>一支小队下、钉住该队某蓝图版本的一组题；<code>squad_id</code> 派生自钉住的工作流，<code>project_id</code> 只决定执行项目；有 <code>version</code>、<code>status</code>（draft/frozen/retired）、<code>content_hash</code></td><td>只有 <code>frozen</code> 能被训练引用；内容完全相同的新套件会被拒（「byte-identical … reuse that version」），否则历史分数不可比</td></tr>
     <tr><td><code>eval_case</code></td><td>一道题：title、prompt、附件、领域标签、<code>smoke</code>、<code>holdout</code></td><td>必须先过双向校验才是 <code>validated</code>；<code>rejected</code> 保留原因但不进冻结集</td></tr>
     <tr><td><code>eval_point</code></td><td>评分点：<code>kind</code>＝functional／constraint／efficiency；<code>text</code>；<code>mandatory</code>；<code>check_kind</code>＝rule／judge／both；<code>check_ref</code>；<code>evidence_hint</code></td><td>至少一个 <b>mandatory functional</b> 点，否则冻结被拒（否则准入会默认全过）</td></tr>
     <tr><td><code>eval_run</code></td><td>一次执行证据：suite/case/version/phase(smoke|full)/repeat/seed/status/cost/result/judge</td><td>同一 (suite, case, version, phase=full) 的基线结果可复用，省预算</td></tr>
@@ -1743,7 +1743,7 @@ patches：
   <thead><tr><th style="width:15%">词</th><th style="width:40%">是什么</th><th>关键约束 / 字段</th></tr></thead>
   <tbody>
     <tr><td><b>项目 domain</b></td><td>验收与归属的容器：一个 repo（或 scratch 工作区）＋ 一个验收级别</td><td><code>acceptance_level</code> ∈ 空 | <code>hitl</code> | <code>hootl</code>；<code>git_url</code>/<code>default_branch</code> 仅 repo 型；<b>没有</b>「自然语言验收策略→verify 命令」的编译器（该子系统已退役）</td></tr>
-    <tr><td><b>小队 squad</b></td><td>执行者的路由组：1 个 leader ＋ N 个成员（agent 或 human）＋ 一张角色词汇表</td><td>schema 里<b>没有 domain_id</b>：小队不绑定项目；<code>squad_role.name</code> 是 capability slug（<code>^[a-z][a-z0-9_-]*$</code>），保留字 <code>reviewer</code>/<code>member</code></td></tr>
+    <tr><td><b>小队 squad</b></td><td>执行者的路由组：1 个 leader ＋ N 个成员（agent 或 human）＋ 一张角色词汇表</td><td>schema 里<b>没有 project_id</b>：小队不绑定项目；<code>squad_role.name</code> 是 capability slug（<code>^[a-z][a-z0-9_-]*$</code>），保留字 <code>reviewer</code>/<code>member</code></td></tr>
     <tr><td><b>蓝本 blueprint</b></td><td>可复用的工作流规格（JSON 图），全局唯一名，可被任意多项目/小队经各自的 goal 复用</td><td>schema 里<b>没有</b> domain/squad 列；对执行者的耦合只体现在 spec 节点的 <code>assignee</code> 上</td></tr>
     <tr><td><b>蓝本版本 blueprint_version</b></td><td>不可变的规格快照；<code>draft</code> 可编辑，<code>published</code> 是权威、不可改</td><td><code>UNIQUE(blueprint_id, version)</code>；<code>content_hash = sha256(content)</code> 用于编译期防漂移；只有 published 能被 goal 钉</td></tr>
     <tr><td><b>规格节点 spec node</b></td><td>蓝本 JSON <code>nodes[]</code> 里的一项：<code>{id,type,title,...}</code></td><td>type ∈ <code>task</code> | <code>condition</code> | <code>router</code> | <code>gate</code> | <code>spawn</code> | <code>end</code>；id 匹配 <code>^[a-z][a-z0-9_]{0,63}$</code>；最多 64 节点</td></tr>
@@ -1935,7 +1935,7 @@ lane_count = 1 → lane_imbalance = 1.00（永远不触发）</code></pre>
 <table>
   <thead><tr><th style="width:22%">词</th><th>定义与口径</th></tr></thead>
   <tbody>
-    <tr><td><b>eval_suite</b></td><td>冻结的题库：<code>domain_id</code> + 钉住的 <code>blueprint_version_id</code> + <code>version</code> + <code>status(draft|frozen|retired)</code> + <code>content_hash</code>。只有 frozen 能被训练引用；同内容重复冻结被拒，历史分数才可比。</td></tr>
+    <tr><td><b>eval_suite</b></td><td>冻结的题库：<code>project_id</code> + 钉住的 <code>blueprint_version_id</code> + <code>version</code> + <code>status(draft|frozen|retired)</code> + <code>content_hash</code>。只有 frozen 能被训练引用；同内容重复冻结被拒，历史分数才可比。</td></tr>
     <tr><td><b>eval_case</b></td><td>一道题：prompt、附件、领域标签、<code>smoke</code>、<code>holdout</code>、<code>status(draft|validated|rejected)</code>、<code>validation_json</code>。双向校验：参考实现必须全 mandatory 通过，降级变体（<code>Degraded=true</code>）至少一题 fail，否则拒绝。</td></tr>
     <tr><td><b>eval_point</b></td><td>评分点：<code>kind(functional|constraint|efficiency)</code>、mandatory、<code>check_kind(rule|judge|both)</code>、<code>check_ref</code>、<code>evidence_hint</code>。评分点全文对执行者隐藏（A7 用类型系统保证）。</td></tr>
     <tr><td><b>check_ref</b></td><td>规则 DSL：<code>rule:nonempty</code> / <code>rule:contains=&lt;text&gt;</code> / <code>rule:absent=&lt;text&gt;</code> / <code>rule:regex=&lt;pattern&gt;</code>（RE2）。写入评分点时解析，解析失败直接拒；规则结论压过 judge。</td></tr>

@@ -30,7 +30,7 @@ type RsiSession struct {
 	ID             string  `json:"id"`
 	GoalID         string  `json:"goal_id"`
 	GoalTitle      string  `json:"goal_title"`
-	DomainID       string  `json:"domain_id"`
+	ProjectID       string  `json:"project_id"`
 	Status         string  `json:"status"` // waiting|analyzing|ready|failed|skipped
 	ContentCapture string  `json:"content_capture"`
 	SampleRate     float64 `json:"sample_rate"`
@@ -312,7 +312,7 @@ const (
 	workflowVersionSnapshotSQL = `COALESCE(NULLIF(ts.blueprint_version_id,''),COALESCE(g.blueprint_version_id,''))`
 )
 
-const sessionColumns = `ts.id,ts.goal_id,g.title,COALESCE(g.domain_id,''),ts.status,ts.content_capture,ts.sample_rate,ts.budget_usd,
+const sessionColumns = `ts.id,ts.goal_id,g.title,COALESCE(g.project_id,''),ts.status,ts.content_capture,ts.sample_rate,ts.budget_usd,
 	` + squadSnapshotSQL + `,
 	COALESCE((SELECT sq.name FROM squad sq WHERE sq.id=` + squadSnapshotSQL + `),''),
 	` + workflowSnapshotSQL + `,
@@ -332,7 +332,7 @@ const sessionFrom = `FROM training_session ts
 
 func scanSession(sc func(...any) error) (*RsiSession, error) {
 	var x RsiSession
-	if err := sc(&x.ID, &x.GoalID, &x.GoalTitle, &x.DomainID, &x.Status, &x.ContentCapture, &x.SampleRate, &x.BudgetUSD,
+	if err := sc(&x.ID, &x.GoalID, &x.GoalTitle, &x.ProjectID, &x.Status, &x.ContentCapture, &x.SampleRate, &x.BudgetUSD,
 		&x.SquadID, &x.SquadName, &x.BlueprintID, &x.BlueprintName, &x.BlueprintVersion, &x.WorkflowVersionID,
 		&x.NodeCount, &x.CriticalPathMS, &x.ParallelSpeedup,
 		&x.Error, &x.StartedAt, &x.SealedAt, &x.FinishedAt, &x.FindingCount); err != nil {
@@ -833,10 +833,10 @@ func executionShapeSignature(wf *WorkflowGraph) string {
 // and on the 3rd consecutive equal signature in the same domain asks the
 // blueprint service to auto-draft a v1 (idempotent by name, never published).
 func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error {
-	var status, bpVersion, domainID, assigneeType, assigneeID string
+	var status, bpVersion, projectID, assigneeType, assigneeID string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT status, COALESCE(blueprint_version_id,''), COALESCE(domain_id,''), assignee_type, COALESCE(assignee_id,'') FROM goal WHERE id=?`, goalID).
-		Scan(&status, &bpVersion, &domainID, &assigneeType, &assigneeID); err != nil {
+		`SELECT status, COALESCE(blueprint_version_id,''), COALESCE(project_id,''), assignee_type, COALESCE(assignee_id,'') FROM goal WHERE id=?`, goalID).
+		Scan(&status, &bpVersion, &projectID, &assigneeType, &assigneeID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -859,8 +859,8 @@ func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error 
 		squadID = assigneeID
 	}
 	if _, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO infer_shape (id,goal_id,domain_id,squad_id,signature,skeleton,node_count,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		newID(), goalID, domainID, squadID, sig, skel, len(wf.Nodes), now()); err != nil {
+		`INSERT INTO infer_shape (id,goal_id,project_id,squad_id,signature,skeleton,node_count,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		newID(), goalID, projectID, squadID, sig, skel, len(wf.Nodes), now()); err != nil {
 		return fmt.Errorf("insert infer shape: %w", err)
 	}
 	// 3-consecutive check in the same domain (Q4 定稿: 阈值 3; §14.1 layering):
@@ -873,8 +873,8 @@ func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error 
 	// domain lens (but never auto-draft — no owner).
 	rows, err := s.st.DB().QueryContext(ctx,
 		`SELECT signature, skeleton FROM infer_shape
-		 WHERE domain_id=? AND (?='' OR squad_id=?) ORDER BY created_at DESC LIMIT 3`,
-		domainID, squadID, squadID)
+		 WHERE project_id=? AND (?='' OR squad_id=?) ORDER BY created_at DESC LIMIT 3`,
+		projectID, squadID, squadID)
 	if err != nil {
 		return fmt.Errorf("load recent shapes: %w", err)
 	}
@@ -909,12 +909,12 @@ func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error 
 	if cap := s.autoRoundsCap(ctx); cap >= 0 {
 		var drafted int
 		if err := s.st.DB().QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM infer_shape WHERE domain_id=? AND drafted=1`, domainID).Scan(&drafted); err != nil {
+			`SELECT COUNT(*) FROM infer_shape WHERE project_id=? AND drafted=1`, projectID).Scan(&drafted); err != nil {
 			return fmt.Errorf("count drafted shapes: %w", err)
 		}
 		if drafted >= cap {
 			logging.Infof("rsi: auto-iteration cap %d reached for domain %s — emergent draft skipped (rsi.max_auto_rounds)",
-				cap, shortID(domainID))
+				cap, shortID(projectID))
 			return nil
 		}
 	}
@@ -923,11 +923,11 @@ func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error 
 	if approx {
 		label = "近似固化"
 		nameSig = skel
-		logging.Infof("rsi: 3 consecutive isomorphic WORK SKELETONS (L0) in domain %s — details differ — drafting approximate blueprint", shortID(domainID))
+		logging.Infof("rsi: 3 consecutive isomorphic WORK SKELETONS (L0) in domain %s — details differ — drafting approximate blueprint", shortID(projectID))
 	} else {
-		logging.Infof("rsi: 3 consecutive isomorphic infer shapes in domain %s — drafting blueprint v1", shortID(domainID))
+		logging.Infof("rsi: 3 consecutive isomorphic infer shapes in domain %s — drafting blueprint v1", shortID(projectID))
 	}
-	bp, err := s.blueprintSvc.DraftFromGoalExecution(ctx, goalID, domainID, nameSig, label)
+	bp, err := s.blueprintSvc.DraftFromGoalExecution(ctx, goalID, projectID, nameSig, label)
 	if err != nil {
 		// A draft failure must never break the goal's terminal flow.
 		logging.Errorf("rsi: emergent draft failed: %v", err)

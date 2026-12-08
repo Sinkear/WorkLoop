@@ -90,13 +90,13 @@ func acceptanceGateError(versionID string, problems []string) error {
 // effectiveDomainLevel reads a project's normalized acceptance level.
 // found=false means the domain row does not exist (the caller's domain
 // validation reports that separately with a better message).
-func effectiveDomainLevel(ctx context.Context, q rowQuerier, domainID string) (level string, found bool, err error) {
-	if domainID == "" {
+func effectiveDomainLevel(ctx context.Context, q rowQuerier, projectID string) (level string, found bool, err error) {
+	if projectID == "" {
 		return AcceptanceHITL, false, nil
 	}
 	var raw string
 	if err := q.QueryRowContext(ctx,
-		`SELECT acceptance_level FROM domain WHERE id=?`, domainID).Scan(&raw); err != nil {
+		`SELECT acceptance_level FROM domain WHERE id=?`, projectID).Scan(&raw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return AcceptanceHITL, false, nil
 		}
@@ -184,7 +184,7 @@ func AuditAcceptanceDrift(ctx context.Context, st *store.Store) (AcceptanceDrift
 	var out AcceptanceDrift
 	rows, err := st.DB().QueryContext(ctx, `
 		SELECT g.id, g.category, COALESCE(d.acceptance_level,'')
-		FROM goal g JOIN domain d ON d.id=g.domain_id
+		FROM goal g JOIN domain d ON d.id=g.project_id
 		WHERE d.acceptance_level != '' AND g.category != d.acceptance_level
 		ORDER BY g.created_at`)
 	if err != nil {
@@ -205,7 +205,7 @@ func AuditAcceptanceDrift(ctx context.Context, st *store.Store) (AcceptanceDrift
 
 	rows, err = st.DB().QueryContext(ctx, `
 		SELECT s.id, s.category, COALESCE(d.acceptance_level,'')
-		FROM schedule s JOIN domain d ON d.id=s.domain_id
+		FROM schedule s JOIN domain d ON d.id=s.project_id
 		WHERE d.acceptance_level != '' AND s.category != d.acceptance_level
 		ORDER BY s.created_at`)
 	if err != nil {
@@ -227,7 +227,7 @@ func AuditAcceptanceDrift(ctx context.Context, st *store.Store) (AcceptanceDrift
 	rows, err = st.DB().QueryContext(ctx, `
 		SELECT g.id, g.blueprint_version_id
 		FROM goal g
-		JOIN domain d ON d.id=g.domain_id
+		JOIN domain d ON d.id=g.project_id
 		JOIN blueprint_version bv ON bv.id=g.blueprint_version_id
 		WHERE d.acceptance_level='hootl' AND g.blueprint_version_id != ''
 		  AND bv.status='published'

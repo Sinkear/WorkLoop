@@ -83,7 +83,7 @@ func TestCreateActivePinnedBlueprintCompiles(t *testing.T) {
 	runCh := subscribeRunEnqueued(gs)
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "bp active", Description: "d", DomainID: domID,
+		Title: "bp active", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "active",
 		BlueprintVersionID: v.ID,
 	})
@@ -125,7 +125,7 @@ func TestCreateBacklogPinnedBlueprintCompilesOnActivate(t *testing.T) {
 	runCh := subscribeRunEnqueued(gs)
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "bp backlog", Description: "d", DomainID: domID,
+		Title: "bp backlog", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -164,7 +164,7 @@ func TestCreateActiveInferGoalHasNoBlueprintNodes(t *testing.T) {
 	domID := seedDomain(t, st)
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "infer active", Description: "d", DomainID: domID,
+		Title: "infer active", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "active",
 	})
 	if err != nil {

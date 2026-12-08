@@ -16,7 +16,7 @@ func TestCreateSubGoalRejectsNonActive(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestVerifySubGoalVerifierIdentity(t *testing.T) {
 	qa := seedAgent(t, st, "qa")
 	intruder := seedAgent(t, st, "intruder")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestConflictDoesNotArmAttention(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestAttentionNotArmedForNonActiveGoals(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestReconcileAllActiveReArmsAttention(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestActivateBacklogGoal(t *testing.T) {
 	domID := seedDomain(t, st)
 
 	// A backlog goal with an agent assignee: no run at creation.
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "backlog", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "backlog", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -397,7 +397,7 @@ func TestCreateUnassignedBacklogGoal(t *testing.T) {
 	}
 	// A bare id without a type still defaults to agent (API convenience).
 	a := seedAgent(t, st, "a")
-	g2, err := gs.Create(ctx, Goal{Title: "bare id", AssigneeID: a, Status: "backlog", DomainID: seedDomain(t, st)})
+	g2, err := gs.Create(ctx, Goal{Title: "bare id", AssigneeID: a, Status: "backlog", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatalf("bare id must default to agent: %v", err)
 	}
@@ -419,7 +419,7 @@ func TestRecoverStuckRunningSkipsTerminalGoals(t *testing.T) {
 	// Goal cancelled while its run was in flight (the daemon died before
 	// killing it — Cancel only drops queued runs; running ones are the
 	// daemon's to cut).
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestRecoverStuckRunningSkipsTerminalGoals(t *testing.T) {
 	}
 
 	// An active goal's stuck run still requeues normally.
-	g2, err := gs.Create(ctx, Goal{Title: "g2", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g2, err := gs.Create(ctx, Goal{Title: "g2", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal 2: %v", err)
 	}
@@ -476,7 +476,7 @@ func TestFinalizationGuardWaitsForConsult(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "guest")
 	domID := seedDomainWithGates(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestConsultFailureResumesRequester(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "guest")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -583,7 +583,7 @@ func TestWrapUpAttentionAfterNoChangeVerification(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -692,7 +692,7 @@ func TestConflictedChangeCannotBeReIntegrated(t *testing.T) {
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "worker")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

@@ -1967,7 +1967,7 @@ func (s *PracticeImportService) importProject(ctx context.Context, plan *practic
 		goal, gerr := s.apply.goalSvc.Create(ctx, Goal{
 			Title:         g.Title,
 			Description:   g.Description,
-			DomainID:      dom.ID,
+			ProjectID:      dom.ID,
 			AssigneeType:  typ,
 			AssigneeID:    assigneeID,
 			Status:        status,
@@ -1994,7 +1994,7 @@ func (s *PracticeImportService) importProject(ctx context.Context, plan *practic
 			Description:    sc.Description,
 			AssigneeType:   typ,
 			AssigneeID:     assigneeID,
-			DomainID:       dom.ID,
+			ProjectID:       dom.ID,
 			CronExpression: sc.Cron,
 			Timezone:       localTimezone(),
 			Enabled:        true,

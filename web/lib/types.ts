@@ -241,7 +241,7 @@ export interface Goal {
   id: string;
   title: string;
   description: string;
-  domain_id: string;
+  project_id: string;
   assignee_type: string; // agent | squad | human
   assignee_id: string;
   status: GoalStatus;
@@ -320,7 +320,7 @@ export interface WebhookDelivery {
 }
 
 export interface WebhookStatus {
-  domain_id: string;
+  project_id: string;
   provider: string; // github | gitcode
   repo: string; // owner/repo（'' = 没有配置跟踪仓库）
   path: string; // /webhooks/{provider}
@@ -343,7 +343,7 @@ export interface WebhookRegisterResult {
 // It is separate from Connection (the optional repo/webhook binding), so a
 // scratch project with no repo can still have squads.
 export interface ProjectSquad {
-  domain_id: string;
+  project_id: string;
   squad_id: string;
   created_at: string;
 }
@@ -351,7 +351,7 @@ export interface ProjectSquad {
 export interface Connection {
   id: string;
   squad_id: string;
-  domain_id: string;
+  project_id: string;
   provider: string; // github | gitcode
   repo: string; // owner/repo
   events: string[]; // issues | pull_request
@@ -392,7 +392,7 @@ export interface Run {
   goal_id: string;
   agent_id: string;
   run_kind: string; // worker|processor
-  domain_id: string;
+  project_id: string;
   prompt: string;
   session_id: string;
   workdir: string;
@@ -534,7 +534,7 @@ export interface Schedule {
   description: string;
   assignee_type: string; // agent | squad
   assignee_id: string;
-  domain_id: string; // 触发时克隆 goal 所属的域（验收策略 + worktree）
+  project_id: string; // 触发时克隆 goal 所属的域（验收策略 + worktree）
   cron_expression: string;
   timezone: string;
   category: string; // hitl | hootl — 派生 goal 的验收分类
@@ -895,7 +895,7 @@ export interface RsiSession {
   id: string;
   goal_id: string;
   goal_title: string; // 列表 join goal 标题（后端已拼好，前端不再二次请求）
-  domain_id: string;
+  project_id: string;
   status: RsiSessionStatus;
   content_capture: RsiContentCapture;
   sample_rate: number; // 0..1
@@ -1165,7 +1165,7 @@ export interface PendingGate extends HeldGate {
   goal_id: string;
   goal_title: string;
   goal_status: string;
-  domain_id: string;
+  project_id: string;
 }
 
 export interface HeldGate {
@@ -1393,7 +1393,7 @@ export type EvalCase = {
 };
 export type EvalSuite = {
   id: string;
-  domain_id: string;
+  project_id: string;
   squad_id: string;
   blueprint_id: string;
   blueprint_version_id: string;
@@ -1503,7 +1503,7 @@ export interface TrainingLoop {
   goal_id: string;
   goal_title: string;
   goal_status: string;
-  domain_id: string;
+  project_id: string;
   squad_id: string;
   execution_mode: string;
   iteration_focus: string;
@@ -1532,7 +1532,7 @@ export interface TaskUsage {
   goal_title: string;
   status: string;
   execution_mode: string;
-  domain_id: string;
+  project_id: string;
   run_count: number;
   sessions: number;
   tokens_used: number;

@@ -113,10 +113,10 @@ func (s *EvalService) RunRound(ctx context.Context, in RoundInput) (*EvalRound, 
 	// Executor, judge and the later proposer all read the same round direction.
 	// Resolve it once here from the latest Loop task for this suite's workflow;
 	// the evaluation page never asks the user to restate it on a suite.
-	ctx = WithEvalDomain(ctx, su.DomainID)
+	ctx = WithEvalDomain(ctx, su.ProjectID)
 	ctx = WithIterationFocus(ctx, s.currentIterationFocus(ctx, su))
 	// D8: the gate is answered before any execution, and it names every blocker.
-	blocked, err := s.TrainingGate(ctx, su.DomainID)
+	blocked, err := s.TrainingGate(ctx, su.ProjectID)
 	if err != nil {
 		return nil, none, err
 	}
@@ -334,7 +334,7 @@ func (s *EvalService) evalAndRecord(ctx context.Context, su *EvalSuite, c EvalCa
 	if err != nil {
 		return nil, false, fmt.Errorf("%s run for case %q (%s): %w", phase, c.Title, versionID, err)
 	}
-	judged, judgeErr := judge.JudgeCase(WithEvalDomain(ctx, su.DomainID), input, out.Artifact, c.Points)
+	judged, judgeErr := judge.JudgeCase(WithEvalDomain(ctx, su.ProjectID), input, out.Artifact, c.Points)
 	// Rules are evaluated on the platform side and win over the judge; a
 	// rule-checked point never depends on what the model says about itself.
 	verdicts := mergedVerdicts(c.Points, out.Artifact, judged)

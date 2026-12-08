@@ -169,14 +169,14 @@ func TestPracticeImportProjectCreatesScratchProjectAndTeam(t *testing.T) {
 		}
 	}
 	var assignees int
-	if err := c.st.DB().QueryRow(`SELECT COUNT(1) FROM goal WHERE domain_id = ? AND assignee_id <> ''`, res.Project.ID).Scan(&assignees); err != nil {
+	if err := c.st.DB().QueryRow(`SELECT COUNT(1) FROM goal WHERE project_id = ? AND assignee_id <> ''`, res.Project.ID).Scan(&assignees); err != nil {
 		t.Fatalf("query goals: %v", err)
 	}
 	if assignees != 2 {
 		t.Fatalf("goals should resolve assignee ids, got %d", assignees)
 	}
 	var schedDomain string
-	if err := c.st.DB().QueryRow(`SELECT domain_id FROM schedule WHERE name = ?`, "每日巡检").Scan(&schedDomain); err != nil {
+	if err := c.st.DB().QueryRow(`SELECT project_id FROM schedule WHERE name = ?`, "每日巡检").Scan(&schedDomain); err != nil {
 		t.Fatalf("query schedule: %v", err)
 	}
 	if schedDomain != res.Project.ID {

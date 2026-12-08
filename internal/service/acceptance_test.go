@@ -109,7 +109,7 @@ func TestCreateGoalRejectsGatePinOnHootlProject(t *testing.T) {
 
 	hootl := seedLevelDomain(t, st, "p-hootl", AcceptanceHOOTL)
 	_, err := gs.Create(ctx, Goal{
-		Title: "pinned on hootl", Description: "d", DomainID: hootl,
+		Title: "pinned on hootl", Description: "d", ProjectID: hootl,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -123,7 +123,7 @@ func TestCreateGoalRejectsGatePinOnHootlProject(t *testing.T) {
 	// The same pin is legal on a hitl project.
 	hitl := seedLevelDomain(t, st, "p-hitl", AcceptanceHITL)
 	if _, err := gs.Create(ctx, Goal{
-		Title: "pinned on hitl", Description: "d", DomainID: hitl,
+		Title: "pinned on hitl", Description: "d", ProjectID: hitl,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	}); err != nil {
@@ -143,7 +143,7 @@ func TestActivateRejectsGatePinAfterLevelFlip(t *testing.T) {
 	dom := seedLevelDomain(t, st, "p", AcceptanceHITL)
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "created under hitl", Description: "d", DomainID: dom,
+		Title: "created under hitl", Description: "d", ProjectID: dom,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -220,15 +220,15 @@ func TestAuditAcceptanceDrift(t *testing.T) {
 
 	// Pre-D1 shape written straight to the table (the service would refuse
 	// these now — that is exactly the point of the audit).
-	mustExec(t, st, `INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
+	mustExec(t, st, `INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
 		VALUES ('g-legacy-hitl','legacy','d',?,'agent',?,'active','hitl','human',?, '')`, hootl, owner, now())
-	mustExec(t, st, `INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
+	mustExec(t, st, `INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
 		VALUES ('g-hootl-gate','gated','d',?,'agent',?,'backlog','hootl','human',?,?)`, hootl, owner, now(), v.ID)
-	mustExec(t, st, `INSERT INTO goal (id,title,description,domain_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
+	mustExec(t, st, `INSERT INTO goal (id,title,description,project_id,assignee_type,assignee_id,status,category,created_by_type,created_at,blueprint_version_id)
 		VALUES ('g-ok','ok','d',?,'agent',?,'active','hootl','human',?, '')`, hootl, owner, now())
-	mustExec(t, st, `INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,domain_id,category,cron_expression,timezone,created_at)
+	mustExec(t, st, `INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,project_id,category,cron_expression,timezone,created_at)
 		VALUES ('s-legacy','s','t','d','agent',?,?,'hitl','0 9 * * *','UTC',?)`, owner, hitl, now())
-	mustExec(t, st, `INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,domain_id,category,cron_expression,timezone,created_at)
+	mustExec(t, st, `INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,project_id,category,cron_expression,timezone,created_at)
 		VALUES ('s-ok','s','t','d','agent',?,?,'hitl','0 9 * * *','UTC',?)`, owner, hitl, now())
 
 	drift, err := AuditAcceptanceDrift(ctx, st)
@@ -265,7 +265,7 @@ func TestFlipToHootlRefusesInFlightWork(t *testing.T) {
 	ds := NewDomainService(st, events.NewBus())
 
 	if _, err := gs.Create(ctx, Goal{
-		Title: "running", Description: "d", DomainID: dom,
+		Title: "running", Description: "d", ProjectID: dom,
 		AssigneeType: "agent", AssigneeID: owner, Status: "active",
 	}); err != nil {
 		t.Fatalf("create: %v", err)
@@ -278,7 +278,7 @@ func TestFlipToHootlRefusesInFlightWork(t *testing.T) {
 	}
 
 	// Terminal work no longer blocks the flips.
-	mustExec(t, st, `UPDATE goal SET status='done' WHERE domain_id=?`, dom)
+	mustExec(t, st, `UPDATE goal SET status='done' WHERE project_id=?`, dom)
 	if _, err := ds.SetAcceptanceLevel(ctx, dom, AcceptanceHOOTL); err != nil {
 		t.Fatalf("flip after work settles: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestHootlSquadDefaultWorkflowDegrades(t *testing.T) {
 	}
 
 	g, err := gs.Create(ctx, Goal{
-		Title: "squad task", Description: "d", DomainID: hootl,
+		Title: "squad task", Description: "d", ProjectID: hootl,
 		AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
 	})
 	if err != nil {
@@ -323,7 +323,7 @@ func TestHootlSquadDefaultWorkflowDegrades(t *testing.T) {
 	// Even an explicit "train" must not survive dropping the pin: there is no
 	// subject workflow left to optimise.
 	g2, err := gs.Create(ctx, Goal{
-		Title: "train", Description: "d", DomainID: hootl,
+		Title: "train", Description: "d", ProjectID: hootl,
 		AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
 		ExecutionMode: "train",
 	})
@@ -336,7 +336,7 @@ func TestHootlSquadDefaultWorkflowDegrades(t *testing.T) {
 
 	// The same version pinned EXPLICITLY is still a 400.
 	if _, err := gs.Create(ctx, Goal{
-		Title: "explicit", Description: "d", DomainID: hootl,
+		Title: "explicit", Description: "d", ProjectID: hootl,
 		AssigneeType: "squad", AssigneeID: sq.ID, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	}); !errors.Is(err, ErrValidation) {
@@ -359,7 +359,7 @@ func TestScheduleCannotPinGateOnHootlProject(t *testing.T) {
 	}
 
 	_, err = NewScheduleService(st, events.NewBus()).Create(ctx, Schedule{
-		Name: "nightly", TitleTemplate: "t", DomainID: hootl,
+		Name: "nightly", TitleTemplate: "t", ProjectID: hootl,
 		AssigneeType: "squad", AssigneeID: sq.ID,
 		BlueprintVersionID: v.ID, CronExpression: "0 9 * * *", Timezone: "UTC",
 	})

@@ -91,7 +91,7 @@ func connectionHarness(t *testing.T, legacyAssignee string) (context.Context, *s
 	h := NewWebhookHandler("github", st, p, secretFor)
 	route := ConnectionRoute{
 		ConnectionID: "conn1",
-		DomainID:     d.ID,
+		ProjectID:     d.ID,
 		AssigneeID:   "sq1",
 		AssigneeType: "squad",
 		Repo:         "x/y",
@@ -154,23 +154,23 @@ func TestHandleConnectionRoutesIssueToSquad(t *testing.T) {
 	if err := h.HandleConnection(ctx, payload, sign("conn-secret", payload), "", route); err != nil {
 		t.Fatalf("valid connection delivery: %v", err)
 	}
-	var assigneeType, assigneeID, domainID string
+	var assigneeType, assigneeID, projectID string
 	if err := st.DB().QueryRowContext(ctx,
-		`SELECT assignee_type, assignee_id, domain_id FROM goal WHERE source_ref='github:x/y#7'`).
-		Scan(&assigneeType, &assigneeID, &domainID); err != nil {
+		`SELECT assignee_type, assignee_id, project_id FROM goal WHERE source_ref='github:x/y#7'`).
+		Scan(&assigneeType, &assigneeID, &projectID); err != nil {
 		t.Fatalf("goal not created: %v", err)
 	}
-	if assigneeType != "squad" || assigneeID != "sq1" || domainID != route.DomainID {
-		t.Fatalf("goal routed to %s/%s domain=%s", assigneeType, assigneeID, domainID)
+	if assigneeType != "squad" || assigneeID != "sq1" || projectID != route.ProjectID {
+		t.Fatalf("goal routed to %s/%s domain=%s", assigneeType, assigneeID, projectID)
 	}
 	var event, connID, domID string
 	var ok int
 	if err := st.DB().QueryRowContext(ctx,
-		`SELECT event, ok, connection_id, domain_id FROM webhook_delivery WHERE connection_id='conn1'`).
+		`SELECT event, ok, connection_id, project_id FROM webhook_delivery WHERE connection_id='conn1'`).
 		Scan(&event, &ok, &connID, &domID); err != nil {
 		t.Fatal(err)
 	}
-	if event != "issues" || ok != 1 || connID != "conn1" || domID != route.DomainID {
+	if event != "issues" || ok != 1 || connID != "conn1" || domID != route.ProjectID {
 		t.Fatalf("delivery = event %q ok %d conn %q domain %q", event, ok, connID, domID)
 	}
 }
@@ -218,8 +218,8 @@ func TestLegacyDispatchNoopWhenConnectionOwnsRepo(t *testing.T) {
 	ctx, st, h, _, _, route := connectionHarness(t, "a1")
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO connection (id,squad_id,domain_id,provider,repo,events,secret,created_at)
-		 VALUES ('conn1','sq1',?,'github','x/y','issues,pull_request','conn-secret',?)`, route.DomainID, ts); err != nil {
+		`INSERT INTO connection (id,squad_id,project_id,provider,repo,events,secret,created_at)
+		 VALUES ('conn1','sq1',?,'github','x/y','issues,pull_request','conn-secret',?)`, route.ProjectID, ts); err != nil {
 		t.Fatal(err)
 	}
 	payload := []byte(`{"action":"opened","issue":{"number":11,"title":"legacy","body":"b"},"repository":{"full_name":"x/y"}}`)
@@ -265,8 +265,8 @@ func TestPollerPollsConnectionNotLegacyDomain(t *testing.T) {
 	ctx, st, _, p, _, route := connectionHarness(t, "a1")
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO connection (id,squad_id,domain_id,provider,repo,events,secret,created_at)
-		 VALUES ('conn1','sq1',?,'github','x/y','issues','conn-secret',?)`, route.DomainID, ts); err != nil {
+		`INSERT INTO connection (id,squad_id,project_id,provider,repo,events,secret,created_at)
+		 VALUES ('conn1','sq1',?,'github','x/y','issues','conn-secret',?)`, route.ProjectID, ts); err != nil {
 		t.Fatal(err)
 	}
 	stub := &connStubProvider{

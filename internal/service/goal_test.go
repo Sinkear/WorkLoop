@@ -107,7 +107,7 @@ func TestReconcileNormalCompletion(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "do thing", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "do thing", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestHandoffDoesNotClobber(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
-	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	rA := enqueueFirst(t, rs, g)
 	// Claim A's run so it's "running" (an in-flight run).
 	if _, err := rs.Claim(ctx, []string{agentA}); err != nil {
@@ -176,7 +176,7 @@ func TestHandoffNoteClearedOnOwnerDone(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedHootlDomain(t, st)
 	// Pre-seed a handoff note directly (Assign takes one, or a child wake sets it).
-	g, err := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", HandoffNote: "scope note", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", HandoffNote: "scope note", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestCancelNotClobbered(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
-	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	r := enqueueFirst(t, rs, g)
 	if _, err := rs.Claim(ctx, []string{agentA}); err != nil {
 		t.Fatalf("claim: %v", err)
@@ -230,7 +230,7 @@ func TestCoalescePending(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
-	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, _ := gs.Create(ctx, Goal{Title: "x", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	r1 := enqueueFirst(t, rs, g)
 	// Hand off to A again (re-enqueue) while r1 is still queued.
 	if _, err := gs.Assign(ctx, g.ID, "agent", agentA, "again", "", ""); err != nil {
@@ -259,7 +259,7 @@ func TestReopenFailedGoal(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestReopenClearsStaleGateDecision(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestClaimOwnerSingleFlight(t *testing.T) {
 	agentB := seedAgent(t, st, "B")
 	agentC := seedAgent(t, st, "C")
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: seedDomainWithGates(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: seedDomainWithGates(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestDeleteCarriesRunningRunIDs(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomain(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -471,7 +471,7 @@ func TestCommentReopenStampsTriggerAndOwnerRole(t *testing.T) {
 	gs, _, _, st := newTestCluster(t)
 	ctx := context.Background()
 	owner := seedAgent(t, st, "owner")
-	g, err := gs.Create(ctx, Goal{Title: "g", Description: "do it", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", Description: "do it", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}

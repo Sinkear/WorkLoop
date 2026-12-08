@@ -100,7 +100,7 @@ func (h *Handlers) listEvalSuites(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, nil, err)
 		return
 	}
-	suites, err := es.ListSuites(r.Context(), r.URL.Query().Get("domain_id"), r.URL.Query().Get("squad_id"))
+	suites, err := es.ListSuites(r.Context(), r.URL.Query().Get("project_id"), r.URL.Query().Get("squad_id"))
 	writeJSON(w, suites, err)
 }
 
@@ -268,7 +268,7 @@ func (h *Handlers) listEvalConstraints(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, nil, err)
 		return
 	}
-	cs, err := es.ListConstraints(r.Context(), r.URL.Query().Get("domain_id"))
+	cs, err := es.ListConstraints(r.Context(), r.URL.Query().Get("project_id"))
 	writeJSON(w, cs, err)
 }
 

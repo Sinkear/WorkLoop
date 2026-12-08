@@ -103,7 +103,7 @@ func TestIntakeCreateGoal(t *testing.T) {
 		t.Fatalf("seed hootl domain: %v", err)
 	}
 	if r := d.intakeCreateGoal(ctx, intakeAction{Goal: goalAction{
-		Title: "免复检任务", AssigneeID: "a1", DomainID: hootlDom.ID,
+		Title: "免复检任务", AssigneeID: "a1", ProjectID: hootlDom.ID,
 	}}).Message; !strings.Contains(r, "已创建任务") {
 		t.Fatalf("hootl creation reply, got %q", r)
 	}
@@ -117,7 +117,7 @@ func TestIntakeCreateGoal(t *testing.T) {
 	}
 	// A caller that tries to override the project's level is refused.
 	if r := d.intakeCreateGoal(ctx, intakeAction{Goal: goalAction{
-		Title: "越权任务", AssigneeID: "a1", DomainID: domID, Category: "hootl",
+		Title: "越权任务", AssigneeID: "a1", ProjectID: domID, Category: "hootl",
 	}}).Message; !strings.Contains(r, "conflicts") {
 		t.Fatalf("category override must be refused, got %q", r)
 	}
@@ -150,7 +150,7 @@ func TestIntakeReviewListAndStatus(t *testing.T) {
 	ctx := context.Background()
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	g, err := d.goalSvc.Create(ctx, service.Goal{
-		Title: "待审", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "待审", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,9 +195,9 @@ func TestIntakeCreateSchedule(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
-	}{Name: "每小时巡检", Title: "定时巡检", Cron: "0 * * * *", AssigneeID: "a1", DomainID: hootlDomID}}).Message
+	}{Name: "每小时巡检", Title: "定时巡检", Cron: "0 * * * *", AssigneeID: "a1", ProjectID: hootlDomID}}).Message
 	if !strings.Contains(reply, "已创建定时任务") {
 		t.Fatalf("expected creation reply, got %q", reply)
 	}
@@ -217,9 +217,9 @@ func TestIntakeCreateSchedule(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
-	}{Name: "坏cron", Title: "x", Cron: "not-a-cron", AssigneeID: "a1", DomainID: hootlDomID}}).Message; !strings.Contains(r, "创建定时任务失败") {
+	}{Name: "坏cron", Title: "x", Cron: "not-a-cron", AssigneeID: "a1", ProjectID: hootlDomID}}).Message; !strings.Contains(r, "创建定时任务失败") {
 		t.Fatalf("bad cron must surface the validator message, got %q", r)
 	}
 
@@ -235,7 +235,7 @@ func TestIntakeCreateSchedule(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "每小时巡检"}}).Message
 	if !strings.Contains(stop, "已停用") {
@@ -248,7 +248,7 @@ func TestIntakeCreateSchedule(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "不存在"}}).Message; !strings.Contains(r, "没找到") {
 		t.Fatalf("stopping an unknown schedule must say so, got %q", r)
@@ -278,8 +278,8 @@ func agentSub(Name, RuntimeID, Description, SystemPrompt string, Skills []string
 }
 
 // goalSub builds a goalAction for test call sites.
-func goalSub(Title, Description, AssigneeID, DomainID string) goalAction {
-	return goalAction{Title: Title, Description: Description, AssigneeID: AssigneeID, DomainID: DomainID}
+func goalSub(Title, Description, AssigneeID, ProjectID string) goalAction {
+	return goalAction{Title: Title, Description: Description, AssigneeID: AssigneeID, ProjectID: ProjectID}
 }
 
 // squadSub builds a squadAction for test call sites.
@@ -778,7 +778,7 @@ func TestIntakeCancelGoal(t *testing.T) {
 	ctx := context.Background()
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	g, err := d.goalSvc.Create(ctx, service.Goal{
-		Title: "可取消", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "可取消", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +815,7 @@ func TestIntakeAssignGoal(t *testing.T) {
 	}
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	g, err := d.goalSvc.Create(ctx, service.Goal{
-		Title: "可转交", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "可转交", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +889,7 @@ func TestIntakeDeleteAgent(t *testing.T) {
 	// Agent with a goal → guarded.
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	d.goalSvc.Create(ctx, service.Goal{
-		Title: "占用a1", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "占用a1", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if r := d.intakeDeleteAgent(ctx, intakeAction{Agent: agentSub("worker1", "rt1", "", "", nil, true)}).Message; !strings.Contains(r, "失败") {
 		t.Fatalf("agent with goal must fail, got %q", r)
 	}
@@ -920,7 +920,7 @@ func TestIntakeDeleteAgentBatch(t *testing.T) {
 	// worker1 has a goal → guarded.
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	d.goalSvc.Create(ctx, service.Goal{
-		Title: "占用a1", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "占用a1", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 
 	// Batch: worker2 ✅, worker1 ❌ (guarded), worker3 ✅, ghost ❌ (not found).
 	reply := d.intakeDeleteAgent(ctx, intakeAction{Agent: agentSub("worker2, worker1, worker3, ghost", "", "", "", nil, true)}).Message
@@ -1072,7 +1072,7 @@ func TestIntakeReopenGoal(t *testing.T) {
 	ctx := context.Background()
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	g, err := d.goalSvc.Create(ctx, service.Goal{
-		Title: "可重开", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "可重开", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1086,7 +1086,7 @@ func TestIntakeReopenGoal(t *testing.T) {
 	}
 	// Reopen an active goal → fails.
 	d.goalSvc.Create(ctx, service.Goal{
-		Title: "活跃的", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "活跃的", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	var activeID string
 	if err := d.st.DB().QueryRowContext(ctx,
 		`SELECT id FROM goal WHERE title=?`, "活跃的").Scan(&activeID); err != nil {
@@ -1113,7 +1113,7 @@ func TestIntakeDeleteGoal(t *testing.T) {
 	ctx := context.Background()
 	domID := firstID(t, ctx, d, `SELECT id FROM domain`)
 	g, err := d.goalSvc.Create(ctx, service.Goal{
-		Title: "可删除", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "可删除", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1154,9 +1154,9 @@ func TestIntakeScheduleEnable(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
-	}{Name: "每小时巡检", Title: "定时巡检", Cron: "0 * * * *", AssigneeID: "a1", DomainID: domID}})
+	}{Name: "每小时巡检", Title: "定时巡检", Cron: "0 * * * *", AssigneeID: "a1", ProjectID: domID}})
 	d.intakeScheduleStop(ctx, intakeAction{Intent: "schedule_stop", Schedule: struct {
 		Name         string `json:"name"`
 		Title        string `json:"title"`
@@ -1164,7 +1164,7 @@ func TestIntakeScheduleEnable(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "每小时巡检"}})
 
@@ -1176,7 +1176,7 @@ func TestIntakeScheduleEnable(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "每小时巡检"}}).Message
 	if !strings.Contains(reply, "已启用") {
@@ -1203,7 +1203,7 @@ func TestIntakeScheduleEnable(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "不存在"}}).Message; !strings.Contains(r, "没找到") {
 		t.Fatalf("enable non-existent must say so, got %q", r)
@@ -1224,9 +1224,9 @@ func TestIntakeScheduleDelete(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
-	}{Name: "待删除", Title: "x", Cron: "0 * * * *", AssigneeID: "a1", DomainID: domID}})
+	}{Name: "待删除", Title: "x", Cron: "0 * * * *", AssigneeID: "a1", ProjectID: domID}})
 
 	reply := d.intakeScheduleDelete(ctx, intakeAction{Intent: "schedule_delete", Schedule: struct {
 		Name         string `json:"name"`
@@ -1235,7 +1235,7 @@ func TestIntakeScheduleDelete(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "待删除"}}).Message
 	if !strings.Contains(reply, "已删除") {
@@ -1256,7 +1256,7 @@ func TestIntakeScheduleDelete(t *testing.T) {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"`
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"`
 	}{Name: "不存在"}}).Message; !strings.Contains(r, "没找到") {
 		t.Fatalf("delete non-existent must say so, got %q", r)
@@ -1381,7 +1381,7 @@ func TestIntakeDeleteDomain(t *testing.T) {
 	// Domain with a goal → guarded (d1 has no goal yet, create one).
 	domID := firstID(t, ctx, d, `SELECT id FROM domain WHERE name='d1'`)
 	d.goalSvc.Create(ctx, service.Goal{
-		Title: "占用d1", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "占用d1", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 	if r := d.intakeDeleteDomain(ctx, intakeAction{Intent: "domain_delete", Domain: domainSub("d1", "", "")}).Message; !strings.Contains(r, "失败") {
 		t.Fatalf("domain with goal must fail, got %q", r)
 	}
@@ -1401,7 +1401,7 @@ func TestIntakeDeleteDomainBatch(t *testing.T) {
 	// d1 has a goal → guarded.
 	domID := firstID(t, ctx, d, `SELECT id FROM domain WHERE name='d1'`)
 	d.goalSvc.Create(ctx, service.Goal{
-		Title: "占用d1", DomainID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
+		Title: "占用d1", ProjectID: domID, AssigneeType: "agent", AssigneeID: "a1", Status: "active"})
 
 	reply := d.intakeDeleteDomain(ctx, intakeAction{Intent: "domain_delete", Domain: domainSub("repo-a, d1, repo-b, ghost", "", "")}).Message
 	if !strings.Contains(reply, "repo-a") || !strings.Contains(reply, "repo-b") {

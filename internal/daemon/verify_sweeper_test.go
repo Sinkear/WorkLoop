@@ -68,7 +68,7 @@ func newVerifySweeperFixture(t *testing.T) *verifySweeperFixture {
 		t.Fatalf("seed domain: %v", err)
 	}
 	g, err := gs.Create(ctx, service.Goal{
-		Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: owner, Status: "active",
+		Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: owner, Status: "active",
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)

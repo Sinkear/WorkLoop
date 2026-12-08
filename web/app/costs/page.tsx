@@ -134,7 +134,7 @@ export default function CostsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {tasks.map((t) => <UsageRow key={t.goal_id} t={t} domain={domainName.get(t.domain_id) || ""} />)}
+                    {tasks.map((t) => <UsageRow key={t.goal_id} t={t} domain={domainName.get(t.project_id) || ""} />)}
                   </tbody>
                 </table>
               </div>

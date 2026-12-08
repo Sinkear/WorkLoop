@@ -267,7 +267,7 @@ func (s *DomainService) Delete(ctx context.Context, id string) error {
 	// Refuse if goals reference this domain — deleting the domain would
 	// silently orphan their worktrees and acceptance policies.
 	var n int
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM goal WHERE domain_id=?`, id).Scan(&n); err != nil {
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM goal WHERE project_id=?`, id).Scan(&n); err != nil {
 		return fmt.Errorf("check goals: %w", err)
 	}
 	if n > 0 {
@@ -283,11 +283,11 @@ func (s *DomainService) Delete(ctx context.Context, id string) error {
 			fmt.Sprintf("domain %q has %d goal(s); delete its goals first", name, n),
 			map[string]any{"name": name, "count": n})
 	}
-	// Refuse if schedules reference this domain — a schedule.domain_id is a
+	// Refuse if schedules reference this domain — a schedule.project_id is a
 	// required execution precondition (fired goals need the domain's worktree
 	// and execution config), so deleting the domain would turn every
 	// dependent schedule into a zombie that fails its next firing.
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM schedule WHERE domain_id=?`, id).Scan(&n); err != nil {
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM schedule WHERE project_id=?`, id).Scan(&n); err != nil {
 		return fmt.Errorf("check schedules: %w", err)
 	}
 	if n > 0 {
@@ -315,10 +315,10 @@ func (s *DomainService) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete domain: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM project_squad WHERE domain_id=?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM project_squad WHERE project_id=?`, id); err != nil {
 		return fmt.Errorf("delete domain: project memberships: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM connection WHERE domain_id=?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM connection WHERE project_id=?`, id); err != nil {
 		return fmt.Errorf("delete domain: connections: %w", err)
 	}
 	// Project-level derived state: promoted asset versions and frozen
@@ -565,7 +565,7 @@ func (s *DomainService) SetAcceptanceLevel(ctx context.Context, id, level string
 	if level == AcceptanceHOOTL && EffectiveAcceptanceLevel(stored) != AcceptanceHOOTL {
 		var inFlight int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM goal WHERE domain_id=? AND status NOT IN ('done','failed','cancelled')`,
+			`SELECT COUNT(*) FROM goal WHERE project_id=? AND status NOT IN ('done','failed','cancelled')`,
 			id).Scan(&inFlight); err != nil {
 			return nil, fmt.Errorf("count in-flight goals: %w", err)
 		}
@@ -606,14 +606,14 @@ type WebhookDelivery struct {
 
 // ListWebhookDeliveries returns a domain's most recent deliveries, newest
 // first (the panel shows the last 20). Always a non-nil slice.
-func (s *DomainService) ListWebhookDeliveries(ctx context.Context, domainID string, limit int) ([]WebhookDelivery, error) {
+func (s *DomainService) ListWebhookDeliveries(ctx context.Context, projectID string, limit int) ([]WebhookDelivery, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	rows, err := s.st.DB().QueryContext(ctx,
 		`SELECT event, action, repo, ok, COALESCE(error,''), received_at
-		   FROM webhook_delivery WHERE domain_id=?
-		  ORDER BY received_at DESC LIMIT ?`, domainID, limit)
+		   FROM webhook_delivery WHERE project_id=?
+		  ORDER BY received_at DESC LIMIT ?`, projectID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list webhook deliveries: %w", err)
 	}
@@ -646,7 +646,7 @@ func (s *DomainService) SetAssignees(ctx context.Context, id, issueAssignee, iss
 	// nothing will ever act on.
 	var connCount int
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM connection WHERE domain_id=?`, id).Scan(&connCount); err != nil {
+		`SELECT COUNT(*) FROM connection WHERE project_id=?`, id).Scan(&connCount); err != nil {
 		return nil, fmt.Errorf("count domain connections: %w", err)
 	}
 	if connCount > 0 && (issueAssignee != "" || pullAssignee != "") {

@@ -740,7 +740,7 @@ brief 加固块都用固定标题做幂等 marker，重复分析不会重复追�
 - `web/lib/api.ts`：删除 7 个全前端零引用的函数（getRuntime/getAgent/
   getSquad/getSchedule/listBlueprintVersions/createBlueprintProposal/
   listHookEvents）。
-- 「项目仓库」页（domains）：**不是死模块**——domain 是 goal.domain_id 外
+- 「项目仓库」页（domains）：**不是死模块**——domain 是 goal.project_id 外
   键目标、验收策略 Checks 是 verify 机制依据、webhook secret 是 issue
   webhook 签名基础，删概念会断 goal/verify/RSI 三条主链。精简方向=页面拆
   薄：卡点统计与全局 webhook secret 两个低频管理面板收进折叠（默认收起，

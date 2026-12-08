@@ -44,11 +44,11 @@ function fmtSize(n?: number): string {
 }
 
 function MiniBrowser({
-  domainId,
+  projectId,
   base,
   emptyText,
 }: {
-  domainId: string;
+  projectId: string;
   /** e.g. "materials/current" or "assets/current" */
   base: string;
   emptyText: string;
@@ -57,7 +57,7 @@ function MiniBrowser({
   const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [preview, setPreview] = useState<{ text: string; error: string } | null>(null);
   const path = sub ? `${base}/${sub}` : base;
-  const listing = useProjectWorkspace(domainId, path);
+  const listing = useProjectWorkspace(projectId, path);
   const data = listing.data;
 
   useEffect(() => {
@@ -70,7 +70,7 @@ function MiniBrowser({
     setPreview(null);
     if (IMAGE_EXT.test(entry.name)) return;
     try {
-      const text = await getProjectWorkspaceFileText(domainId, entry.path);
+      const text = await getProjectWorkspaceFileText(projectId, entry.path);
       setPreview({ text, error: "" });
     } catch (e) {
       setPreview({ text: "", error: e instanceof Error ? e.message : String(e) });
@@ -151,7 +151,7 @@ function MiniBrowser({
           <div className="flex items-center gap-2 border-b border-line px-2 py-1">
             <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-2">{selected.path}</span>
             <a
-              href={projectWorkspaceFileUrl(domainId, selected.path, true)}
+              href={projectWorkspaceFileUrl(projectId, selected.path, true)}
               className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-ink"
               download
             >
@@ -163,7 +163,7 @@ function MiniBrowser({
             {IMAGE_EXT.test(selected.name) ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={projectWorkspaceFileUrl(domainId, selected.path)}
+                src={projectWorkspaceFileUrl(projectId, selected.path)}
                 alt={selected.name}
                 className="max-h-52 max-w-full rounded border border-line object-contain"
               />
@@ -234,7 +234,7 @@ export function ProjectWorkspace({
                 </div>
               </div>
               <MiniBrowser
-                domainId={project.id}
+                projectId={project.id}
                 base="materials/current"
                 emptyText="材料还没有 materialize：启动一个 goal 后会按 ref 拉到项目级 materials/。"
               />
@@ -257,7 +257,7 @@ export function ProjectWorkspace({
         >
           <div className="space-y-3">
             <MiniBrowser
-              domainId={project.id}
+              projectId={project.id}
               base="assets/current"
               emptyText="还没有项目资产。到任务的「交付物」里把一份产出 promote 进来。"
             />

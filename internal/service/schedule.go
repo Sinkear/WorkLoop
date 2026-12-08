@@ -13,7 +13,7 @@ import (
 
 // Schedule is a cron-triggered goal template. Each firing clones a fresh goal
 // from TitleTemplate/Description, assigns it to AssigneeID, and enqueues a
-// run. assignee may be an agent or a squad. v2 (M1): DomainID is carried into
+// run. assignee may be an agent or a squad. v2 (M1): ProjectID is carried into
 // every fired goal — unattended runs need the domain's worktree and execution
 // config, exactly like human-created goals.
 type Schedule struct {
@@ -23,7 +23,7 @@ type Schedule struct {
 	Description   string `json:"description"`
 	AssigneeType  string `json:"assignee_type"` // agent | squad
 	AssigneeID    string `json:"assignee_id"`
-	DomainID      string `json:"domain_id"` // v2: fired goals belong to this domain
+	ProjectID      string `json:"project_id"` // v2: fired goals belong to this domain
 	// Category is the fired goals' human-in-the-loop mode (v3): "hitl"
 	// (default — checkpoint gates park completed runs in review) | "hootl"
 	// (unattended completion, gates skipped). Every firing clones it onto the
@@ -110,7 +110,7 @@ func (s *ScheduleService) validateSchedule(ctx context.Context, sch *Schedule) e
 	// project, so the schedule stores the derived value too — one place to
 	// change the human commitment (the project), not one per schedule. An
 	// explicit disagreement is a client bug; an agreeing value is accepted.
-	level, domainFound, err := effectiveDomainLevel(ctx, s.st.DB(), sch.DomainID)
+	level, domainFound, err := effectiveDomainLevel(ctx, s.st.DB(), sch.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -194,10 +194,10 @@ func (s *ScheduleService) validateSchedule(ctx context.Context, sch *Schedule) e
 	}
 	// v2 (M1): unattended goals need a domain (worktree + execution config +
 	// deliver). Require it for agent/squad assignees.
-	if sch.DomainID == "" {
-		return NewFieldRequiredError("domain_id")
+	if sch.ProjectID == "" {
+		return NewFieldRequiredError("project_id")
 	}
-	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, sch.DomainID, "domain"); err != nil {
+	if err := mustExist(ctx, s.st, `SELECT COUNT(*) FROM domain WHERE id=?`, sch.ProjectID, "domain"); err != nil {
 		return err
 	}
 	if sch.CronExpression == "" {
@@ -230,9 +230,9 @@ func (s *ScheduleService) Create(ctx context.Context, sch Schedule) (*Schedule, 
 		enabled = 1
 	}
 	if _, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,domain_id,category,blueprint_version_id,execution_mode,content_capture,sample_rate,budget_usd,cron_expression,timezone,enabled,next_run_at,last_run_at,created_at)
+		`INSERT INTO schedule (id,name,title_template,description,assignee_type,assignee_id,project_id,category,blueprint_version_id,execution_mode,content_capture,sample_rate,budget_usd,cron_expression,timezone,enabled,next_run_at,last_run_at,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)`,
-		sch.ID, sch.Name, sch.TitleTemplate, sch.Description, sch.AssigneeType, sch.AssigneeID, sch.DomainID, sch.Category, sch.BlueprintVersionID, sch.ExecutionMode, sch.ContentCapture, sch.SampleRate, sch.BudgetUSD, sch.CronExpression, sch.Timezone, enabled, sch.NextRunAt, sch.CreatedAt); err != nil {
+		sch.ID, sch.Name, sch.TitleTemplate, sch.Description, sch.AssigneeType, sch.AssigneeID, sch.ProjectID, sch.Category, sch.BlueprintVersionID, sch.ExecutionMode, sch.ContentCapture, sch.SampleRate, sch.BudgetUSD, sch.CronExpression, sch.Timezone, enabled, sch.NextRunAt, sch.CreatedAt); err != nil {
 		return nil, fmt.Errorf("insert schedule: %w", err)
 	}
 
@@ -294,8 +294,8 @@ func (s *ScheduleService) Update(ctx context.Context, id string, sch Schedule) (
 		if sch.AssigneeID == "" {
 			sch.AssigneeID = existing.AssigneeID
 		}
-		if sch.DomainID == "" {
-			sch.DomainID = existing.DomainID
+		if sch.ProjectID == "" {
+			sch.ProjectID = existing.ProjectID
 		}
 		if sch.Timezone == "" {
 			sch.Timezone = existing.Timezone
@@ -326,7 +326,7 @@ func (s *ScheduleService) Update(ctx context.Context, id string, sch Schedule) (
 		if sch.Name != existing.Name || sch.TitleTemplate != existing.TitleTemplate ||
 			sch.Description != existing.Description ||
 			sch.AssigneeType != existing.AssigneeType || sch.AssigneeID != existing.AssigneeID ||
-			sch.DomainID != existing.DomainID {
+			sch.ProjectID != existing.ProjectID {
 			return nil, NewCodedError(CodeScheduleBuiltIn, "内置自动化任务仅可修改执行时间")
 		}
 	}
@@ -339,8 +339,8 @@ func (s *ScheduleService) Update(ctx context.Context, id string, sch Schedule) (
 		return nil, err
 	}
 	if _, err := s.st.DB().ExecContext(ctx,
-		`UPDATE schedule SET name=?,title_template=?,description=?,assignee_type=?,assignee_id=?,domain_id=?,category=?,blueprint_version_id=?,execution_mode=?,content_capture=?,sample_rate=?,budget_usd=?,cron_expression=?,timezone=?,next_run_at=? WHERE id=?`,
-		sch.Name, sch.TitleTemplate, sch.Description, sch.AssigneeType, sch.AssigneeID, sch.DomainID, sch.Category, sch.BlueprintVersionID, sch.ExecutionMode, sch.ContentCapture, sch.SampleRate, sch.BudgetUSD, sch.CronExpression, sch.Timezone, sch.NextRunAt, sch.ID); err != nil {
+		`UPDATE schedule SET name=?,title_template=?,description=?,assignee_type=?,assignee_id=?,project_id=?,category=?,blueprint_version_id=?,execution_mode=?,content_capture=?,sample_rate=?,budget_usd=?,cron_expression=?,timezone=?,next_run_at=? WHERE id=?`,
+		sch.Name, sch.TitleTemplate, sch.Description, sch.AssigneeType, sch.AssigneeID, sch.ProjectID, sch.Category, sch.BlueprintVersionID, sch.ExecutionMode, sch.ContentCapture, sch.SampleRate, sch.BudgetUSD, sch.CronExpression, sch.Timezone, sch.NextRunAt, sch.ID); err != nil {
 		return nil, fmt.Errorf("update schedule: %w", err)
 	}
 	s.projectPin(ctx, &sch)
@@ -353,7 +353,7 @@ func (s *ScheduleService) Update(ctx context.Context, id string, sch Schedule) (
 // name, and the version NUMBER (not the version row id). LEFT JOINs on
 // purpose: an unpinned schedule (” = auto-decompose) and a schedule whose
 // pinned version was deleted after a publish cycle must both still list.
-const scheduleSelect = `SELECT s.id,s.name,s.title_template,s.description,s.assignee_type,s.assignee_id,s.domain_id,s.category,
+const scheduleSelect = `SELECT s.id,s.name,s.title_template,s.description,s.assignee_type,s.assignee_id,s.project_id,s.category,
 	s.blueprint_version_id,s.execution_mode,s.content_capture,s.sample_rate,s.budget_usd,
 	s.cron_expression,s.timezone,s.enabled,s.next_run_at,s.last_run_at,s.created_at,
 	COALESCE(b.id,''),COALESCE(b.name,''),COALESCE(bv.version,0)
@@ -366,7 +366,7 @@ const scheduleSelect = `SELECT s.id,s.name,s.title_template,s.description,s.assi
 func scanSchedule(row interface{ Scan(dest ...any) error }) (Schedule, error) {
 	var sch Schedule
 	var enabled int
-	if err := row.Scan(&sch.ID, &sch.Name, &sch.TitleTemplate, &sch.Description, &sch.AssigneeType, &sch.AssigneeID, &sch.DomainID, &sch.Category,
+	if err := row.Scan(&sch.ID, &sch.Name, &sch.TitleTemplate, &sch.Description, &sch.AssigneeType, &sch.AssigneeID, &sch.ProjectID, &sch.Category,
 		&sch.BlueprintVersionID, &sch.ExecutionMode, &sch.ContentCapture, &sch.SampleRate, &sch.BudgetUSD,
 		&sch.CronExpression, &sch.Timezone, &enabled, &sch.NextRunAt, &sch.LastRunAt, &sch.CreatedAt,
 		&sch.BlueprintID, &sch.BlueprintName, &sch.BlueprintVersion); err != nil {

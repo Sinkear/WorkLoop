@@ -22,7 +22,7 @@ func TestGoalCategoryHITLParkedByGate(t *testing.T) {
 
 	// Empty category normalizes to the default hitl — the API must return the
 	// resolved mode, never "".
-	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "gated work", AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestGoalCategoryHOOTLAutoCompletes(t *testing.T) {
 
 	g, err := gs.Create(ctx, Goal{
 		Title:        "unattended work",
-		AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domID,
+		AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: domID,
 	})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
@@ -194,13 +194,13 @@ func TestGoalListExcludesProbeButGetIncludesIt(t *testing.T) {
 	ctx := context.Background()
 	agent := seedAgent(t, st, "probe-agent")
 	domID := seedDomain(t, st)
-	normal, err := gs.Create(ctx, Goal{Title: "ordinary work", AssigneeType: "agent", AssigneeID: agent, Status: "backlog", DomainID: domID})
+	normal, err := gs.Create(ctx, Goal{Title: "ordinary work", AssigneeType: "agent", AssigneeID: agent, Status: "backlog", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create ordinary goal: %v", err)
 	}
 	if _, err := gs.Create(ctx, Goal{
 		Title: "probe telemetry", AssigneeType: "agent", AssigneeID: agent,
-		Status: "backlog", DomainID: domID, ExecutionContext: GoalExecutionContextProbe,
+		Status: "backlog", ProjectID: domID, ExecutionContext: GoalExecutionContextProbe,
 	}); err != nil {
 		t.Fatalf("create probe goal: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestGoalAcceptancePrecedence(t *testing.T) {
 	hootlDom := newDomain("project-hootl", "hootl")
 	unsetDom := newDomain("project-unset", "")
 
-	cases := []struct{ name, domainID, category, want string }{
+	cases := []struct{ name, projectID, category, want string }{
 		{"project hootl + empty task", hootlDom, "", "hootl"},
 		{"project unset + empty task", unsetDom, "", "hitl"},
 		{"explicit value agreeing with the project", hootlDom, "hootl", "hootl"},
@@ -252,7 +252,7 @@ func TestGoalAcceptancePrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g, err := gs.Create(ctx, Goal{
 				Title: tc.name, Category: tc.category,
-				AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: tc.domainID,
+				AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: tc.projectID,
 			})
 			if err != nil {
 				t.Fatalf("create goal: %v", err)
@@ -274,14 +274,14 @@ func TestGoalAcceptancePrecedence(t *testing.T) {
 	// D1: an explicit task value that DISAGREES with the project is a client
 	// bug — rejected (400), never a silent override. This is the assertion the
 	// web form no longer offers; the API keeps it honest.
-	for _, tc := range []struct{ name, domainID, category string }{
+	for _, tc := range []struct{ name, projectID, category string }{
 		{"explicit hitl disagrees with project hootl", hootlDom, "hitl"},
 		{"explicit hootl disagrees with unset (hitl) project", unsetDom, "hootl"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := gs.Create(ctx, Goal{
 				Title: tc.name, Category: tc.category,
-				AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: tc.domainID,
+				AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: tc.projectID,
 			})
 			if !errors.Is(err, ErrValidation) {
 				t.Fatalf("override must be ErrValidation, got %v", err)
@@ -310,7 +310,7 @@ func TestGoalCategoryInvalidRejected(t *testing.T) {
 
 	_, err := gs.Create(ctx, Goal{
 		Title: "bad category", Category: "sometimes",
-		AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: domID,
+		AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: domID,
 	})
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("invalid category must be ErrValidation, got %v", err)

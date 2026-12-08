@@ -61,7 +61,7 @@ func TestDeleteAgentDeleteGuards(t *testing.T) {
 		as, _, _, _, gs, st := newGuardServices(t)
 		agent := seedAgent(t, st, "a-goal")
 		dom := seedDomain(t, st)
-		g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agent, Status: "done", DomainID: dom})
+		g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agent, Status: "done", ProjectID: dom})
 		if err != nil {
 			t.Fatalf("create goal: %v", err)
 		}
@@ -81,7 +81,7 @@ func TestDeleteAgentDeleteGuards(t *testing.T) {
 		as, _, _, ss, _, st := newGuardServices(t)
 		agent := seedAgent(t, st, "a-sched")
 		dom := seedDomain(t, st)
-		sched, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: agent, DomainID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"})
+		sched, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: agent, ProjectID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"})
 		if err != nil {
 			t.Fatalf("create schedule: %v", err)
 		}
@@ -175,7 +175,7 @@ func TestDeleteAgentSucceedsAtZeroRefs(t *testing.T) {
 	// A goal owned by `owner` with a sub-goal assigned to `worker`. Deleting
 	// `worker` must NOT be blocked (the goal points at owner, not worker) and
 	// must cancel worker's non-terminal sub-goal.
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: dom})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: dom})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestDeleteSquadRefusedByGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create squad: %v", err)
 		}
-		if _, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "squad", AssigneeID: squad.ID, Status: "active", DomainID: dom}); err != nil {
+		if _, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "squad", AssigneeID: squad.ID, Status: "active", ProjectID: dom}); err != nil {
 			t.Fatalf("create goal: %v", err)
 		}
 		err = sq.Delete(ctx, squad.ID)
@@ -256,7 +256,7 @@ func TestDeleteSquadRefusedByGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create squad: %v", err)
 		}
-		if _, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "squad", AssigneeID: squad.ID, DomainID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"}); err != nil {
+		if _, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "squad", AssigneeID: squad.ID, ProjectID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"}); err != nil {
 			t.Fatalf("create schedule: %v", err)
 		}
 		err = sq.Delete(ctx, squad.ID)
@@ -326,7 +326,7 @@ func TestDeleteDomainRefusedBySchedule(t *testing.T) {
 	_, _, ds, ss, _, st := newGuardServices(t)
 	agent := seedAgent(t, st, "dom-sched-agent")
 	dom := seedDomain(t, st)
-	if _, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: agent, DomainID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"}); err != nil {
+	if _, err := ss.Create(ctx, Schedule{Name: "s", TitleTemplate: "t", AssigneeType: "agent", AssigneeID: agent, ProjectID: dom, CronExpression: "*/5 * * * *", Timezone: "UTC"}); err != nil {
 		t.Fatalf("create schedule: %v", err)
 	}
 	err := ds.Delete(ctx, dom)

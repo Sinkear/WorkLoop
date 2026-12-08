@@ -25,7 +25,7 @@ type TaskUsage struct {
 	GoalTitle       string  `json:"goal_title"`
 	Status          string  `json:"status"`
 	ExecutionMode   string  `json:"execution_mode"`
-	DomainID        string  `json:"domain_id"`
+	ProjectID        string  `json:"project_id"`
 	RunCount        int     `json:"run_count"`
 	Sessions        int     `json:"sessions"`
 	TokensUsed      int     `json:"tokens_used"`
@@ -90,7 +90,7 @@ WITH sess AS (
    WHERE goal_id != ''
    GROUP BY goal_id
 )
-SELECT g.id, g.title, g.status, g.execution_mode, g.domain_id, g.created_at,
+SELECT g.id, g.title, g.status, g.execution_mode, g.project_id, g.created_at,
        COALESCE(a.ctx_used, 0), COALESCE(a.ctx_size, 0), COALESCE(a.ctx_ratio, 0),
        COALESCE(a.sessions, 0),
        COALESCE(t.tokens_used, 0), COALESCE(t.tokens_in, 0), COALESCE(t.tokens_out, 0),
@@ -113,7 +113,7 @@ SELECT g.id, g.title, g.status, g.execution_mode, g.domain_id, g.created_at,
 	for rows.Next() {
 		var t TaskUsage
 		var estimatedRuns int
-		if err := rows.Scan(&t.GoalID, &t.GoalTitle, &t.Status, &t.ExecutionMode, &t.DomainID,
+		if err := rows.Scan(&t.GoalID, &t.GoalTitle, &t.Status, &t.ExecutionMode, &t.ProjectID,
 			&t.CreatedAt, &t.ContextUsed, &t.ContextSize, &t.ContextPct, &t.Sessions,
 			&t.TokensUsed, &t.TokensIn, &t.TokensOut, &estimatedRuns,
 			&t.RunCount, &t.DurationMS); err != nil {

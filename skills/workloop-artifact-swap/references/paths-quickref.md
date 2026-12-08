@@ -24,7 +24,7 @@
 $WORKLOOP_HOME/                默认 ~/.workloop，可用 WORKLOOP_HOME 覆盖
 ├── workloop.db + -wal + -shm  SQLite 主数据（agent/squad/goal/schedule/domain/skill/settings）
 ├── runs/
-│   ├── repos/<domainID>/       daemon 侧 bare repo
+│   ├── repos/<projectID>/       daemon 侧 bare repo
 │   ├── <runID>/                运行 worktree
 │   ├── deliver-<goalID>/       goal 交付 worktree
 │   ├── scratch/<domain>/goals/<goalID>/
@@ -52,7 +52,7 @@ $WORKLOOP_HOME/                默认 ~/.workloop，可用 WORKLOOP_HOME 覆盖
 ├── skills/<agentID>/
 ├── chat/<agentID>/
 ├── bin/workloop                 注入到 PATH 的 shim
-├── repos/<domainID>/             机器侧 bare repo
+├── repos/<projectID>/             机器侧 bare repo
 └── runs/<runID>/、runs/proc/<runID>/、runs/goal/<goalID>[/sg/<subGoalID>]/<agentID>/
 ```
 

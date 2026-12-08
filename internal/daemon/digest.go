@@ -424,7 +424,7 @@ func digestPruneOrphanBatches(root string, articles []service.DigestArticle) {
 func (d *Daemon) pruneDigestScratchDir(ctx context.Context, goalID string) {
 	var domainName string
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT d.name FROM goal g JOIN domain d ON d.id = g.domain_id WHERE g.id=?`, goalID).Scan(&domainName)
+		`SELECT d.name FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).Scan(&domainName)
 	if err != nil {
 		return
 	}

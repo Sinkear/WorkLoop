@@ -28,7 +28,7 @@ func TestClaimGateBlocksNonActiveGoals(t *testing.T) {
 	gs, rs, _, st := newTestCluster(t)
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestClaimGatePassesReviewRuns(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
 	b := seedAgent(t, st, "B")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestMentionRunOnOwnerHasNoGoalAuthority(t *testing.T) {
 	gs, rs, cs, st := newTestCluster(t)
 	ctx := context.Background()
 	a := seedAgent(t, st, "owner")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestHumanConsultDoesNotBlockGate(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "owner")
 	b := seedAgent(t, st, "guest")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedHootlDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedHootlDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestFinishDropsLateResult(t *testing.T) {
 	gs, rs, _, st := newTestCluster(t)
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestAssignEnqueuesSuccessorInTx(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
 	b := seedAgent(t, st, "B")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestHandoffLoopApproveReleasesIntent(t *testing.T) {
 	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
 		agents = append(agents, seedAgent(t, st, name))
 	}
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agents[0], Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: agents[0], Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestReviewMentionQueuesIntent(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "A")
 	b := seedAgent(t, st, "B")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestSubGoalDispatchCommentChains(t *testing.T) {
 	ctx := context.Background()
 	owner := seedAgent(t, st, "owner")
 	worker := seedAgent(t, st, "worker")
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestRejectSpawnsOwnerDespitePendingConsult(t *testing.T) {
 	ctx := context.Background()
 	a := seedAgent(t, st, "owner")
 	domID := seedDomainWithGates(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestScratchGoalForcesHumanGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: d.ID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: d.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestScratchSubGoalsAreNoCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", DomainID: d.ID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a, Status: "active", ProjectID: d.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestSubGoalRejectsReviewerAssignee(t *testing.T) {
 	if _, err := squadSvc.AddMember(ctx, sq.ID, "agent", worker, "worker"); err != nil {
 		t.Fatal(err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "squad", AssigneeID: sq.ID, Status: "active", DomainID: seedDomain(t, st)})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "squad", AssigneeID: sq.ID, Status: "active", ProjectID: seedDomain(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}

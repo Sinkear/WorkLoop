@@ -34,7 +34,7 @@ func rsiWorkflowFixture(t *testing.T, st *store.Store, svc *GoalService, bus *ev
 	mkAgent("ag-a", "Alice")
 	mkAgent("ag-b", "Bob")
 
-	created, err := svc.Create(ctx, Goal{ID: newID(), Title: "编排训练样本", Status: "active", DomainID: "dom-1",
+	created, err := svc.Create(ctx, Goal{ID: newID(), Title: "编排训练样本", Status: "active", ProjectID: "dom-1",
 		AssigneeType: "agent", AssigneeID: "ag-lead",
 		ExecutionMode: "train", ContentCapture: "redacted", SampleRate: 1, BudgetUSD: 2})
 	if err != nil {

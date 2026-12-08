@@ -21,7 +21,7 @@ func TestMentionCycleFailsGoal(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "churn", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "churn", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestHitlCompletionParksInReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create domain: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: d.ID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: d.ID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestReviewDurationRecorded(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedDomainWithGates(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "gated work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "gated work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestTerminalMentionReopensGoal(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestTerminalPlainCommentLandsOnly(t *testing.T) {
 	ctx := context.Background()
 	agentA := seedAgent(t, st, "A")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestTerminalAgentMentionNoReopen(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestGuestFailedRunLeavesTrace(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestSquadLeaderMentionIsGuest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create squad: %v", err)
 	}
-	g, err := gs.Create(ctx, Goal{Title: "squad work", Description: "do it", DomainID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "squad work", Description: "do it", ProjectID: domID, AssigneeType: "squad", AssigneeID: sq.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestDoneCancelsQueuedRuns(t *testing.T) {
 	agentA := seedAgent(t, st, "A")
 	agentB := seedAgent(t, st, "B")
 	domID := seedHootlDomain(t, st)
-	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", DomainID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
+	g, err := gs.Create(ctx, Goal{Title: "work", Description: "do it", ProjectID: domID, AssigneeType: "agent", AssigneeID: agentA, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

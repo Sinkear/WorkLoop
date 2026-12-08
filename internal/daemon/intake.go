@@ -155,7 +155,7 @@ type intakeAction struct {
 		Cron         string `json:"cron"`
 		AssigneeID   string `json:"assignee_id"`
 		AssigneeType string `json:"assignee_type"` // "agent" (default) | "squad"
-		DomainID     string `json:"domain_id"`
+		ProjectID     string `json:"project_id"`
 		Category     string `json:"category"` // "hitl" (default) | "hootl"
 	} `json:"schedule"`
 	Agent      agentAction      `json:"agent"`
@@ -203,7 +203,7 @@ type goalAction struct {
 	Description  string `json:"description"`
 	AssigneeID   string `json:"assignee_id"`
 	AssigneeType string `json:"assignee_type"` // "agent" (default) | "squad"
-	DomainID     string `json:"domain_id"`
+	ProjectID     string `json:"project_id"`
 	// Category mirrors the project's acceptance level. Kept parseable for old
 	// callers; the service derives the stored value from the project and
 	// rejects a disagreement, so this is an assertion, not a choice.
@@ -526,16 +526,16 @@ func (d *Daemon) doCreateGoal(ctx context.Context, g goalAction, hasAgents bool)
 	if strings.TrimSpace(g.Title) == "" {
 		return reply("创建任务失败：缺少标题")
 	}
-	if strings.TrimSpace(g.DomainID) == "" {
+	if strings.TrimSpace(g.ProjectID) == "" {
 		return reply("创建任务失败：缺少项目/仓库")
 	}
 	// Resolve domain name→id (the steward CLI may pass either). If the value
 	// is neither a valid id nor a known name, pass it through unchanged — the
 	// service layer rejects it with its own validation message.
-	domainID := g.DomainID
-	if !d.domainIDExists(ctx, domainID) {
-		if resolved, err := d.resolveDomainByName(ctx, domainID); err == nil {
-			domainID = resolved
+	projectID := g.ProjectID
+	if !d.projectIDExists(ctx, projectID) {
+		if resolved, err := d.resolveDomainByName(ctx, projectID); err == nil {
+			projectID = resolved
 		}
 	}
 	assigneeType := g.AssigneeType
@@ -553,7 +553,7 @@ func (d *Daemon) doCreateGoal(ctx context.Context, g goalAction, hasAgents bool)
 	createdGoal, err := d.goalSvc.Create(ctx, service.Goal{
 		Title:              g.Title,
 		Description:        g.Description,
-		DomainID:           domainID,
+		ProjectID:           projectID,
 		AssigneeType:       assigneeType,
 		AssigneeID:         assigneeID,
 		Status:             "active",
@@ -570,7 +570,7 @@ func (d *Daemon) doCreateGoal(ctx context.Context, g goalAction, hasAgents bool)
 
 // intakeDomainList lists the available domains for the clarification ask.
 // intakeDomainList lists the available domains for the clarification ask.
-// Lists id: name so the caller can pass the id to create goal (domain_id
+// Lists id: name so the caller can pass the id to create goal (project_id
 // is required and validated by id).
 func (d *Daemon) intakeDomainList(ctx context.Context) string {
 	var b strings.Builder
@@ -654,7 +654,7 @@ func (d *Daemon) intakeCreateSchedule(ctx context.Context, parsed intakeAction) 
 	if strings.TrimSpace(sch.Cron) == "" {
 		return reply("创建定时任务失败：缺少 cron 表达式（没听懂频率？）")
 	}
-	if strings.TrimSpace(sch.DomainID) == "" {
+	if strings.TrimSpace(sch.ProjectID) == "" {
 		return reply("创建定时任务失败：没有可用的 domain")
 	}
 	if strings.TrimSpace(sch.AssigneeID) == "" {
@@ -665,10 +665,10 @@ func (d *Daemon) intakeCreateSchedule(ctx context.Context, parsed intakeAction) 
 		assigneeType = "agent"
 	}
 	// Resolve domain name→id and assignee name→id (steward CLI may pass either).
-	domainID := sch.DomainID
-	if domainID != "" && !d.domainIDExists(ctx, domainID) {
-		if resolved, err := d.resolveDomainByName(ctx, domainID); err == nil {
-			domainID = resolved
+	projectID := sch.ProjectID
+	if projectID != "" && !d.projectIDExists(ctx, projectID) {
+		if resolved, err := d.resolveDomainByName(ctx, projectID); err == nil {
+			projectID = resolved
 		}
 	}
 	assigneeID := d.resolveAssigneeID(ctx, assigneeType, sch.AssigneeID)
@@ -686,7 +686,7 @@ func (d *Daemon) intakeCreateSchedule(ctx context.Context, parsed intakeAction) 
 		Description:    sch.Description,
 		AssigneeType:   assigneeType,
 		AssigneeID:     assigneeID,
-		DomainID:       domainID,
+		ProjectID:       projectID,
 		CronExpression: sch.Cron,
 		Timezone:       timezone,
 		Category:       sch.Category,
@@ -1004,8 +1004,8 @@ func (d *Daemon) runtimeIDExists(ctx context.Context, id string) bool {
 	return n > 0
 }
 
-// domainIDExists checks whether a domain id is valid.
-func (d *Daemon) domainIDExists(ctx context.Context, id string) bool {
+// projectIDExists checks whether a domain id is valid.
+func (d *Daemon) projectIDExists(ctx context.Context, id string) bool {
 	var n int
 	_ = d.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM domain WHERE id=?`, id).Scan(&n)
 	return n > 0
@@ -1938,8 +1938,8 @@ func mergeGoal(draftPayload string, reply goalAction) goalAction {
 	if strings.TrimSpace(reply.AssigneeType) != "" {
 		draft.AssigneeType = reply.AssigneeType
 	}
-	if strings.TrimSpace(reply.DomainID) != "" {
-		draft.DomainID = reply.DomainID
+	if strings.TrimSpace(reply.ProjectID) != "" {
+		draft.ProjectID = reply.ProjectID
 	}
 	if strings.TrimSpace(reply.Category) != "" {
 		draft.Category = reply.Category
@@ -1986,7 +1986,7 @@ func goalMissingFields(g goalAction, hasAgents bool) []string {
 	if strings.TrimSpace(g.Title) == "" {
 		out = append(out, "标题")
 	}
-	if strings.TrimSpace(g.DomainID) == "" {
+	if strings.TrimSpace(g.ProjectID) == "" {
 		out = append(out, "项目/仓库")
 	}
 	if hasAgents && strings.TrimSpace(g.AssigneeID) == "" {

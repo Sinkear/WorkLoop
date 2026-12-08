@@ -96,7 +96,7 @@ func (s *ArtifactService) SaveRunArtifacts(ctx context.Context, runID string, in
 	var goalID, subGoalID, role, projectID string
 	var attempt int
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT r.goal_id, r.sub_goal_id, r.attempt, r.role, COALESCE(g.domain_id,'')
+		`SELECT r.goal_id, r.sub_goal_id, r.attempt, r.role, COALESCE(g.project_id,'')
 		 FROM run r JOIN goal g ON g.id = r.goal_id WHERE r.id=?`, runID).
 		Scan(&goalID, &subGoalID, &attempt, &role, &projectID)
 	if errors.Is(err, sql.ErrNoRows) {

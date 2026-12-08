@@ -55,14 +55,14 @@ func chain4JSON(withDataFlow bool) string {
 // runPinnedTrainGoalToDone compiles a published blueprint into a train-mode
 // goal and drives every compiled sub-goal run to completion, then the owner
 // run, leaving the goal done with its execution graph materialized.
-func runPinnedTrainGoalToDone(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, versionID, workerID, domainID, title string) string {
+func runPinnedTrainGoalToDone(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, versionID, workerID, projectID, title string) string {
 	t.Helper()
 	ctx := context.Background()
 	// backlog → Activate compiles the pinned spec (Create with status active
 	// would skip the compile step entirely — that is the engine's guarantee).
 	g, err := gs.Create(ctx, Goal{
 		Title: title, AssigneeType: "agent", AssigneeID: workerID,
-		Status: "backlog", DomainID: domainID, ExecutionMode: "train",
+		Status: "backlog", ProjectID: projectID, ExecutionMode: "train",
 		BlueprintVersionID: versionID, SampleRate: 1,
 	})
 	if err != nil {
@@ -301,7 +301,7 @@ func TestPhaseDAutoProposalIgnoresInferGoals(t *testing.T) {
 	// each depending on the previous one.
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "D3 infer goal", AssigneeType: "agent", AssigneeID: worker,
-		Status: "active", DomainID: dom, ExecutionMode: "train", SampleRate: 1,
+		Status: "active", ProjectID: dom, ExecutionMode: "train", SampleRate: 1,
 	})
 	if err != nil {
 		t.Fatalf("goal: %v", err)
@@ -377,7 +377,7 @@ func TestPhaseDVerifyPassRateMetric(t *testing.T) {
 
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "D4 pass rate", AssigneeType: "agent", AssigneeID: worker,
-		Status: "active", DomainID: dom,
+		Status: "active", ProjectID: dom,
 	})
 	if err != nil {
 		t.Fatalf("goal: %v", err)

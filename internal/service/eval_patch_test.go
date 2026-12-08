@@ -33,7 +33,7 @@ func patchClusterN(t *testing.T, level string, nCases int) (*EvalService, *Bluep
 	}
 	v := seedPublishedBlueprint(t, bs, worker, "demo", "step two brief")
 	ctx := context.Background()
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: v.ID})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: v.ID})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestStageRejectsGatePatchOnHootlProject(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `UPDATE domain SET acceptance_level='hootl' WHERE id=?`, dom); err != nil {
 		t.Fatalf("flip level: %v", err)
 	}
-	su, err := es.CreateSuite(ctx, EvalSuite{DomainID: dom, BlueprintVersionID: v.ID})
+	su, err := es.CreateSuite(ctx, EvalSuite{ProjectID: dom, BlueprintVersionID: v.ID})
 	if err != nil {
 		t.Fatalf("suite: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestStageCandidatesCapsAtTwoAndDemotesBadBackup(t *testing.T) {
 
 func TestStageRejectsUnfrozenSuite(t *testing.T) {
 	es, _, _, frozen, v := patchCluster(t, AcceptanceHITL)
-	su, err := es.CreateSuite(context.Background(), EvalSuite{DomainID: frozen.DomainID, BlueprintVersionID: v.ID})
+	su, err := es.CreateSuite(context.Background(), EvalSuite{ProjectID: frozen.ProjectID, BlueprintVersionID: v.ID})
 	if err == nil {
 		_, err = es.StageCandidate(context.Background(), su.ID, v.ID, briefPatch(t, v.Content, "b"), PatchMain)
 	}

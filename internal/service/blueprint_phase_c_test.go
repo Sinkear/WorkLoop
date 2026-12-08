@@ -190,9 +190,9 @@ func TestBlueprintProposalDiffListsTouched(t *testing.T) {
 // runInferGoalToEnd creates an infer goal with one worker sub-goal, runs it to
 // done, and returns the goal id. Shape: goal + 1 agent + 1 sub_goal (verified
 // machine) — always the same signature.
-func workflowSquadForDomain(t *testing.T, st *store.Store, domainID, leader string) string {
+func workflowSquadForDomain(t *testing.T, st *store.Store, projectID, leader string) string {
 	t.Helper()
-	name := "wf-sq-" + domainID
+	name := "wf-sq-" + projectID
 	var id string
 	err := st.DB().QueryRowContext(context.Background(), `SELECT id FROM squad WHERE name=?`, name).Scan(&id)
 	if err == nil {
@@ -207,13 +207,13 @@ func workflowSquadForDomain(t *testing.T, st *store.Store, domainID, leader stri
 	return id
 }
 
-func runInferGoalToEnd(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, domainID string) string {
+func runInferGoalToEnd(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, projectID string) string {
 	t.Helper()
 	worker := seedAgent(t, st, "w-"+newID()[:8])
-	squadID := workflowSquadForDomain(t, st, domainID, worker)
+	squadID := workflowSquadForDomain(t, st, projectID, worker)
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "t", AssigneeType: "squad", AssigneeID: squadID,
-		Status: "active", DomainID: domainID,
+		Status: "active", ProjectID: projectID,
 	})
 	if err != nil {
 		t.Fatalf("goal: %v", err)
@@ -328,12 +328,12 @@ func TestInferShapeThreeIsomorphismsDraftV1(t *testing.T) {
 
 // differentShapeGoal builds a done infer goal with TWO sub_goals — a
 // signature distinct from the single-sub_goal shape.
-func differentShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, domainID string) string {
+func differentShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, projectID string) string {
 	t.Helper()
 	worker := seedAgent(t, st, "w2-"+newID()[:8])
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "t2", AssigneeType: "agent", AssigneeID: worker,
-		Status: "active", DomainID: domainID,
+		Status: "active", ProjectID: projectID,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -21,7 +21,7 @@ func TestDeleteAgentCancelsItsSubGoals(t *testing.T) {
 	verifier := seedAgent(t, st, "verifier")
 	domID := seedDomain(t, st)
 
-	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", DomainID: domID})
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: owner, Status: "active", ProjectID: domID})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

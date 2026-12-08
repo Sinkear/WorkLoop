@@ -18,11 +18,11 @@ func TestScheduleCategoryPersists(t *testing.T) {
 	bus := events.NewBus()
 	svc := NewScheduleService(st, bus)
 	agent := seedAgent(t, st, "scheduler")
-	domainID := seedHootlDomain(t, st)
+	projectID := seedHootlDomain(t, st)
 
 	sch, err := svc.Create(ctx, Schedule{
 		Name: "nightly", TitleTemplate: "nightly task", Description: "d",
-		AssigneeType: "agent", AssigneeID: agent, DomainID: domainID,
+		AssigneeType: "agent", AssigneeID: agent, ProjectID: projectID,
 		CronExpression: "0 9 * * *", Timezone: "UTC",
 	})
 	if err != nil {
@@ -58,14 +58,14 @@ func TestScheduleCategoryPersists(t *testing.T) {
 	// An explicit value that disagrees with the project is a client bug.
 	if _, err := svc.Create(ctx, Schedule{
 		Name: "override", TitleTemplate: "t", Description: "d",
-		AssigneeType: "agent", AssigneeID: agent, DomainID: domainID,
+		AssigneeType: "agent", AssigneeID: agent, ProjectID: projectID,
 		CronExpression: "0 10 * * *", Timezone: "UTC", Category: "hitl",
 	}); !errors.Is(err, ErrValidation) {
 		t.Fatalf("override on create must be ErrValidation, got %v", err)
 	}
 	if _, err := svc.Update(ctx, sch.ID, Schedule{
 		Name: sch.Name, TitleTemplate: sch.TitleTemplate, Description: sch.Description,
-		AssigneeType: sch.AssigneeType, AssigneeID: sch.AssigneeID, DomainID: sch.DomainID,
+		AssigneeType: sch.AssigneeType, AssigneeID: sch.AssigneeID, ProjectID: sch.ProjectID,
 		CronExpression: sch.CronExpression, Timezone: sch.Timezone,
 		Category: "hitl",
 	}); !errors.Is(err, ErrValidation) {
@@ -74,12 +74,12 @@ func TestScheduleCategoryPersists(t *testing.T) {
 
 	// The project is the only place to change the commitment: flip it to hitl,
 	// then the same edit is legal and the stored column follows.
-	if _, err := NewDomainService(st, bus).SetAcceptanceLevel(ctx, domainID, "hitl"); err != nil {
+	if _, err := NewDomainService(st, bus).SetAcceptanceLevel(ctx, projectID, "hitl"); err != nil {
 		t.Fatalf("flip project level: %v", err)
 	}
 	updated, err := svc.Update(ctx, sch.ID, Schedule{
 		Name: sch.Name, TitleTemplate: sch.TitleTemplate, Description: sch.Description,
-		AssigneeType: sch.AssigneeType, AssigneeID: sch.AssigneeID, DomainID: sch.DomainID,
+		AssigneeType: sch.AssigneeType, AssigneeID: sch.AssigneeID, ProjectID: sch.ProjectID,
 		CronExpression: sch.CronExpression, Timezone: sch.Timezone,
 		Category: "hitl",
 	})
@@ -106,11 +106,11 @@ func TestScheduleCategoryInvalidRejected(t *testing.T) {
 	bus := events.NewBus()
 	svc := NewScheduleService(st, bus)
 	agent := seedAgent(t, st, "scheduler")
-	domainID := seedDomain(t, st)
+	projectID := seedDomain(t, st)
 
 	_, err := svc.Create(ctx, Schedule{
 		Name: "bad", TitleTemplate: "t", Description: "d",
-		AssigneeType: "agent", AssigneeID: agent, DomainID: domainID,
+		AssigneeType: "agent", AssigneeID: agent, ProjectID: projectID,
 		CronExpression: "0 9 * * *", Timezone: "UTC",
 		Category: "sometimes",
 	})

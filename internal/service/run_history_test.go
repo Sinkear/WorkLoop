@@ -74,7 +74,7 @@ func TestHistoryByAgentJoinsGoalAndOrders(t *testing.T) {
 func mustCreateGoal(t *testing.T, st *store.Store, title, agentID, domID, status string) string {
 	t.Helper()
 	g, err := NewGoalService(st, events.NewBus()).Create(context.Background(), Goal{
-		Title: title, AssigneeType: "agent", AssigneeID: agentID, Status: status, DomainID: domID,
+		Title: title, AssigneeType: "agent", AssigneeID: agentID, Status: status, ProjectID: domID,
 	})
 	if err != nil {
 		t.Fatalf("create goal %s: %v", title, err)

@@ -21,13 +21,13 @@ import (
 // self-contained (see differentShapeGoal for the pattern).
 var noiseRound int
 
-func noisyShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, domainID string) string {
+func noisyShapeGoal(t *testing.T, gs *GoalService, rs *RunService, st *store.Store, projectID string) string {
 	t.Helper()
 	worker := seedAgent(t, st, "w3-"+newID()[:8])
-	squadID := workflowSquadForDomain(t, st, domainID, worker)
+	squadID := workflowSquadForDomain(t, st, projectID, worker)
 	g, err := gs.Create(context.Background(), Goal{
 		Title: "tn", AssigneeType: "squad", AssigneeID: squadID,
-		Status: "active", DomainID: domainID,
+		Status: "active", ProjectID: projectID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestNearMissSkeletonTripleDraftsApproximate(t *testing.T) {
 	// marked (cap counting relies on it).
 	var drafted int
 	if err := st.DB().QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM infer_shape WHERE domain_id=? AND drafted=1`, dom).Scan(&drafted); err != nil {
+		`SELECT COUNT(*) FROM infer_shape WHERE project_id=? AND drafted=1`, dom).Scan(&drafted); err != nil {
 		t.Fatal(err)
 	}
 	if drafted != 1 {
@@ -198,7 +198,7 @@ func TestAutoRoundsCapZeroDisablesEmergentDraft(t *testing.T) {
 	// Recording still happened — the cap never regresses visibility.
 	var shapes int
 	if err := st.DB().QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FROM infer_shape WHERE domain_id=?`, dom).Scan(&shapes); err != nil {
+		`SELECT COUNT(*) FROM infer_shape WHERE project_id=?`, dom).Scan(&shapes); err != nil {
 		t.Fatal(err)
 	}
 	if shapes != 3 {

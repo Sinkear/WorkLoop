@@ -64,7 +64,7 @@ func TestHandoffCancelsOldOwnerRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestHandoffToHumanCancelsAllRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestCancelStopsRunningRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestHandoffWindowStampMarksHandedOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestIngestRunFinishedRecordsSessionOnHandoffCutRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed domain: %v", err)
 	}
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestIngestRunFinishedStaleTokenDoesNotOverwriteSession(t *testing.T) {
 	goalSvc := service.NewGoalService(st, bus)
 	goalSvc.SetRunService(runSvc)
 	runSvc.SetGoalService(goalSvc)
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestPriorSessionSkipsCancelledRunSession(t *testing.T) {
 		t.Fatalf("seed domain: %v", err)
 	}
 	goalSvc := service.NewGoalService(st, bus)
-	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", DomainID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
+	goal, err := goalSvc.Create(ctx, service.Goal{Title: "g", ProjectID: dom.ID, AssigneeType: "agent", AssigneeID: agentA.ID, Status: "active"})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
 	}

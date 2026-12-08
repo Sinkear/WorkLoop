@@ -814,7 +814,7 @@ func (s *TemplateApplyService) ApplySquad(ctx context.Context, templateID string
 		return nil, err
 	}
 	// A scratch domain is the goal default project — agent/squad goals require
-	// a domain_id. Created only when the squad resolved (res.Squad != nil); a
+	// a project_id. Created only when the squad resolved (res.Squad != nil); a
 	// failed apply leaves the domain uncreated so the user isn't left with a
 	// phantom project. The domain rides the squad's final name.
 	if res.Squad != nil {
@@ -850,7 +850,7 @@ func (s *TemplateApplyService) ensureScratchDomain(ctx context.Context, name str
 		return nil, NewValidationError("scratch domain 名不能为空")
 	}
 	// Reuse an existing same-named domain of any type.
-	if id := s.domainIDByName(ctx, name); id != "" {
+	if id := s.projectIDByName(ctx, name); id != "" {
 		if d, err := s.domainSvc.Get(ctx, id); err == nil && d != nil {
 			return d, nil
 		}
@@ -874,8 +874,8 @@ func (s *TemplateApplyService) ensureScratchDomain(ctx context.Context, name str
 		map[string]any{"name": name})
 }
 
-// domainIDByName resolves a domain id by exact name (” = not found).
-func (s *TemplateApplyService) domainIDByName(ctx context.Context, name string) string {
+// projectIDByName resolves a domain id by exact name (” = not found).
+func (s *TemplateApplyService) projectIDByName(ctx context.Context, name string) string {
 	var id string
 	_ = s.st.DB().QueryRowContext(ctx, `SELECT id FROM domain WHERE name=?`, name).Scan(&id)
 	return id
@@ -925,7 +925,7 @@ func (s *TemplateApplyService) ApplyAgent(ctx context.Context, templateID string
 		go s.pushSkills(out.ID)
 	}
 	// The scratch domain is the goal default project — without it the user
-	// can't create an agent-typed goal (GoalService.Create requires domain_id).
+	// can't create an agent-typed goal (GoalService.Create requires project_id).
 	dom, derr := s.ensureScratchDomain(ctx, finalName)
 	if derr != nil {
 		res.Items = append(res.Items, ApplyItem{Kind: "domain", Name: finalName, Action: "failed", Error: derr.Error()})
@@ -937,12 +937,12 @@ func (s *TemplateApplyService) ApplyAgent(ctx context.Context, templateID string
 	}
 	s.MarkApplied(ctx, TemplateKindAgent, templateID, out.ID, out.Name)
 	res.SuggestedGoal = spec.SuggestedGoal
-	domainID := "-"
+	projectID := "-"
 	if res.Domain != nil {
-		domainID = res.Domain.ID
+		projectID = res.Domain.ID
 	}
 	logging.Infof("template-apply: agent template %s applied as agent %s + domain %s (%d item(s))",
-		templateID, out.ID, domainID, len(res.Items))
+		templateID, out.ID, projectID, len(res.Items))
 	return res, nil
 }
 
@@ -1208,7 +1208,7 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 		}
 		goal, err := s.goalSvc.Create(ctx, Goal{
 			Title: g.Title, Description: g.Description,
-			DomainID: createdDomain.ID, AssigneeType: assigneeType,
+			ProjectID: createdDomain.ID, AssigneeType: assigneeType,
 			AssigneeID: assigneeID, Status: status, CreatedByType: "human",
 		})
 		if err != nil {
@@ -1228,7 +1228,7 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 		sch, err := s.schedSvc.Create(ctx, Schedule{
 			Name: sc.Name, TitleTemplate: sc.Title, Description: sc.Description,
 			AssigneeType: assigneeType, AssigneeID: assigneeID,
-			DomainID: createdDomain.ID, CronExpression: sc.Cron,
+			ProjectID: createdDomain.ID, CronExpression: sc.Cron,
 			Timezone: localTimezone(), Enabled: true,
 		})
 		if err != nil {

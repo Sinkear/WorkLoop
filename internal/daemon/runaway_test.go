@@ -57,7 +57,7 @@ func TestReapRunawayRun(t *testing.T) {
 		`UPDATE domain SET max_run_duration=1 WHERE id=?`, dom.ID); err != nil {
 		t.Fatal(err)
 	}
-	g, err := goalSvc.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", DomainID: dom.ID})
+	g, err := goalSvc.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: agentA, Status: "active", ProjectID: dom.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestScratchDeliverSkipsGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := gs.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: agent, Status: "active", DomainID: dom.ID})
+	g, err := gs.Create(ctx, service.Goal{Title: "g", AssigneeType: "agent", AssigneeID: agent, Status: "active", ProjectID: dom.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

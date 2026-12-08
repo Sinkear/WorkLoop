@@ -331,7 +331,7 @@ export default function WorkbenchPage() {
               <TrainingProgressRow
                 key={loop.goal_id}
                 loop={loop}
-                project={projectName.get(loop.domain_id)}
+                project={projectName.get(loop.project_id)}
               />
             ))}
           </div>
@@ -361,7 +361,7 @@ export default function WorkbenchPage() {
                   <ApprovalGateRow
                     key={`${gate.goal_id}:${gate.node_key}`}
                     gate={gate}
-                    project={projectName.get(gate.domain_id)}
+                    project={projectName.get(gate.project_id)}
                     onConsume={() => markAttentionSeen([attentionKeyOfGate(gate)])}
                   />
                 ))}
@@ -372,7 +372,7 @@ export default function WorkbenchPage() {
                   <GoalRow
                     key={goal.id}
                     goal={goal}
-                    project={projectName.get(goal.domain_id)}
+                    project={projectName.get(goal.project_id)}
                     owner={ownerOf(goal)}
                     session={sessionByGoal.get(goal.id)}
                     onConsume={() => markAttentionSeen([attentionKeyOfGoal(goal)])}
@@ -398,7 +398,7 @@ export default function WorkbenchPage() {
                   <GoalRow
                     key={goal.id}
                     goal={goal}
-                    project={projectName.get(goal.domain_id)}
+                    project={projectName.get(goal.project_id)}
                     owner={ownerOf(goal)}
                     session={sessionByGoal.get(goal.id)}
                   />
@@ -423,7 +423,7 @@ export default function WorkbenchPage() {
                   <GoalRow
                     key={goal.id}
                     goal={goal}
-                    project={projectName.get(goal.domain_id)}
+                    project={projectName.get(goal.project_id)}
                     owner={ownerOf(goal)}
                     session={sessionByGoal.get(goal.id)}
                   />
@@ -486,7 +486,7 @@ export default function WorkbenchPage() {
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm text-ink">{schedule.name}</div>
                       <div className="truncate text-[11px] text-ink-3">
-                        {projectName.get(schedule.domain_id) || "未知项目"} · {schedule.cron_expression} · {schedule.timezone}
+                        {projectName.get(schedule.project_id) || "未知项目"} · {schedule.cron_expression} · {schedule.timezone}
                       </div>
                     </div>
                     <span className="shrink-0 font-mono text-[11px] text-ink-3">{until(schedule.next_run_at)}</span>
@@ -514,8 +514,8 @@ export default function WorkbenchPage() {
             ) : (
               <div className="divide-y divide-line">
                 {projects.slice(0, 4).map((project) => {
-                  const goalCount = allGoals.filter((g) => g.domain_id === project.id).length;
-                  const scheduleCount = (schedules ?? []).filter((s) => s.domain_id === project.id).length;
+                  const goalCount = allGoals.filter((g) => g.project_id === project.id).length;
+                  const scheduleCount = (schedules ?? []).filter((s) => s.project_id === project.id).length;
                   return (
                     <Link
                       key={project.id}
@@ -756,7 +756,7 @@ function ReviewRow({ session, projects }: { session: RsiSession; projects: Map<s
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm text-ink">{session.goal_title}</div>
         <div className="mt-0.5 truncate text-[11px] text-ink-3">
-          {projects.get(session.domain_id) || "未知项目"} · {session.finding_count} 个发现 ·{" "}
+          {projects.get(session.project_id) || "未知项目"} · {session.finding_count} 个发现 ·{" "}
           {STATUS_LABEL[session.status] ?? session.status}
         </div>
       </div>

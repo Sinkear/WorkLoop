@@ -47,7 +47,7 @@ const RETRYABLE = ["waiting", "failed", "ready"];
 // 分析进行中页面靠轮询刷新；这里只用于文案。
 const IN_FLIGHT = ["waiting", "analyzing"];
 
-// 迭代头部上下文：会话行只带 goal_id / domain_id，项目名、小队名与工作流版本
+// 迭代头部上下文：会话行只带 goal_id / project_id，项目名、小队名与工作流版本
 // 要从 goal + domains/squads/agents 里 join。拆成独立组件，useGoal 才只在
 // 会话确实关联任务时挂载（goal_id 为空时不发请求）。
 function ReviewContext({
@@ -64,8 +64,8 @@ function ReviewContext({
   const { data: squads } = useSquads();
   const { data: agents } = useAgents();
 
-  const domainId = goal?.domain_id || fallbackDomainId;
-  const domain = domains?.find((d) => d.id === domainId);
+  const projectId = goal?.project_id || fallbackDomainId;
+  const domain = domains?.find((d) => d.id === projectId);
   // 归属优先取会话快照（迭代发生时的 squad/工作流），旧会话没有快照才回退到 goal：
   // 任务被改派之后，历史迭代的归属不应该跟着变。
   const squadId = session.squad_id || (goal?.assignee_type === "squad" ? goal.assignee_id : "");
@@ -92,13 +92,13 @@ function ReviewContext({
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
       <span>
         项目{" "}
-        {domainId ? (
+        {projectId ? (
           <Link
-            href={`/projects/${domainId}`}
+            href={`/projects/${projectId}`}
             className="text-ink-2 transition-colors hover:text-accent"
-            title={domain?.name || domainId}
+            title={domain?.name || projectId}
           >
-            {domain?.name || domainId.slice(0, 8)}
+            {domain?.name || projectId.slice(0, 8)}
           </Link>
         ) : (
           <span className="text-ink-2">—</span>
@@ -251,7 +251,7 @@ export default function TrainingDetailPage() {
         <ReviewContext
           session={session}
           goalId={session.goal_id}
-          fallbackDomainId={session.domain_id}
+          fallbackDomainId={session.project_id}
         />
       )}
 

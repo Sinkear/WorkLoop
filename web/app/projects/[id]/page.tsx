@@ -43,9 +43,9 @@ export default function ProjectDetailPage() {
   const [copied, setCopied] = useState(false);
 
   const projectGoals = (goals ?? [])
-    .filter((g) => g.domain_id === id)
+    .filter((g) => g.project_id === id)
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  const projectSchedules = (schedules ?? []).filter((s) => s.domain_id === id);
+  const projectSchedules = (schedules ?? []).filter((s) => s.project_id === id);
   const activeGoals = projectGoals.filter((g) => g.status === "active").length;
 
   const copy = async () => {

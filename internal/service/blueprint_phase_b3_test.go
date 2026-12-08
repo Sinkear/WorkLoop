@@ -146,7 +146,7 @@ func routerScenario(t *testing.T, summary string, wantChosen string, wantFallbac
 	bs := NewBlueprintService(st, events.NewBus())
 	v := seedPublishedContent(t, bs, "router-bp", routerJSON(worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "router goal", Description: "d", DomainID: domID,
+		Title: "router goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})
@@ -277,7 +277,7 @@ func gateScenario(t *testing.T) (*GoalService, *RunService, *store.Store, string
 	bs := NewBlueprintService(st, events.NewBus())
 	v := seedPublishedContent(t, bs, "gate-bp", gateJSON(worker))
 	g, err := gs.Create(ctx, Goal{
-		Title: "gate goal", Description: "d", DomainID: domID,
+		Title: "gate goal", Description: "d", ProjectID: domID,
 		AssigneeType: "agent", AssigneeID: owner, Status: "backlog",
 		BlueprintVersionID: v.ID,
 	})

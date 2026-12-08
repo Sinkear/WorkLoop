@@ -16,7 +16,7 @@ func envChangeSeedGoal(t *testing.T, gs *GoalService, st *store.Store) string {
 	owner := seedAgent(t, st, "env-change-owner")
 	domID := seedDomain(t, st)
 	g, err := gs.Create(context.Background(), Goal{
-		Title: "环境变更", DomainID: domID, AssigneeType: "agent", AssigneeID: owner,
+		Title: "环境变更", ProjectID: domID, AssigneeType: "agent", AssigneeID: owner,
 		Status: "backlog", Category: "hitl",
 	})
 	if err != nil {
@@ -188,7 +188,7 @@ func TestEnvChangeNodeKeyMustBeACompiledNode(t *testing.T) {
 	content := strings.ReplaceAll(bpJSON("环境变更", "do the work"), "agent:WORKER", "agent:"+worker)
 	ver := seedPublishedContent(t, bs, "env-node", content)
 	g, err := gs.Create(ctx, Goal{
-		Title: "环境变更节点", DomainID: dom, AssigneeType: "agent", AssigneeID: owner,
+		Title: "环境变更节点", ProjectID: dom, AssigneeType: "agent", AssigneeID: owner,
 		Status: "active", Category: "hitl", BlueprintVersionID: ver.ID,
 	})
 	if err != nil {

@@ -96,7 +96,7 @@ workloop create schedule --name "每日巡检" --title "每日巡检" --cron "0 
 可选：`--description`、`--assignee_type`。`--category` 同样从项目派生，不是自由选项。
 
 ```json
-{"status":"created","message":"✅ 已创建定时任务：每日巡检（0 9 * * *），下次执行 11-21 09:00（本地时间）","entity":{"id":"8091a2b3c4d5e6f708192a3b4c5d6e7f","name":"每日巡检","cron_expression":"0 9 * * *","domain_id":"d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809"}}
+{"status":"created","message":"✅ 已创建定时任务：每日巡检（0 9 * * *），下次执行 11-21 09:00（本地时间）","entity":{"id":"8091a2b3c4d5e6f708192a3b4c5d6e7f","name":"每日巡检","cron_expression":"0 9 * * *","project_id":"d4e5f6a7b8c9d0e1f2a3b4c5d6e7f809"}}
 ```
 
 解读：定时任务**没有** `need_fields` 补问路径，缺字段直接回失败，所以先问全再一次调用。Web 打开 `/schedules` 查看或停用。

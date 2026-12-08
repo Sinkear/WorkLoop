@@ -47,7 +47,7 @@ func newTestHandlers(t *testing.T) (*Handlers, *store.Store, string) {
 	h.Mount(mux)
 
 	for _, title := range []string{"oldest", "middle", "newest"} {
-		if _, err := gs.Create(ctx, service.Goal{Title: title, AssigneeType: "agent", AssigneeID: agent.ID, Status: "active", DomainID: dom.ID}); err != nil {
+		if _, err := gs.Create(ctx, service.Goal{Title: title, AssigneeType: "agent", AssigneeID: agent.ID, Status: "active", ProjectID: dom.ID}); err != nil {
 			t.Fatalf("create goal %q: %v", title, err)
 		}
 	}

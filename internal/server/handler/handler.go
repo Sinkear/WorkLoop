@@ -299,9 +299,9 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /goals/{goalID}/hooks", h.bindGoalHook)
 	mux.HandleFunc("GET /goals/{goalID}/hooks", h.listGoalHooks)
 	mux.HandleFunc("DELETE /goals/{goalID}/hooks/{bindingID}", h.unbindGoalHook)
-	mux.HandleFunc("POST /domains/{domainID}/hooks", h.bindDomainHook)
-	mux.HandleFunc("GET /domains/{domainID}/hooks", h.listDomainHooks)
-	mux.HandleFunc("DELETE /domains/{domainID}/hooks/{bindingID}", h.unbindDomainHook)
+	mux.HandleFunc("POST /domains/{projectID}/hooks", h.bindDomainHook)
+	mux.HandleFunc("GET /domains/{projectID}/hooks", h.listDomainHooks)
+	mux.HandleFunc("DELETE /domains/{projectID}/hooks/{bindingID}", h.unbindDomainHook)
 	mux.HandleFunc("POST /teams/import", h.importTeam)
 	mux.HandleFunc("GET /teams/import", h.listTeamImports)
 	mux.HandleFunc("GET /teams/import/{runId}", h.getTeamImport)
@@ -1412,7 +1412,7 @@ type domainWebhookDelivery struct {
 }
 
 type domainWebhookResponse struct {
-	DomainID       string                  `json:"domain_id"`
+	ProjectID       string                  `json:"project_id"`
 	Provider       string                  `json:"provider"`
 	Repo           string                  `json:"repo"`
 	Path           string                  `json:"path"`
@@ -1469,7 +1469,7 @@ func (h *Handlers) getDomainWebhook(w http.ResponseWriter, r *http.Request) {
 	provider := domainWebhookProvider(d)
 	secret, source := h.effectiveWebhookSecret(r.Context(), d)
 	out := domainWebhookResponse{
-		DomainID:       d.ID,
+		ProjectID:       d.ID,
 		Provider:       provider,
 		Repo:           d.IssueRepo,
 		Path:           "/webhooks/" + provider,
