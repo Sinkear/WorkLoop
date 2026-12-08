@@ -1176,3 +1176,42 @@ CREATE TABLE IF NOT EXISTS eval_constraint (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_eval_constraint_domain ON eval_constraint(project_id);
+
+-- eval_job: the durable unit of long-running evaluation work (agent case
+-- authoring, training rounds, rejudging, proposals, case validation). A single
+-- agent turn can run for minutes; running it inside the HTTP request that asked
+-- for it made an outer gateway time out first (HTML 504) and, because the
+-- handler used r.Context(), a closed tab cancelled the turn and the drafted
+-- cases were never persisted. The job row is what makes the work outlive both
+-- the request and the process.
+--
+-- state:     pending|running|done|failed|rejected|interrupted
+--            (rejected = the suite changed under the worker, e.g. frozen;
+--             interrupted = left running by a previous process)
+-- subject_id: the case id for kind=validate, '' for suite-level kinds — it is
+--            part of the idempotency key so two different cases can validate in
+--            parallel while a second click on the same one cannot.
+CREATE TABLE IF NOT EXISTS eval_job (
+    id         TEXT PRIMARY KEY,
+    suite_id   TEXT NOT NULL,
+    kind       TEXT NOT NULL,                     -- generate_cases|rounds|rejudge|propose|validate
+    subject_id TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT 'pending',
+    stage      TEXT NOT NULL DEFAULT '',
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    payload    TEXT NOT NULL DEFAULT '{}',
+    result     TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_job_suite ON eval_job(suite_id, created_at);
+-- At most ONE pending/running job per (suite, kind, subject): a second click
+-- while a turn is in flight returns the same id instead of starting a second
+-- turn. This replaces holding the in-process suite mutex across a whole agent
+-- turn — the guard now lives in the database, so it is multi-instance safe and
+-- survives a restart. A finished row leaves the partial index, so retrying
+-- after done/failed works normally.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_job_active
+    ON eval_job(suite_id, kind, subject_id)
+    WHERE state IN ('pending', 'running');

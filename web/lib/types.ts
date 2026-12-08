@@ -1441,6 +1441,31 @@ export type EvalCaseAuthorResult = {
   cases: EvalCase[];
 };
 
+// 评测集长任务（Issue #10）：提交立刻回 202 + job_id，之后轮询这个形状。
+// result 是原同步端点返回的同一个 payload（不同 kind 形状不同，调用方按
+// kind 断言），state 见 web/lib/eval-jobs.ts 的终态列表。
+export type EvalJobKind = "generate_cases" | "rounds" | "rejudge" | "propose" | "validate";
+export type EvalJobState = "pending" | "running" | "done" | "failed" | "rejected" | "interrupted";
+export type EvalJob = {
+  id: string;
+  suite_id: string;
+  kind: EvalJobKind;
+  subject_id: string;
+  state: EvalJobState;
+  stage: string;
+  elapsed_ms: number;
+  result?: unknown;
+  error: string;
+  created_at: string;
+  updated_at: string;
+};
+export type EvalJobAccepted = {
+  job_id: string;
+  suite_id: string;
+  kind: EvalJobKind;
+  state: EvalJobState;
+};
+
 export type EvalRun = {
   id: string;
   suite_id: string;

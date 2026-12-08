@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sinkear/workloop/internal/authscope"
@@ -73,6 +74,11 @@ type Handlers struct {
 	RSI *service.RSIService
 	// Eval is the Phase E evaluation-set service (nil = feature off).
 	Eval *service.EvalService
+	// Jobs runs the long evaluation tasks off the request path (nil = built on
+	// first submit from Eval; a test may inject one with a shorter timeout).
+	Jobs *service.EvalJobRunner
+	// jobsOnce guards the lazy build of Jobs (see eval_jobs.go).
+	jobsOnce sync.Once
 	// EvalExec holds the executor + judge used by the two execution endpoints.
 	// nil = reads work, runs answer 409.
 	EvalExec *service.EvalRuntime
@@ -190,6 +196,9 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /eval/suites", h.createEvalSuite)
 	mux.HandleFunc("GET /eval/suites/{id}", h.getEvalSuite)
 	mux.HandleFunc("POST /eval/suites/{id}/cases", h.addEvalCase)
+	mux.HandleFunc("POST /eval/suites/{id}/jobs", h.submitEvalJobEndpoint)
+	mux.HandleFunc("GET /eval/suites/{id}/jobs", h.listEvalJobs)
+	mux.HandleFunc("GET /eval/jobs/{id}", h.getEvalJob)
 	mux.HandleFunc("POST /eval/suites/{id}/generate-cases", h.generateEvalCases)
 	mux.HandleFunc("POST /eval/suites/{id}/freeze", h.freezeEvalSuite)
 	mux.HandleFunc("GET /eval/suites/{id}/runs", h.listEvalRuns)
