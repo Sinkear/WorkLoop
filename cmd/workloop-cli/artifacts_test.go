@@ -129,3 +129,24 @@ func TestCollectNodeArtifactsSizeCap(t *testing.T) {
 		t.Fatalf("oversize artifact must fail, got %v", err)
 	}
 }
+
+// A declared artifact must never resolve into the project-level inputs linked
+// into the sandbox (materials/ and assets/). Even if a blueprint sneaks such a
+// path in, the runtime refuses it.
+func TestCollectNodeArtifactsRejectsInputLinks(t *testing.T) {
+	work := t.TempDir()
+	for _, name := range []string{"materials", "assets"} {
+		in := t.TempDir()
+		if err := os.WriteFile(filepath.Join(in, "x.md"), []byte("input"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(in, filepath.Join(work, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := collectNodeArtifacts(work, []link.RunArtifactSpec{
+			{Name: name, Path: name + "/x.md", Required: true},
+		}); err == nil {
+			t.Fatalf("artifact into %s/ must be refused", name)
+		}
+	}
+}

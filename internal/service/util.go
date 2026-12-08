@@ -191,8 +191,28 @@ func ScratchDomainRoot(domainName string) string {
 	return filepath.Join(RunsRoot(), "scratch", SanitizeDirName(domainName))
 }
 
-// ScratchGoalDir is a scratch goal's persistent project directory — the
-// branch analog: the goal's durable state lives HERE across runs.
+// ScratchGoalDir is a scratch goal's durable record directory (its work
+// sandbox plus sub-goal dirs). The branch analog: the goal's durable state
+// lives HERE across runs.
 func ScratchGoalDir(domainName, goalID string) string {
 	return filepath.Join(ScratchDomainRoot(domainName), "goals", goalID)
+}
+
+// ScratchGoalWorkDir is the goal's mutable sandbox. The workspace reader and
+// the executor both root here; materials/ and assets/ inside are links to
+// pinned project-level versions.
+func ScratchGoalWorkDir(domainName, goalID string) string {
+	return filepath.Join(ScratchGoalDir(domainName, goalID), "work")
+}
+
+// ScratchProjectMaterialsDir is the project's read-only input root:
+// versions/<resolved-key>/ snapshots plus a `current` symlink.
+func ScratchProjectMaterialsDir(domainName string) string {
+	return filepath.Join(ScratchDomainRoot(domainName), "materials")
+}
+
+// ScratchProjectAssetsDir is the project's durable promoted-asset root:
+// versions/<n>/ immutable snapshots plus a `current` symlink.
+func ScratchProjectAssetsDir(domainName string) string {
+	return filepath.Join(ScratchDomainRoot(domainName), "assets")
 }

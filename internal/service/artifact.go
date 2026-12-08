@@ -17,6 +17,7 @@ import (
 // Get; List intentionally omits it so the goal page can stay metadata-only.
 type RunArtifact struct {
 	ID        string `json:"id"`
+	DomainID  string `json:"domain_id"`
 	RunID     string `json:"run_id"`
 	GoalID    string `json:"goal_id"`
 	SubGoalID string `json:"sub_goal_id"`
@@ -92,11 +93,12 @@ func (s *ArtifactService) SaveRunArtifacts(ctx context.Context, runID string, in
 	if totalContent > maxArtifactBatchBytes {
 		return NewValidationError(fmt.Sprintf("artifact upload exceeds the %d-byte per-run cap", maxArtifactBatchBytes))
 	}
-	var goalID, subGoalID, role string
+	var goalID, subGoalID, role, domainID string
 	var attempt int
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT goal_id, sub_goal_id, attempt, role FROM run WHERE id=?`, runID).
-		Scan(&goalID, &subGoalID, &attempt, &role)
+		`SELECT r.goal_id, r.sub_goal_id, r.attempt, r.role, COALESCE(g.domain_id,'')
+		 FROM run r JOIN goal g ON g.id = r.goal_id WHERE r.id=?`, runID).
+		Scan(&goalID, &subGoalID, &attempt, &role, &domainID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -178,9 +180,9 @@ func (s *ArtifactService) SaveRunArtifacts(ctx context.Context, runID string, in
 	for _, in := range kept {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR REPLACE INTO run_artifact
-			   (id,run_id,goal_id,sub_goal_id,node_key,attempt,name,path,media_type,size,sha256,encoding,content,created_at)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			newID(), runID, goalID, subGoalID, nodeKey, attempt, in.Name, in.Path,
+			   (id,domain_id,run_id,goal_id,sub_goal_id,node_key,attempt,name,path,media_type,size,sha256,encoding,content,created_at)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			newID(), domainID, runID, goalID, subGoalID, nodeKey, attempt, in.Name, in.Path,
 			in.MediaType, in.Size, in.SHA256, in.Encoding, in.Content, ts); err != nil {
 			return fmt.Errorf("insert artifact %s: %w", in.Name, err)
 		}
@@ -218,11 +220,11 @@ func isValidUTF8(data []byte) bool {
 	return strings.ToValidUTF8(string(data), "\uFFFD") == string(data)
 }
 
-const artifactSelect = `SELECT id,run_id,goal_id,sub_goal_id,node_key,attempt,name,path,media_type,size,sha256,encoding,created_at FROM run_artifact`
+const artifactSelect = `SELECT id,domain_id,run_id,goal_id,sub_goal_id,node_key,attempt,name,path,media_type,size,sha256,encoding,created_at FROM run_artifact`
 
 func scanArtifact(row interface{ Scan(...any) error }) (*RunArtifact, error) {
 	var a RunArtifact
-	if err := row.Scan(&a.ID, &a.RunID, &a.GoalID, &a.SubGoalID, &a.NodeKey, &a.Attempt,
+	if err := row.Scan(&a.ID, &a.DomainID, &a.RunID, &a.GoalID, &a.SubGoalID, &a.NodeKey, &a.Attempt,
 		&a.Name, &a.Path, &a.MediaType, &a.Size, &a.SHA256, &a.Encoding, &a.CreatedAt); err != nil {
 		return nil, err
 	}
@@ -255,6 +257,36 @@ func (s *ArtifactService) ListByRun(ctx context.Context, runID string) ([]RunArt
 		artifactSelect+` WHERE run_id=? ORDER BY name`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list run artifacts: %w", err)
+	}
+	defer rows.Close()
+	out := []RunArtifact{}
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// ListByDomain is the project-level catalog: every goal's frozen outputs,
+// optionally narrowed to one goal. The project page groups by goal.
+func (s *ArtifactService) ListByDomain(ctx context.Context, domainID, goalID string) ([]RunArtifact, error) {
+	domainID = strings.TrimSpace(domainID)
+	if domainID == "" {
+		return nil, NewFieldRequiredError("domain id")
+	}
+	query := artifactSelect + ` WHERE domain_id=?`
+	args := []any{domainID}
+	if g := strings.TrimSpace(goalID); g != "" {
+		query += ` AND goal_id=?`
+		args = append(args, g)
+	}
+	query += ` ORDER BY goal_id, node_key, attempt, created_at, name`
+	rows, err := s.st.DB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list project artifacts: %w", err)
 	}
 	defer rows.Close()
 	out := []RunArtifact{}

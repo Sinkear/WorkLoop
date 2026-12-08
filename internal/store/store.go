@@ -111,6 +111,11 @@ func Open(path string) (*Store, error) {
 		// Scratch projects can carry a pinned materials source (a benchmark/
 		// case repo). JSON: {git_url, ref, path}. Repo domains keep ''.
 		`ALTER TABLE domain ADD COLUMN materials TEXT NOT NULL DEFAULT ''`,
+		// Artifact snapshots are catalogued at the project (domain) level so a
+		// project can browse every goal's deliverables. Added after the table
+		// first shipped; fresh DBs get it from schema.sql.
+		`ALTER TABLE run_artifact ADD COLUMN domain_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_run_artifact_domain ON run_artifact(domain_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(domain_id, received_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_repo ON webhook_delivery(repo, received_at)`,
 		// Per-connection webhook routing: one delivery row can now name the

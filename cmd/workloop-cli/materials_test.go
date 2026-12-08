@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,12 +11,14 @@ import (
 	"github.com/Sinkear/workloop/internal/paths"
 )
 
-// TestMaterializeMaterials covers the scratch materials contract: a pinned
-// subdirectory copied read-only into the goal workspace, a symlink for
-// sub-goal workdirs, and a re-copy when the branch tip moves. Nothing is ever
-// committed back to the source.
-func TestMaterializeMaterials(t *testing.T) {
-	t.Setenv("WORKLOOP_HOME", t.TempDir())
+// TestProjectInputs covers the project→goal layering: a pinned materials
+// version lives under the PROJECT root, assets start at version 0, and the
+// goal sandbox only gets links. A goal pins its versions; changing the
+// project ref gives a NEW goal a new version without mutating the old one.
+func TestProjectInputs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
 	ctx := context.Background()
 	src := t.TempDir()
 	mustGit := func(args ...string) {
@@ -42,73 +45,120 @@ func TestMaterializeMaterials(t *testing.T) {
 	mustGit("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
 	mustGit("branch", "-M", "main")
 
+	domain := "案例 项目"
 	p := link.RunDispatchParams{
-		GoalID: "goal-materials", DomainName: "案例 项目",
+		GoalID: "goal-1", DomainName: domain,
 		Materials: &link.RunMaterials{GitURL: "file://" + src, Path: "cases/case-a"},
 	}
-	goalRoot := paths.ScratchGoal(sanitizeName(p.DomainName), p.GoalID)
-	got, err := materializeMaterials(ctx, p, goalRoot)
-	if err != nil {
-		t.Fatalf("materialize: %v", err)
-	}
-	if want := filepath.Join(goalRoot, "materials"); got != want {
-		t.Fatalf("materials dir = %q, want %q", got, want)
-	}
-	dataPath := filepath.Join(goalRoot, "materials", "cases/case-a/data.md")
-	b, err := os.ReadFile(dataPath)
-	if err != nil || string(b) != "v1\n" {
-		t.Fatalf("materialized file: %q, %v", b, err)
-	}
-	if _, err := os.Stat(filepath.Join(goalRoot, "materials", "cases/other/ignore.md")); !os.IsNotExist(err) {
-		t.Fatalf("path filter must copy only the declared subdir, got %v", err)
-	}
-	info, err := os.Stat(dataPath)
-	if err != nil || info.Mode().Perm()&0o222 != 0 {
-		t.Fatalf("materials must be read-only, mode=%v err=%v", info.Mode(), err)
-	}
-	if _, err := os.Stat(filepath.Join(got, ".git")); !os.IsNotExist(err) {
-		t.Fatalf("cache .git must not be copied into the workspace")
-	}
-
-	// Sub-goal workdir: a symlink to the goal-level copy, same relative path.
-	sgWorkdir := filepath.Join(goalRoot, "sg", "sg-1")
-	if err := os.MkdirAll(sgWorkdir, 0o755); err != nil {
+	workdir := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p.SubGoalID = "sg-1"
-	if _, err := materializeMaterials(ctx, p, sgWorkdir); err != nil {
-		t.Fatalf("materialize subgoal: %v", err)
+	in, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("prepare inputs: %v", err)
 	}
-	linkInfo, err := os.Lstat(filepath.Join(sgWorkdir, "materials"))
-	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("subgoal materials should be a symlink: %v %v", linkInfo, err)
-	}
-	sgData, err := os.ReadFile(filepath.Join(sgWorkdir, "materials", "cases/case-a/data.md"))
-	if err != nil || string(sgData) != "v1\n" {
-		t.Fatalf("subgoal read through link: %q %v", sgData, err)
+	if err := linkGoalInputs(workdir, in); err != nil {
+		t.Fatalf("link inputs: %v", err)
 	}
 
-	// A goal's materials are immutable once materialized: a branch move must
-	// not silently change the inputs of a goal already in flight. A NEW goal
-	// resolves the moved branch.
+	// Project-level materials, not per-goal copies.
+	projectMats := paths.ScratchProjectMaterials(sanitizeName(domain))
+	if !pathHasPrefix(in.MaterialsDir, projectMats) {
+		t.Fatalf("materials dir %q must live under project root %q", in.MaterialsDir, projectMats)
+	}
+	dataPath := filepath.Join(in.MaterialsDir, "cases/case-a/data.md")
+	if b, err := os.ReadFile(dataPath); err != nil || string(b) != "v1\n" {
+		t.Fatalf("materialized file: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(in.MaterialsDir, "cases/other/ignore.md")); !os.IsNotExist(err) {
+		t.Fatalf("path filter must copy only the declared subdir, got %v", err)
+	}
+	if info, err := os.Stat(dataPath); err != nil || info.Mode().Perm()&0o222 != 0 {
+		t.Fatalf("materials must be read-only, mode=%v err=%v", info.Mode(), err)
+	}
+	// The sandbox sees materials/ and assets/ as links, never copies.
+	for _, name := range []string{"materials", "assets"} {
+		info, err := os.Lstat(filepath.Join(workdir, name))
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s should be a symlink in the sandbox: %v %v", name, info, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(workdir, "materials", "cases/case-a/data.md")); err != nil || string(b) != "v1\n" {
+		t.Fatalf("read through sandbox link: %q %v", b, err)
+	}
+	// Assets v0 is the empty immutable baseline.
+	if in.AssetsVer != 0 {
+		t.Fatalf("assets baseline version = %d, want 0", in.AssetsVer)
+	}
+	if _, err := os.Stat(in.AssetsDir); err != nil {
+		t.Fatalf("assets v0 dir missing: %v", err)
+	}
+	// Provenance marker records the pinned input versions.
+	var marker struct {
+		Materials map[string]string `json:"materials"`
+		Assets    map[string]int    `json:"assets"`
+	}
+	raw, err := os.ReadFile(filepath.Join(paths.ScratchGoal(sanitizeName(domain), p.GoalID), goalInputsMarker))
+	if err != nil || json.Unmarshal(raw, &marker) != nil {
+		t.Fatalf("inputs marker: %v %v", raw, err)
+	}
+	if marker.Materials["sha"] == "" || marker.Assets["version"] != 0 {
+		t.Fatalf("inputs marker wrong: %+v", marker)
+	}
+
+	// The project is pinned: a moved branch does not change the existing
+	// project's materials. Changing the declared ref does.
 	write("cases/case-a/data.md", "v2\n")
 	mustGit("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
 	mustGit("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2")
-	if _, err := materializeMaterials(ctx, p, goalRoot); err != nil {
-		t.Fatalf("materialize existing goal: %v", err)
+	mustGit("branch", "main2")
+	p.GoalID = "goal-2"
+	work2 := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	if err := os.MkdirAll(work2, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	b, err = os.ReadFile(dataPath)
-	if err != nil || string(b) != "v1\n" {
-		t.Fatalf("existing goal materials must stay pinned: %q %v", b, err)
+	in2, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("second goal: %v", err)
 	}
-	newGoal := p
-	newGoal.GoalID = "goal-materials-2"
-	newRoot := paths.ScratchGoal(sanitizeName(newGoal.DomainName), newGoal.GoalID)
-	if _, err := materializeMaterials(ctx, newGoal, newRoot); err != nil {
-		t.Fatalf("materialize new goal: %v", err)
+	if b, _ := os.ReadFile(filepath.Join(in2.MaterialsDir, "cases/case-a/data.md")); string(b) != "v1\n" {
+		t.Fatalf("existing project must stay pinned to v1, got %q", b)
 	}
-	b, err = os.ReadFile(filepath.Join(newRoot, "materials", "cases/case-a/data.md"))
-	if err != nil || string(b) != "v2\n" {
-		t.Fatalf("new goal should see the moved branch: %q %v", b, err)
+	p.GoalID = "goal-3"
+	p.Materials.Ref = "main2"
+	work3 := paths.ScratchGoalWork(sanitizeName(domain), p.GoalID)
+	if err := os.MkdirAll(work3, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	in3, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("third goal: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(in3.MaterialsDir, "cases/case-a/data.md")); string(b) != "v2\n" {
+		t.Fatalf("changed ref should materialize v2, got %q", b)
+	}
+	if in3.MaterialsDir == in.MaterialsDir {
+		t.Fatalf("changed ref must create a distinct immutable version dir")
+	}
+}
+
+func pathHasPrefix(path, prefix string) bool {
+	rel, err := filepath.Rel(prefix, path)
+	return err == nil && rel != ".." && !filepath.IsAbs(rel) && !(len(rel) >= 2 && rel[:2] == "..")
+}
+
+// chmodTreeWritable lets t.TempDir cleanup remove read-only version trees.
+func chmodTreeWritable(root string) {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		} else {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
 }

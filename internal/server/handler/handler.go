@@ -95,6 +95,8 @@ type Handlers struct {
 	Workspace *service.WorkspaceService
 	// Artifacts stores the immutable snapshots of declared node outputs.
 	Artifacts *service.ArtifactService
+	// Assets promotes goal artifacts into durable project-level assets.
+	Assets *service.AssetService
 	// Hooks is the lifecycle-hooks registry + bus-subscribed executor
 	// (spec: tmp/hooks-spec.md v0.2). nil-safe: absent = hook endpoints
 	// return 500s and no lifecycle firing (tests may omit it).
@@ -148,9 +150,16 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	// repo-less counterpart of git branches). List one dir; read one file.
 	mux.HandleFunc("GET /goals/{id}/workspace", h.getGoalWorkspace)
 	mux.HandleFunc("GET /goals/{id}/workspace/file", h.getGoalWorkspaceFile)
+	// Project-level workspace: materials/ (pinned), assets/ (promoted) and the
+	// goal list. The task page only sees one goal's sandbox.
+	mux.HandleFunc("GET /domains/{id}/workspace", h.getProjectWorkspace)
+	mux.HandleFunc("GET /domains/{id}/workspace/file", h.getProjectWorkspaceFile)
 	// Declared node outputs: immutable snapshots per run/attempt. Metadata by
 	// goal/run; raw content by artifact id (ETag = sha256).
 	mux.HandleFunc("GET /goals/{id}/artifacts", h.listGoalArtifacts)
+	mux.HandleFunc("GET /domains/{id}/artifacts", h.listProjectArtifacts)
+	mux.HandleFunc("POST /domains/{id}/assets/promote", h.promoteProjectAsset)
+	mux.HandleFunc("GET /domains/{id}/assets/versions", h.listProjectAssetVersions)
 	mux.HandleFunc("GET /runs/{id}/artifacts", h.listRunArtifacts)
 	mux.HandleFunc("GET /artifacts/{id}", h.getArtifact)
 	mux.HandleFunc("POST /goals/{id}/blueprint-gates/{nodeKey}", h.resolveBlueprintGate)

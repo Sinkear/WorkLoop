@@ -91,9 +91,30 @@ func GoalWorktree(goalID string) string { return filepath.Join(Runs(), "deliver-
 // ScratchDomain is a scratch domain's persistent project root.
 func ScratchDomain(name string) string { return filepath.Join(Runs(), "scratch", name) }
 
-// ScratchGoal is a scratch goal's durable project directory.
+// ScratchGoal is a scratch goal's durable record directory (work sandbox +
+// sub-goals). Project-level inputs/assets live one level up, under
+// ScratchDomain, and are shared by every goal of the project.
 func ScratchGoal(domainName, goalID string) string {
 	return filepath.Join(ScratchDomain(domainName), "goals", goalID)
+}
+
+// ScratchGoalWork is the goal's mutable sandbox — the only directory an agent
+// writes. materials/ and assets/ inside it are links to pinned project-level
+// versions.
+func ScratchGoalWork(domainName, goalID string) string {
+	return filepath.Join(ScratchGoal(domainName, goalID), "work")
+}
+
+// ScratchProjectMaterials is the project's read-only input root. Versions are
+// keyed by the resolved source SHA; current is a symlink to the active one.
+func ScratchProjectMaterials(domainName string) string {
+	return filepath.Join(ScratchDomain(domainName), "materials")
+}
+
+// ScratchProjectAssets is the project's durable, promoted asset root.
+// versions/<n> are immutable; current is a symlink to the active version.
+func ScratchProjectAssets(domainName string) string {
+	return filepath.Join(ScratchDomain(domainName), "assets")
 }
 
 // Proc is a processor run's scratch directory.

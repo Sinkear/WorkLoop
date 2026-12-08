@@ -88,6 +88,10 @@ import {
   listSubGoals,
   listGoalWorkspace,
   listGoalArtifacts,
+  listProjectWorkspace,
+  listProjectArtifacts,
+  listProjectAssetVersions,
+  promoteProjectAsset,
   createSubGoal,
   listSubGoalVerifications,
   listGoalChanges,
@@ -195,6 +199,9 @@ export const qk = {
   goalSubGoals: (goalId: string) => ["goals", goalId, "sub-goals"] as const,
   goalWorkspace: (goalId: string, path: string) => ["goals", goalId, "workspace", path] as const,
   goalArtifacts: (goalId: string) => ["goals", goalId, "artifacts"] as const,
+  projectWorkspace: (domainId: string, path: string) => ["domains", domainId, "workspace", path] as const,
+  projectArtifacts: (domainId: string) => ["domains", domainId, "artifacts"] as const,
+  projectAssetVersions: (domainId: string) => ["domains", domainId, "asset-versions"] as const,
   goalChanges: (goalId: string) => ["goals", goalId, "changes"] as const,
   subGoalVerifications: (goalId: string, subGoalId: string) =>
     ["goals", goalId, "sub-goals", subGoalId, "verifications"] as const,
@@ -762,6 +769,42 @@ export function useGoalArtifacts(goalId: string) {
     queryKey: qk.goalArtifacts(goalId),
     queryFn: () => listGoalArtifacts(goalId),
     refetchInterval: 5000,
+  });
+}
+
+// Project-level workspace: materials/ (pinned inputs), assets/ (promoted) and
+// the goal list. Only scratch projects expose it.
+export function useProjectWorkspace(domainId: string, path: string) {
+  return useQuery({
+    queryKey: qk.projectWorkspace(domainId, path),
+    queryFn: () => listProjectWorkspace(domainId, path),
+  });
+}
+
+export function useProjectArtifacts(domainId: string) {
+  return useQuery({
+    queryKey: qk.projectArtifacts(domainId),
+    queryFn: () => listProjectArtifacts(domainId),
+    refetchInterval: 10000,
+  });
+}
+
+export function useProjectAssetVersions(domainId: string) {
+  return useQuery({
+    queryKey: qk.projectAssetVersions(domainId),
+    queryFn: () => listProjectAssetVersions(domainId),
+  });
+}
+
+export function usePromoteProjectAsset(domainId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { artifact_id: string; path: string; note?: string }) =>
+      promoteProjectAsset(domainId, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.projectAssetVersions(domainId) });
+      qc.invalidateQueries({ queryKey: ["domains", domainId, "workspace"] });
+    },
   });
 }
 

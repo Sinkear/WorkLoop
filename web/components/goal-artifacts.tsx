@@ -1,9 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Download, FileText, Image as ImageIcon, Loader2, Package, RefreshCw } from "lucide-react";
+import { Download, FileText, Image as ImageIcon, Loader2, Package, RefreshCw, Upload } from "lucide-react";
 import { Button, Empty, SectionCard, Skeleton } from "@/components/ui";
-import { useGoalArtifacts } from "@/lib/queries";
+import { useGoalArtifacts, usePromoteProjectAsset } from "@/lib/queries";
 import { Markdown } from "@/components/markdown";
 import { getGoalArtifactText, goalArtifactUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -33,11 +33,27 @@ function fmtSize(n?: number): string {
 
 type Group = { key: string; nodeKey: string; attempt: number; firstAt: string; items: RunArtifact[] };
 
-export function GoalArtifacts({ goalId, className }: { goalId: string; className?: string }) {
+export function GoalArtifacts({
+  goalId,
+  domainId,
+  canPromote = false,
+  className,
+}: {
+  goalId: string;
+  domainId: string;
+  /** Project assets exist only for scratch projects. */
+  canPromote?: boolean;
+  className?: string;
+}) {
   const { data, isLoading, isFetching, error, refetch } = useGoalArtifacts(goalId);
+  const promote = usePromoteProjectAsset(domainId);
   const [selected, setSelected] = useState<RunArtifact | null>(null);
   const [preview, setPreview] = useState<{ text: string; error: string } | null>(null);
   const [raw, setRaw] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promotePath, setPromotePath] = useState("");
+  const [promoteNote, setPromoteNote] = useState("");
+  const [promoteMsg, setPromoteMsg] = useState("");
 
   const groups = useMemo<Group[]>(() => {
     const map = new Map<string, Group>();
@@ -59,6 +75,10 @@ export function GoalArtifacts({ goalId, className }: { goalId: string; className
     setSelected(a);
     setPreview(null);
     setRaw(false);
+    setPromoteOpen(false);
+    setPromoteMsg("");
+    setPromotePath(a.path || a.name);
+    setPromoteNote("");
     if (IMAGE_EXT.test(a.path || a.name)) return;
     if (!textualArtifact(a)) {
       setPreview({ text: "", error: "二进制文件，页面不做文本预览，请下载原文件" });
@@ -178,6 +198,20 @@ export function GoalArtifacts({ goalId, className }: { goalId: string; className
                   {raw ? "渲染" : "源码"}
                 </button>
               )}
+              {canPromote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromoteOpen((v) => !v);
+                    setPromoteMsg("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-3 hover:text-ink"
+                  title="把这个交付物写入项目资产（生成新的资产版本）"
+                >
+                  <Upload className="h-3 w-3" />
+                  写入项目资产
+                </button>
+              )}
               <a
                 href={goalArtifactUrl(selected.id, true)}
                 className="inline-flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink"
@@ -187,6 +221,47 @@ export function GoalArtifacts({ goalId, className }: { goalId: string; className
                 下载
               </a>
             </div>
+            {promoteOpen && (
+              <div className="space-y-2 border-b border-line bg-surface-2/30 px-2.5 py-2">
+                <p className="text-[11px] leading-relaxed text-ink-3">
+                  promote 会新建一个不可变的项目资产版本；之后启动的 goal 会看到它，已开始的 goal 不受影响。
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={promotePath}
+                    onChange={(e) => setPromotePath(e.target.value)}
+                    placeholder="资产相对路径，例如 topic-bank.json"
+                    className="min-w-0 flex-1 rounded-md border border-line bg-surface-1 px-2 py-1 font-mono text-[11px] text-ink"
+                  />
+                  <button
+                    type="button"
+                    disabled={promote.isPending || !promotePath.trim()}
+                    onClick={() => {
+                      setPromoteMsg("");
+                      promote.mutate(
+                        { artifact_id: selected.id, path: promotePath.trim(), note: promoteNote.trim() || undefined },
+                        {
+                          onSuccess: (out) => setPromoteMsg(`已写入项目资产 v${out.version}`),
+                          onError: (e) => setPromoteMsg(e instanceof Error ? e.message : String(e)),
+                        }
+                      );
+                    }}
+                    className="rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-accent-ink disabled:opacity-60"
+                  >
+                    {promote.isPending ? "写入中…" : "写入"}
+                  </button>
+                </div>
+                <input
+                  value={promoteNote}
+                  onChange={(e) => setPromoteNote(e.target.value)}
+                  placeholder="备注（可选，记录为什么提升为项目资产）"
+                  className="w-full rounded-md border border-line bg-surface-1 px-2 py-1 text-[11px] text-ink"
+                />
+                {promoteMsg && (
+                  <p className="text-[11px] leading-relaxed text-ink-2">{promoteMsg}</p>
+                )}
+              </div>
+            )}
             <div className="max-h-80 overflow-auto p-2.5">
               {isImage ? (
                 // eslint-disable-next-line @next/next/no-img-element

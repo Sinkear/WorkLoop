@@ -109,6 +109,24 @@ func TestArtifactServiceSaveListGet(t *testing.T) {
 		t.Fatalf("decode: %v %v", decoded, err)
 	}
 
+	// 4b. The project catalog sees the same snapshots, and a goal filter works.
+	all, err := svc.ListByDomain(ctx, dom.ID, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("list by domain: %d %v", len(all), err)
+	}
+	for _, a := range all {
+		if a.DomainID != dom.ID {
+			t.Fatalf("artifact lost its project id: %+v", a)
+		}
+	}
+	filtered, err := svc.ListByDomain(ctx, dom.ID, "g-art")
+	if err != nil || len(filtered) != 2 {
+		t.Fatalf("list by domain+goal: %d %v", len(filtered), err)
+	}
+	if none, err := svc.ListByDomain(ctx, dom.ID, "no-such-goal"); err != nil || len(none) != 0 {
+		t.Fatalf("goal filter should be empty: %d %v", len(none), err)
+	}
+
 	// 5. A path that does not match the frozen contract is refused.
 	if err := svc.SaveRunArtifacts(ctx, "r-art", []ArtifactInput{{
 		Name: "report", Path: "outputs/other.md", Content: "x", Encoding: "utf8",

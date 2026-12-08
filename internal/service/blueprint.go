@@ -363,6 +363,9 @@ func validateTaskArtifacts(nodeID string, arts []SpecArtifact, add func(string, 
 		if clean == "materials" || strings.HasPrefix(clean, "materials/") {
 			add("node %q: artifact %q must not write into materials/ (read-only inputs)", nodeID, name)
 		}
+		if clean == "assets" || strings.HasPrefix(clean, "assets/") {
+			add("node %q: artifact %q must not write into assets/ (project assets are promoted, not node outputs)", nodeID, name)
+		}
 		if paths[clean] {
 			add("node %q: duplicate artifact path %q", nodeID, clean)
 		}

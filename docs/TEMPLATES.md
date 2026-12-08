@@ -169,6 +169,14 @@ curl -X POST http://127.0.0.1:${DAEMON_PORT:-47813}/templates/refresh \
 
 案例 / 基准类项目不要绑工作仓：用 `domain.type: scratch` + `spec.materials: {git_url, ref, path}` 声明只读材料源。平台在 run 前把材料按 ref 拷到工作区 `materials/`，agent 产出写 `outputs/`，任务页「工作区」可直接浏览（`GET /goals/{id}/workspace`；v1 仅同机部署）。这样每轮产出不会 push 回材料仓。需要真正改代码的项目仍然用 repo 域 + `spec.workflow`。
 
+scratch 项目按三层组织：
+
+- **项目**（domain）：`materials/`（只读、按 ref pin 的版本目录 + `current` 链接）与 `assets/`（promote 出来的不可变项目资产版本）。项目页「工作区」看这一层。
+- **goal**：`work/` 是唯一可写沙箱，`materials/`、`assets/` 是指向项目级版本的链接；启动时锁住输入版本（`materials` SHA + `assets` version），运行中不受后续 promote/ref 变更影响。
+- **节点**：task 用 `artifacts` 声明 `outputs/*`（name/path/media_type/required）；缺必填产物的 run 直接失败，完成后按 attempt 冻结成交付物快照（`run_artifact`，SHA-256）。
+
+交付物 → 项目资产必须显式 `POST /domains/{id}/assets/promote`（人工批准）。agent 不允许直接写 `assets/`；`materials`、`assets` 也不能作为 artifact 路径。
+
 ### 节点交付物契约
 
 task 节点可以声明不可变的输出快照：
