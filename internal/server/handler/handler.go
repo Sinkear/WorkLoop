@@ -90,6 +90,9 @@ type Handlers struct {
 	// ChatHistory persists the web chat workbench's conversations
 	// (server-side so every browser sees the same history).
 	ChatHistory *service.ChatHistoryService
+	// Workspace reads a scratch goal's persistent project directory (materials
+	// in, outputs out). nil = endpoint unavailable (tests may omit it).
+	Workspace *service.WorkspaceService
 	// Hooks is the lifecycle-hooks registry + bus-subscribed executor
 	// (spec: tmp/hooks-spec.md v0.2). nil-safe: absent = hook endpoints
 	// return 500s and no lifecycle firing (tests may omit it).
@@ -139,6 +142,10 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /goals/{id}/blueprint-gates", h.listBlueprintGates)
 	mux.HandleFunc("GET /goals/{id}/plan-alignment", h.getPlanAlignment)
 	mux.HandleFunc("GET /goals/{id}/env-changes", h.listEnvChanges)
+	// Scratch goal workspace: browse materials/ and outputs/ directly (the
+	// repo-less counterpart of git branches). List one dir; read one file.
+	mux.HandleFunc("GET /goals/{id}/workspace", h.getGoalWorkspace)
+	mux.HandleFunc("GET /goals/{id}/workspace/file", h.getGoalWorkspaceFile)
 	mux.HandleFunc("POST /goals/{id}/blueprint-gates/{nodeKey}", h.resolveBlueprintGate)
 	mux.HandleFunc("GET /goals/{id}/runs", h.listRuns)
 	// Loop 工作台 cost page: per-task cost + context rollup (run usage rows).

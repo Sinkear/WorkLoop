@@ -110,9 +110,22 @@ type projectSpec struct {
 	// placeholder, not the case's real graph. A case package declares its
 	// case workflow here, so applying the project yields the intended chain
 	// and the first goal pins it instead of the two-node placeholder.
-	Workflow  string        `yaml:"workflow,omitempty"`
+	Workflow string `yaml:"workflow,omitempty"`
+	// Materials names a PINNED input source for a scratch project (a
+	// benchmark/case repo). Runs materialize it read-only under the
+	// workspace's materials/ dir; nothing is ever pushed back to it. A repo
+	// project must not carry materials (its own repo is the input).
+	Materials *tplMaterials `yaml:"materials,omitempty"`
 	Goals     []tplGoal     `yaml:"goals"`
 	Schedules []tplSchedule `yaml:"schedules"`
+}
+
+// tplMaterials is the project-level materials source shape. Ref should be a
+// tag or commit SHA; Path is the subdirectory to materialize (” = whole repo).
+type tplMaterials struct {
+	GitURL string `yaml:"git_url"`
+	Ref    string `yaml:"ref"`
+	Path   string `yaml:"path"`
 }
 
 type tplRepoCreate struct {
@@ -1065,6 +1078,9 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 	if dType != "repo" && dType != "scratch" {
 		return res, NewValidationError("domain.type 必须是 repo 或 scratch")
 	}
+	if spec.Materials != nil && dType != "scratch" {
+		return res, NewValidationError("materials 只用于 scratch 项目：repo 项目的输入就是它自己的仓库")
+	}
 	if dType == "repo" && gitURL == "" {
 		return res, NewValidationError("repo 类型项目需要 git_url（或模板声明 repo.create 并提供 repo_token）")
 	}
@@ -1085,10 +1101,19 @@ func (s *TemplateApplyService) ApplyProject(ctx context.Context, templateID stri
 	// DomainService.Create → validateIssueTracking validates it as an id via
 	// mustExist(...WHERE id=?), which rejects the name before the team is
 	// built. The resolved id is patched in by the post-team Update (step 5b).
+	var materials *DomainMaterials
+	if spec.Materials != nil {
+		materials = &DomainMaterials{
+			GitURL: strings.TrimSpace(spec.Materials.GitURL),
+			Ref:    strings.TrimSpace(spec.Materials.Ref),
+			Path:   strings.TrimSpace(spec.Materials.Path),
+		}
+	}
 	domain := Domain{
 		Type: dType, Name: ov.Name, GitURL: gitURL,
 		DefaultBranch: branch, GitIdentity: spec.Domain.GitIdentity,
 		GitCredentials: ov.GitCredentials,
+		Materials:      materials,
 	}
 	// IssueAssignee is NOT set on Create (see above) — the assignee name
 	// resolves to an id only after the team section builds its agents.

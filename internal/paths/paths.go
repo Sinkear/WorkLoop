@@ -13,7 +13,6 @@
 //
 // WORKLOOP_HOME is read on every call (never cached) so tests that set HOME
 // or WORKLOOP_HOME with t.Setenv keep working.
-//
 package paths
 
 import (
@@ -99,6 +98,11 @@ func ScratchGoal(domainName, goalID string) string {
 
 // Proc is a processor run's scratch directory.
 func Proc(runID string) string { return filepath.Join(Runs(), "proc", runID) }
+
+// MaterialsCache is the machine-local cache for a pinned materials source,
+// keyed by a hash of (url, ref). Materialization copies from here; the cache
+// itself is never a workspace and is never pushed.
+func MaterialsCache(key string) string { return filepath.Join(Home(), "materials", key) }
 
 // GoalAgent is the machine-side persistent worktree for a writable run,
 // keyed by (goal, agent) or (goal, sub-goal, agent).

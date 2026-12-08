@@ -251,6 +251,23 @@ func (e *executor) execute(p link.RunDispatchParams) {
 		}()
 	}
 
+	// Scratch projects may carry a pinned materials source. Materialize it
+	// read-only at <workspace>/materials before the agent starts; a fetch or
+	// copy failure is terminal (the brief's paths would otherwise be dead).
+	if p.Scratch && !p.Proc {
+		matsDir, err := materializeMaterials(ctx, p, workdir)
+		if err != nil {
+			e.finish(p, "", "", "failed", "materials: "+err.Error())
+			return
+		}
+		if matsDir != "" {
+			if p.Env == nil {
+				p.Env = map[string]string{}
+			}
+			p.Env["WORKLOOP_MATERIALS_DIR"] = matsDir
+		}
+	}
+
 	// The agent's persona (pushed via config.push) rides AGENTS.md in the
 	// workdir — the runtime loads it natively. The run's CONTEXT layer
 	// (platform background, goal, team, role contract, tool surface —

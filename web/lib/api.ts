@@ -213,6 +213,27 @@ export const continueGoal = (id: string) =>
 
 // ── Sub-goal ──
 export const listSubGoals = (goalId: string) => api<import("./types").SubGoal[]>(`/goals/${goalId}/sub-goals`);
+
+// ── Goal workspace (scratch projects) ──
+export const listGoalWorkspace = (goalId: string, path = "") =>
+  api<import("./types").WorkspaceListing>(
+    `/goals/${goalId}/workspace?path=${encodeURIComponent(path)}`
+  );
+
+export function goalWorkspaceFileUrl(goalId: string, path: string, download = false): string {
+  const q = new URLSearchParams({ path });
+  if (download) q.set("download", "1");
+  return `${API_BASE}/goals/${goalId}/workspace/file?${q.toString()}`;
+}
+
+export async function getGoalWorkspaceFileText(goalId: string, path: string): Promise<string> {
+  const res = await fetch(goalWorkspaceFileUrl(goalId, path));
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(null, text, res.status);
+  }
+  return res.text();
+}
 export const createSubGoal = (
   goalId: string,
   body: { title: string; description?: string; assignee_id: string; verifier_id?: string; depends_on?: string[] }

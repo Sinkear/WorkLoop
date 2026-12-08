@@ -295,6 +295,7 @@ export interface Domain {
   // 项目级验收级别：hitl | hootl | ''（待定）。仓库 webhook 自动建的目标
   // 继承这个级别；'' 时沿用目标默认（hitl）。
   acceptance_level: string;
+  materials?: TplMaterials; // scratch 项目的只读材料源（repo 域恒无）
   created_at: string;
   scratch_dir?: string; // scratch 域的项目目录（repo 域无）——人找产物的路径
 }
@@ -728,8 +729,15 @@ export interface ProjectTemplateSpec {
   domain: TplDomain;
   team?: SquadTemplateSpec; // optional agents+squad riding the project
   workflow?: string; // workflow-template id applied to the team and published as its default
+  materials?: TplMaterials; // scratch projects: pinned input source (benchmark/case repo)
   goals?: TplGoal[];
   schedules?: TplSchedule[];
+}
+
+export interface TplMaterials {
+  git_url: string;
+  ref?: string;
+  path?: string;
 }
 
 export interface TplGoal {
@@ -1537,4 +1545,24 @@ export interface TaskUsage {
   duration_ms: number;
   has_usage: boolean;
   created_at: string;
+}
+
+// ── Goal workspace (scratch projects) ──
+// One task's durable project directory: materials/ (pinned inputs, read-only)
+// + outputs/ and sub-goal dirs (agent products). Repo projects do not expose
+// this view — their durable state is the git branch.
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  dir: boolean;
+  symlink?: boolean;
+  size?: number;
+  modified_at?: string;
+}
+
+export interface WorkspaceListing {
+  exists: boolean;
+  path: string;
+  entries: WorkspaceEntry[];
+  truncated?: boolean;
 }

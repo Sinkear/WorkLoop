@@ -108,6 +108,9 @@ func Open(path string) (*Store, error) {
 		// Project-level acceptance mode ('' = unset → goals default to hitl).
 		// Repo webhook/poll goals inherit it when set.
 		`ALTER TABLE domain ADD COLUMN acceptance_level TEXT NOT NULL DEFAULT ''`,
+		// Scratch projects can carry a pinned materials source (a benchmark/
+		// case repo). JSON: {git_url, ref, path}. Repo domains keep ''.
+		`ALTER TABLE domain ADD COLUMN materials TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_domain ON webhook_delivery(domain_id, received_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_webhook_delivery_repo ON webhook_delivery(repo, received_at)`,
 		// Per-connection webhook routing: one delivery row can now name the

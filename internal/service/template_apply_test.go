@@ -1775,3 +1775,45 @@ spec:
 		t.Fatalf("unknown template: got %v, want %s", err, CodeTemplateNotFound)
 	}
 }
+
+// A scratch project can declare a pinned materials source: apply stores it on
+// the domain (path normalized, ref defaulted) so the executor can materialize
+// it. A repo project must reject the same declaration.
+func TestApplyProjectMaterialsOnScratch(t *testing.T) {
+	c := newTemplateCluster(t)
+	ctx := context.Background()
+	raw := `api_version: workloop/v1
+kind: project-template
+metadata:
+  id: materials-project
+  name: 案例材料项目
+  version: 1.0.0
+spec:
+  domain:
+    type: scratch
+  materials:
+    git_url: https://gitcode.com/Sinkear/workloop-case.git
+    ref: case-v1
+    path: /cases/xhs-creator/
+  goals: []
+`
+	c.putTemplate(t, TemplateKindProject, "materials-project", raw)
+	res, err := c.apply.ApplyProject(ctx, "materials-project", ApplyProjectOverrides{Name: "案例材料项目"})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if res.Domain.Materials == nil {
+		t.Fatalf("materials not stored on the domain")
+	}
+	if res.Domain.Materials.Ref != "case-v1" || res.Domain.Materials.Path != "cases/xhs-creator" {
+		t.Fatalf("materials not normalized: %+v", res.Domain.Materials)
+	}
+
+	repoRaw := strings.Replace(raw, "  domain:\n    type: scratch", "  domain:\n    type: repo\n    git_url: https://github.com/acme/repo.git", 1)
+	repoRaw = strings.Replace(repoRaw, "id: materials-project", "id: materials-repo", 1)
+	c.putTemplate(t, TemplateKindProject, "materials-repo", repoRaw)
+	_, err = c.apply.ApplyProject(ctx, "materials-repo", ApplyProjectOverrides{Name: "代码项目"})
+	if err == nil || !strings.Contains(err.Error(), "materials") {
+		t.Fatalf("repo project must reject materials, got %v", err)
+	}
+}

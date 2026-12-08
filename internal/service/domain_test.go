@@ -243,3 +243,57 @@ func TestDomainAcceptanceLevel(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for missing domain, got %v", err)
 	}
 }
+
+// TestDomainMaterialsScratchOnly covers the scratch project materials source:
+// it round-trips through Create/Get/List, defaults ref to main, survives an
+// unrelated Update, and is rejected on a repo domain.
+func TestDomainMaterialsScratchOnly(t *testing.T) {
+	st := newTestStore(t)
+	svc := NewDomainService(st, events.NewBus())
+	ctx := context.Background()
+
+	d, err := svc.Create(ctx, Domain{
+		Type: "scratch", Name: "小红书案例",
+		Materials: &DomainMaterials{
+			GitURL: "https://gitcode.com/Sinkear/workloop-case.git",
+			Path:   "/cases/xhs-creator/",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create scratch with materials: %v", err)
+	}
+	if d.Materials == nil || d.Materials.Ref != "main" {
+		t.Fatalf("materials ref should default to main: %+v", d.Materials)
+	}
+	if d.Materials.Path != "cases/xhs-creator" {
+		t.Fatalf("materials path not normalized: %q", d.Materials.Path)
+	}
+	got, err := svc.Get(ctx, d.ID)
+	if err != nil || got.Materials == nil || got.Materials.GitURL != d.Materials.GitURL {
+		t.Fatalf("materials did not round-trip: %+v, %v", got, err)
+	}
+	all, err := svc.List(ctx)
+	if err != nil || len(all) != 1 || all[0].Materials == nil {
+		t.Fatalf("list lost materials: %+v, %v", all, err)
+	}
+	// An unrelated edit (the form sends no materials) must preserve them.
+	updated, err := svc.Update(ctx, d.ID, Domain{Name: "小红书案例（改名）"})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Materials == nil || updated.Materials.Path != "cases/xhs-creator" {
+		t.Fatalf("update dropped materials: %+v", updated.Materials)
+	}
+
+	if _, err := svc.Create(ctx, Domain{
+		Name: "代码仓", GitURL: "https://github.com/acme/repo.git",
+		Materials: &DomainMaterials{GitURL: "https://github.com/acme/materials.git"},
+	}); err == nil {
+		t.Fatalf("repo domain must reject materials")
+	}
+	if _, err := svc.Create(ctx, Domain{
+		Type: "scratch", Name: "坏材料", Materials: &DomainMaterials{GitURL: "https://x/y.git", Path: "../escape"},
+	}); err == nil {
+		t.Fatalf("materials.path must reject ..")
+	}
+}

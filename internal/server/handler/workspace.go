@@ -1,0 +1,60 @@
+package handler
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/Sinkear/workloop/internal/service"
+)
+
+// getGoalWorkspace lists one directory of a scratch goal's workspace.
+//
+//	GET /goals/{id}/workspace?path=<relative dir>
+func (h *Handlers) getGoalWorkspace(w http.ResponseWriter, r *http.Request) {
+	if h.Workspace == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("工作区服务未配置"))
+		return
+	}
+	listing, err := h.Workspace.List(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"), 500)
+	if errors.Is(err, service.ErrWorkspaceUnsupported) {
+		writeErr(w, http.StatusNotFound, errors.New("工作区视图目前只支持无仓库项目；代码项目请在工作流 / 变更里查看"))
+		return
+	}
+	writeJSON(w, listing, err)
+}
+
+// getGoalWorkspaceFile serves one workspace file.
+//
+//	GET /goals/{id}/workspace/file?path=<relative file>&download=1
+func (h *Handlers) getGoalWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	if h.Workspace == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("工作区服务未配置"))
+		return
+	}
+	file, err := h.Workspace.ReadFile(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"), 2<<20)
+	if errors.Is(err, service.ErrWorkspaceUnsupported) {
+		writeErr(w, http.StatusNotFound, errors.New("工作区视图目前只支持无仓库项目；代码项目请在工作流 / 变更里查看"))
+		return
+	}
+	if err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	w.Header().Set("Content-Type", file.ContentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	disposition := "inline"
+	if r.URL.Query().Get("download") == "1" {
+		disposition = "attachment"
+	}
+	name := file.Path
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	if name != "" {
+		w.Header().Set("Content-Disposition", disposition+`; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+	_, _ = w.Write(file.Data)
+}

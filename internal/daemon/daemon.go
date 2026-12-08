@@ -2037,12 +2037,12 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		d.runProcessorTask(ctx, q)
 		return
 	}
-	var title, desc, handoff, domainID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, runtimeMachineID string
+	var title, desc, handoff, domainID, gitURL, defaultBranch, domainType, domainName, systemPrompt, argsJSON, rtEnvJSON, sourceRef, gitCredentials, gitIdentity, materialsRaw, runtimeMachineID string
 	var agentName, agentModel, agentType, rtModelsJSON, triggerAuthorName string
 	var triggerAuthor, triggerCommentID, triggerCommentContent, runRole, subGoalID, wakeNote, wakeAnchorID, reviewRequest string
 	var maxConcurrent, maxRunDuration int
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT g.title, g.description, g.handoff_note, d.id, d.git_url, d.default_branch, COALESCE(d.type,''), COALESCE(d.name,''), a.system_prompt, a.name, a.model, COALESCE(a.type,''), d.git_identity,
+		`SELECT g.title, g.description, g.handoff_note, d.id, d.git_url, d.default_branch, COALESCE(d.type,''), COALESCE(d.name,''), a.system_prompt, a.name, a.model, COALESCE(a.type,''), d.git_identity, COALESCE(d.materials,''),
 		        r.args, r.env, COALESCE(r.models,'[]'), COALESCE(r.machine_id,''), a.max_concurrent, d.max_run_duration,
 		        g.source_ref, d.git_credentials, COALESCE(g.review_request,''),
 		        r2.trigger_comment_id, COALESCE(c.author_type, ''), COALESCE(c.content, ''), COALESCE(ca.name,''), r2.role, r2.sub_goal_id, r2.wake_note, COALESCE(r2.wake_anchor,'')
@@ -2054,7 +2054,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		 LEFT JOIN comment c ON c.id = r2.trigger_comment_id
 		 LEFT JOIN agent ca ON ca.id = c.author_id
 		 WHERE r2.id = ?`, q.RunID).
-		Scan(&title, &desc, &handoff, &domainID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
+		Scan(&title, &desc, &handoff, &domainID, &gitURL, &defaultBranch, &domainType, &domainName, &systemPrompt, &agentName, &agentModel, &agentType, &gitIdentity, &materialsRaw, &argsJSON, &rtEnvJSON, &rtModelsJSON, &runtimeMachineID, &maxConcurrent, &maxRunDuration, &sourceRef, &gitCredentials, &reviewRequest, &triggerCommentID, &triggerAuthor, &triggerCommentContent, &triggerAuthorName, &runRole, &subGoalID, &wakeNote, &wakeAnchorID)
 	// Claim visibility: which run, which agent, which role — the panel's
 	// answer to "who is doing what right now". The TITLE travels with the
 	// id: ids are for the system, humans read titles. Emitted AFTER the Scan
@@ -2282,6 +2282,16 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 				}
 			}
 		}
+		// Scratch projects may carry a pinned materials source. It is decoded
+		// here (domain.materials is JSON) and materialized by the executor;
+		// a malformed row degrades to "no materials", never blocks the run.
+		var runMaterials *link.RunMaterials
+		if domainType == "scratch" && strings.TrimSpace(materialsRaw) != "" {
+			var m link.RunMaterials
+			if err := json.Unmarshal([]byte(materialsRaw), &m); err == nil && strings.TrimSpace(m.GitURL) != "" {
+				runMaterials = &m
+			}
+		}
 		d.dispatchToMachine(ctx, q, link.RunDispatchParams{
 			RunID: q.RunID, GoalID: q.GoalID, AgentID: q.AgentID,
 			Role: runRole, SubGoalID: subGoalID, Attempt: q.Attempt,
@@ -2289,7 +2299,7 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 			PersonaPrefix: stewardPersonaPrefix(agentType),
 			Scratch:       domainType == "scratch", DomainName: domainName,
 			DomainID: domainID, GitURL: gitURL, GitCredentials: gitCredentials,
-			DefaultBranch: defaultBranch, GitIdentity: gitIdentity,
+			DefaultBranch: defaultBranch, GitIdentity: gitIdentity, Materials: runMaterials,
 			ACPSpawn: args, Env: dispatchEnv, Model: agentModel,
 			ArtifactFiles:    artifactFiles,
 			ProjectSkillsDir: d.projectSkillsDirFor(ctx, runtimeMachineID, args),

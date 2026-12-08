@@ -86,6 +86,7 @@ import {
   listScheduleRuns,
   listDomains,
   listSubGoals,
+  listGoalWorkspace,
   createSubGoal,
   listSubGoalVerifications,
   listGoalChanges,
@@ -191,6 +192,7 @@ export const qk = {
   goalComments: (goalId: string) => ["goals", goalId, "comments"] as const,
   goalTimeline: (goalId: string) => ["goals", goalId, "timeline"] as const,
   goalSubGoals: (goalId: string) => ["goals", goalId, "sub-goals"] as const,
+  goalWorkspace: (goalId: string, path: string) => ["goals", goalId, "workspace", path] as const,
   goalChanges: (goalId: string) => ["goals", goalId, "changes"] as const,
   subGoalVerifications: (goalId: string, subGoalId: string) =>
     ["goals", goalId, "sub-goals", subGoalId, "verifications"] as const,
@@ -739,6 +741,16 @@ export function useGoalChanges(goalId: string) {
   return useQuery({
     queryKey: qk.goalChanges(goalId),
     queryFn: () => listGoalChanges(goalId),
+  });
+}
+
+// Scratch goal workspace: browse the durable project dir (materials/outputs).
+// Poll while the goal runs so products appear without a manual refresh.
+export function useGoalWorkspace(goalId: string, path: string) {
+  return useQuery({
+    queryKey: qk.goalWorkspace(goalId, path),
+    queryFn: () => listGoalWorkspace(goalId, path),
+    refetchInterval: 5000,
   });
 }
 
