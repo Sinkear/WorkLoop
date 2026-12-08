@@ -26,7 +26,7 @@ type Goal struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	Description  string `json:"description"`
-	ProjectID     string `json:"project_id"`     // owning domain (required for agent/squad goals — v2)
+	ProjectID    string `json:"project_id"`    // owning domain (required for agent/squad goals — v2)
 	AssigneeType string `json:"assignee_type"` // agent | squad | human
 	AssigneeID   string `json:"assignee_id"`
 	Status       string `json:"status"` // backlog|active|done|failed|review|cancelled
@@ -1436,6 +1436,9 @@ func (s *GoalService) Delete(ctx context.Context, goalID string) error {
 		`DELETE FROM chat_message WHERE run_id IN (SELECT id FROM run WHERE goal_id=?)`,
 		`DELETE FROM gate_decision WHERE goal_id=?`,
 		`DELETE FROM run WHERE goal_id=?`,
+		// mention_intent references both goal(id) and comment(id): it must go
+		// before the comment rows it pins.
+		`DELETE FROM mention_intent WHERE goal_id=?`,
 		`DELETE FROM comment WHERE goal_id=?`,
 		`DELETE FROM activity_log WHERE goal_id=?`,
 		`DELETE FROM schedule_run WHERE goal_id=?`,
@@ -1447,10 +1450,22 @@ func (s *GoalService) Delete(ctx context.Context, goalID string) error {
 		`DELETE FROM sub_goal WHERE goal_id=?`,
 		`DELETE FROM consult_request WHERE goal_id=?`,
 		`DELETE FROM handoff_event WHERE goal_id=?`,
+		// RSI tables hang off training_session, which itself FKs goal(id) with
+		// no cascade: reports/findings/rounds must precede the session.
+		`DELETE FROM rsi_finding WHERE report_id IN (SELECT id FROM rsi_report WHERE session_id IN (SELECT id FROM training_session WHERE goal_id=?))`,
+		`DELETE FROM rsi_report WHERE session_id IN (SELECT id FROM training_session WHERE goal_id=?)`,
+		`DELETE FROM rsi_round WHERE session_id IN (SELECT id FROM training_session WHERE goal_id=?)`,
+		`DELETE FROM training_session WHERE goal_id=?`,
+		`DELETE FROM workflow_edge WHERE goal_id=?`,
 		`DELETE FROM goal WHERE id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, goalID); err != nil {
-			return fmt.Errorf("delete goal dependents: %w", err)
+			blocked := goalDeleteBlockingTables(ctx, tx, goalID)
+			if len(blocked) > 0 {
+				return fmt.Errorf("delete goal dependents: goal %s: statement %q: %w (blocking tables: %s)",
+					goalID, stmt, err, strings.Join(blocked, ", "))
+			}
+			return fmt.Errorf("delete goal dependents: goal %s: statement %q: %w", goalID, stmt, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -1459,10 +1474,66 @@ func (s *GoalService) Delete(ctx context.Context, goalID string) error {
 	s.bus.Publish(ctx, events.Event{Topic: "goal:deleted", Payload: map[string]any{
 		"goal_id": goalID, "run_ids": runningRunIDs,
 		"goal_title": goalTitle,
-		"project_id":  projectID, "domain_type": domainType, "domain_name": domainName,
+		"project_id": projectID, "domain_type": domainType, "domain_name": domainName,
 		"git_url": gitURL, "git_credentials": gitCredentials,
 	}})
 	return nil
+}
+
+// goalDeleteBlockingTables lists the tables that still hold rows referencing
+// goalID through a non-cascading FK. It runs only on the delete error path so a
+// failed cleanup names the concrete dependency table instead of surfacing a
+// bare "FOREIGN KEY constraint failed".
+func goalDeleteBlockingTables(ctx context.Context, tx *sql.Tx, goalID string) []string {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table'`)
+	if err != nil {
+		return nil
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil {
+			tables = append(tables, name)
+		}
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return nil
+	}
+
+	var blocking []string
+	for _, table := range tables {
+		quoted := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
+		fkRows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_list(`+quoted+`)`)
+		if err != nil {
+			continue
+		}
+		var refColumns []string
+		for fkRows.Next() {
+			var (
+				id, seq                                     int
+				parent, from, to, onUpdate, onDelete, match string
+			)
+			if fkRows.Scan(&id, &seq, &parent, &from, &to, &onUpdate, &onDelete, &match) != nil {
+				continue
+			}
+			if parent == "goal" && !strings.Contains(strings.ToUpper(onDelete), "CASCADE") {
+				refColumns = append(refColumns, from)
+			}
+		}
+		fkRows.Close()
+		for _, col := range refColumns {
+			var n int
+			err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM `+quoted+` WHERE "`+strings.ReplaceAll(col, `"`, `""`)+`"=?`,
+				goalID).Scan(&n)
+			if err == nil && n > 0 {
+				blocking = append(blocking, table)
+				break
+			}
+		}
+	}
+	return blocking
 }
 
 // AgentOwnsGoal reports whether agentID is the goal's current owner
