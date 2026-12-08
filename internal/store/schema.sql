@@ -483,6 +483,7 @@ CREATE INDEX IF NOT EXISTS idx_project_asset_version_project ON project_asset_ve
 
 CREATE INDEX IF NOT EXISTS idx_run_artifact_goal ON run_artifact(goal_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_run_artifact_run ON run_artifact(run_id);
+CREATE INDEX IF NOT EXISTS idx_run_artifact_project ON run_artifact(project_id, created_at);
 
 -- sub_goal: a work item split off a goal (v2 model, 决策 6-1) — NOT a child
 -- goal: no parent recursion, no own deliver/verification terminal semantics.

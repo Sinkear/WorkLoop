@@ -32,6 +32,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
 
 	"github.com/Sinkear/workloop/internal/gitutil"
 	"github.com/Sinkear/workloop/internal/link"
@@ -104,6 +107,11 @@ func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, go
 	if strings.Contains(sub, "..") {
 		return "", "", "", fmt.Errorf("inputs: invalid materials path %q", p.Materials.Path)
 	}
+	for _, part := range strings.Split(sub, "/") {
+		if part == ".git" {
+			return "", "", "", fmt.Errorf("inputs: materials.path must not include .git")
+		}
+	}
 	matsRoot := paths.ScratchProjectMaterials(sanitizeName(p.DomainName))
 	projectMarker := filepath.Join(matsRoot, materialsSourceMarker)
 	if v, err := readMaterialMarker(projectMarker); err == nil && v.Ref == ref && v.Path == sub && v.GitURL == p.Materials.GitURL {
@@ -125,7 +133,7 @@ func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, go
 		if err := os.MkdirAll(filepath.Join(matsRoot, "versions"), 0o755); err != nil {
 			return "", "", "", fmt.Errorf("inputs: create materials versions: %w", err)
 		}
-		tmp := versionDir + ".tmp-" + strconv.Itoa(os.Getpid())
+		tmp := versionDir + ".tmp-" + uniqueSuffix()
 		_ = os.RemoveAll(tmp)
 		src, dst := cache, tmp
 		if sub != "" {
@@ -178,7 +186,11 @@ func pinGoalAssets(project, goalRoot string) (dir string, version int, err error
 	if err != nil {
 		return "", 0, err
 	}
-	if err := os.WriteFile(goalMarker, []byte(strconv.Itoa(v)), 0o644); err != nil {
+	tmp := goalMarker + ".tmp-" + uniqueSuffix()
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(v)), 0o644); err != nil {
+		return "", 0, fmt.Errorf("inputs: pin assets version: %w", err)
+	}
+	if err := os.Rename(tmp, goalMarker); err != nil {
 		return "", 0, fmt.Errorf("inputs: pin assets version: %w", err)
 	}
 	return dir, v, nil
@@ -212,7 +224,7 @@ func updateCurrentSymlink(root, target string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("inputs: create root: %w", err)
 	}
-	tmp := filepath.Join(root, ".current.tmp")
+	tmp := filepath.Join(root, ".current.tmp-"+uniqueSuffix())
 	_ = os.Remove(tmp)
 	if err := os.Symlink(target, tmp); err != nil {
 		return fmt.Errorf("inputs: link current: %w", err)
@@ -240,10 +252,14 @@ func linkGoalInputs(workdir string, in *projectInputs) error {
 func replaceSymlink(workdir, name, target string) error {
 	linkPath := filepath.Join(workdir, name)
 	if info, err := os.Lstat(linkPath); err == nil {
-		if info.Mode()&os.ModeSymlink == 0 && !info.IsDir() {
-			return fmt.Errorf("inputs: %s exists and is not a link", name)
+		if info.Mode()&os.ModeSymlink == 0 {
+			// Never delete a real directory (agent output or an upgrading
+			// workspace); a real file is equally not ours to replace.
+			return fmt.Errorf("inputs: %s exists as a real path; refusing to replace it", name)
 		}
-		_ = os.RemoveAll(linkPath)
+		if err := os.Remove(linkPath); err != nil {
+			return fmt.Errorf("inputs: clear old link %s: %w", name, err)
+		}
 	}
 	rel, err := filepath.Rel(workdir, target)
 	if err != nil {
@@ -264,7 +280,12 @@ func writeGoalInputsMarker(goalRoot string, in *projectInputs) error {
 	if err != nil {
 		return fmt.Errorf("inputs: encode marker: %w", err)
 	}
-	return os.WriteFile(filepath.Join(goalRoot, goalInputsMarker), b, 0o644)
+	path := filepath.Join(goalRoot, goalInputsMarker)
+	tmp := path + ".tmp-" + uniqueSuffix()
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 type materialMarker struct {
@@ -293,7 +314,7 @@ func writeMaterialMarker(path string, v materialMarker) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
+	tmp := path + ".tmp-" + uniqueSuffix()
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
@@ -304,6 +325,45 @@ func writeMaterialMarker(path string, v materialMarker) error {
 // commit SHA. A full SHA cache hit needs no network; a tag/branch refreshes
 // once per project materialization (the project marker then keeps it stable).
 func ensureMaterialsCache(ctx context.Context, cache, url, ref string) (string, error) {
+	var resolved string
+	err := withFileLock(cache+".lock", func() error {
+		var e error
+		resolved, e = ensureMaterialsCacheLocked(ctx, cache, url, ref)
+		return e
+	})
+	return resolved, err
+}
+
+// withFileLock serializes one materials cache across concurrent CLI runs on
+// the same machine. Flock is released by the OS if the process dies.
+func withFileLock(path string, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+var tempSeq uint64
+
+func uniqueSuffix() string {
+	n := atomic.AddUint64(&tempSeq, 1)
+	return strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatUint(n, 36)
+}
+
+func ensureMaterialsCacheLocked(ctx context.Context, cache, url, ref string) (string, error) {
+	// The cache's .git/config must never keep a credentialed URL on disk.
+	defer func() {
+		_, _ = runGit(context.Background(), cache, "remote", "set-url", "origin", gitutil.SanitizeURL(url))
+	}()
 	if _, err := os.Stat(filepath.Join(cache, ".git")); err != nil {
 		if err := os.RemoveAll(cache); err != nil {
 			return "", err
@@ -369,7 +429,7 @@ func copyMaterialsTree(src, dst string) error {
 		if rel == "." {
 			return os.MkdirAll(dst, 0o755)
 		}
-		if rel == ".git" {
+		if d.IsDir() && d.Name() == ".git" {
 			return fs.SkipDir
 		}
 		target := filepath.Join(dst, rel)

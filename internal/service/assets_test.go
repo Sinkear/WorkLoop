@@ -75,6 +75,19 @@ func TestAssetPromotion(t *testing.T) {
 		t.Fatalf("v1 must stay frozen")
 	}
 
+	// An orphan version dir (crash between rename and record) is not reused.
+	orphan := filepath.Join(assets, "versions", "5")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "orphan.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, err = svc.Promote(ctx, dom.ID, "a1", "topic-bank/current-topic.md", "")
+	if err != nil || v != 6 {
+		t.Fatalf("orphan version must advance next, got v=%d err=%v", v, err)
+	}
+
 	// Cross-project artifact is refused.
 	if _, err := svc.Promote(ctx, other.ID, "a1", "x.md", ""); err == nil {
 		t.Fatalf("artifact from another project must be refused")

@@ -297,3 +297,30 @@ func TestDomainMaterialsScratchOnly(t *testing.T) {
 		t.Fatalf("materials.path must reject ..")
 	}
 }
+
+// Lossy sanitization must not let two scratch projects share one on-disk
+// materials/assets tree.
+func TestDomainScratchRootCollision(t *testing.T) {
+	st := newTestStore(t)
+	svc := NewDomainService(st, events.NewBus())
+	ctx := context.Background()
+	if _, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a b"}); err != nil {
+		t.Fatalf("create first scratch: %v", err)
+	}
+	if _, err := svc.Create(ctx, Domain{Type: "scratch", Name: "a.b"}); err == nil {
+		t.Fatalf("colliding scratch root must be refused")
+	}
+	// A repo project does not own a scratch root, so the same sanitized name
+	// is not a conflict.
+	if _, err := svc.Create(ctx, Domain{Name: "a/b", GitURL: "https://github.com/acme/a.git"}); err != nil {
+		t.Fatalf("repo name must not be constrained by scratch roots: %v", err)
+	}
+	// Rename collision is checked too.
+	other, err := svc.Create(ctx, Domain{Type: "scratch", Name: "other"})
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	if _, err := svc.Update(ctx, other.ID, Domain{Name: "a b"}); err == nil {
+		t.Fatalf("rename onto an existing scratch root must be refused")
+	}
+}

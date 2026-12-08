@@ -2319,7 +2319,12 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 		// the executor's outputs.
 		var expectedArtifacts []link.RunArtifactSpec
 		if runRole == "subgoal" {
-			for _, a := range service.ParseResolvedArtifacts(nodeConfig) {
+			specs, perr := service.ParseResolvedArtifacts(nodeConfig)
+			if perr != nil {
+				d.failRun(ctx, q, "artifact contract is malformed: "+perr.Error())
+				return
+			}
+			for _, a := range specs {
 				expectedArtifacts = append(expectedArtifacts, link.RunArtifactSpec{
 					Name: a.Name, Path: a.Path, MediaType: a.MediaType, Required: a.Required,
 				})

@@ -137,6 +137,20 @@ func TestWorkspaceLayering(t *testing.T) {
 		}
 	}
 
+	// A sandbox link may not be repointed at an arbitrary directory. Only
+	// targets inside this project's own materials/assets trees are readable.
+	evil := t.TempDir()
+	if err := os.WriteFile(filepath.Join(evil, "host-secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(work, "materials"))
+	if err := os.Symlink(evil, filepath.Join(work, "materials")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReadGoalFile(ctx, "goal-ws", "materials/host-secret.txt", 1<<20); err == nil {
+		t.Fatalf("repointed materials link must not be readable")
+	}
+
 	// Repo projects have no workspace view.
 	repo, _ := NewDomainService(st, events.NewBus()).Create(ctx, Domain{Name: "代码项目", GitURL: "https://github.com/acme/repo.git"})
 	if _, err := st.DB().ExecContext(ctx,

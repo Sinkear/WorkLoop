@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Download,
@@ -51,6 +51,7 @@ export function GoalWorkspace({ goalId, className }: { goalId: string; className
   const [path, setPath] = useState("");
   const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [preview, setPreview] = useState<{ text: string; error: string } | null>(null);
+  const previewReq = useRef(0);
   const listing = useGoalWorkspace(goalId, path);
   const data = listing.data;
   const isImage = selected ? IMAGE_EXT.test(selected.name) : false;
@@ -62,13 +63,16 @@ export function GoalWorkspace({ goalId, className }: { goalId: string; className
   }, [path]);
 
   async function openFile(entry: WorkspaceEntry) {
+    const req = ++previewReq.current;
     setSelected(entry);
     setPreview(null);
     if (IMAGE_EXT.test(entry.name)) return; // rendered via the raw URL
     try {
       const text = await getGoalWorkspaceFileText(goalId, entry.path);
+      if (previewReq.current !== req) return;
       setPreview({ text, error: "" });
     } catch (e) {
+      if (previewReq.current !== req) return;
       setPreview({ text: "", error: e instanceof Error ? e.message : String(e) });
     }
   }
