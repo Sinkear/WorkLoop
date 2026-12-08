@@ -218,6 +218,12 @@ func Open(path string) (*Store, error) {
 		`ALTER TABLE training_session ADD COLUMN critical_path_ms INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE training_session ADD COLUMN parallel_speedup REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE training_session ADD COLUMN finding_count INTEGER NOT NULL DEFAULT 0`,
+		// Agent-led RSI: every triggered analysis gets an analysis run before
+		// the session can become ready. Old rows keep '' (rules-only/legacy).
+		`ALTER TABLE training_session ADD COLUMN analysis_state TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE training_session ADD COLUMN analysis_run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE training_session ADD COLUMN analysis_decision TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rsi_finding ADD COLUMN source TEXT NOT NULL DEFAULT 'rule'`,
 		// Eval suites (RSI-SCOPE-2026-12 P1): columns on the two RSI ledgers.
 		// The tables live in schema.sql; an old DB keeps its rows and gains
 		// these columns with empty defaults.

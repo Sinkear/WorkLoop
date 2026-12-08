@@ -33,7 +33,7 @@ import {
 } from "@/components/ui";
 import { useBlueprints, useDomains, useEvalSuites, useTrainingLifecycle } from "@/lib/queries";
 import { cn, relTime } from "@/lib/utils";
-import type { Blueprint, EvalSuite, LoopEvalRound, TrainingLoop } from "@/lib/types";
+import type { Blueprint, EvalSuite, LoopEvalRound, RsiAnalysisState, TrainingLoop } from "@/lib/types";
 
 type Tone = "default" | "muted" | "accent" | "warn" | "err";
 type Stage = {
@@ -162,6 +162,12 @@ function taskStage(loop: TrainingLoop): Stage {
   };
 }
 
+function analysisHint(state: RsiAnalysisState): string {
+  if (state === "queued") return "分析 agent 已入队";
+  if (state === "running") return "分析 agent 正在裁决";
+  return "发现随分析产出";
+}
+
 function findingsStage(loop: TrainingLoop): Stage {
   const session = loop.session;
   if (!session) {
@@ -177,8 +183,18 @@ function findingsStage(loop: TrainingLoop): Stage {
     return {
       label: "迭代发现",
       value: "分析中",
-      hint: "发现随分析产出",
+      hint: analysisHint(session.analysis_state),
       tone: "accent",
+      icon: Search,
+      href: `/training/${session.id}`,
+    };
+  }
+  if (session.status === "failed" && session.analysis_state === "failed") {
+    return {
+      label: "迭代发现",
+      value: "未完成",
+      hint: "分析 agent 未完成裁决，规则候选不作为本轮结论",
+      tone: "muted",
       icon: Search,
       href: `/training/${session.id}`,
     };

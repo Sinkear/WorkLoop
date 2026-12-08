@@ -304,6 +304,11 @@ export function TrainingFindings({ detail }: { detail: RsiDetail }) {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
                     <span>{categoryLabel(f.category)}</span>
+                    {f.source === "agent" && (
+                      <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-300">
+                        Agent 语义发现
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1">
                       置信度
                       <span

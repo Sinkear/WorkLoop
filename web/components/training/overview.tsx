@@ -7,7 +7,7 @@ import { fmtInt, fmtMs, fmtSpeedup, measured, metricNum } from "./format";
 
 // 没有 report 时的状态文案：会话状态机 → 人话。
 // 分析是异步的，用户停在详情页时轮询会把这行字换掉，不用手动刷新。
-function pendingCopy(status: string): { title: string; desc: string } {
+function pendingCopy(status: string, analysisState = ""): { title: string; desc: string } {
   switch (status) {
     case "waiting":
       return {
@@ -15,9 +15,15 @@ function pendingCopy(status: string): { title: string; desc: string } {
         desc: "迭代会话已建好；任务跑到终态后才会冻结编排图并开始分析。",
       };
     case "analyzing":
+      if (analysisState === "queued" || analysisState === "running") {
+        return {
+          title: analysisState === "queued" ? "分析 agent 已入队" : "分析 agent 正在裁决…",
+          desc: "规则阶段已产出候选事实；分析 agent 会逐条裁决候选、补充语义发现并给出下一轮计划。完成后才会标记为 ready。",
+        };
+      }
       return {
         title: "正在分析编排图…",
-        desc: "正在读取当前编排图并计算关键路径/并行度/分派与信息流指标；分析完成后才会冻结为只读快照。重跑期间旧报告不展示。",
+        desc: "先由规则计算关键路径/并行度/分派与信息流事实，再由分析 agent 裁决候选并补充语义发现；完成后才会冻结为只读快照。",
       };
     case "ready":
       return {
@@ -30,6 +36,12 @@ function pendingCopy(status: string): { title: string; desc: string } {
         desc: "运行模式为推理（infer），或采样未命中；只保留了基础指标，没有冻结编排图。",
       };
     case "failed":
+      if (analysisState === "failed") {
+        return {
+          title: "本轮无 agent 完成分析",
+          desc: "分析 agent 未完成裁决；规则阶段的候选事实不作为本轮结论展示，可点右上角「重跑分析」重新让 agent 参与。",
+        };
+      }
       return {
         title: "分析失败",
         desc: "报告生成失败，上一次的报告不再展示；可点右上角「重跑分析」重试，错误信息见下方。",
@@ -45,7 +57,7 @@ export function TrainingOverview({ detail }: { detail: RsiDetail }) {
   // 只有 ready 才展示报告。重跑会把 status 改回 analyzing，但旧的 report
   // 仍会随响应返回——不能按 `!report` 判断，否则会把过期数字当成当前结果。
   if (session.status !== "ready" || !report) {
-    const copy = pendingCopy(session.status);
+    const copy = pendingCopy(session.status, session.analysis_state);
     return (
       <SectionCard title="分析状态">
         <div className="space-y-2 px-4 py-5">
