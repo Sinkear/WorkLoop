@@ -56,9 +56,9 @@ describe("collapsedStorageKey", () => {
     const key = "项目 A/训练#轮 1";
     const storageKey = collapsedStorageKey(key);
     assert.ok(storageKey.startsWith("loop-collapsed:"));
-    // 编码后不含分隔符冲突字符，且同一 key 两次结果一致
+    // 同一 key 结果可复现，且编码后不含原始的空格/斜杠/井号（百分号是转义本身，允许出现）
     assert.equal(storageKey, collapsedStorageKey(key));
-    assert.doesNotMatch(storageKey.slice("loop-collapsed:".length), /[\s/#%]/);
+    assert.doesNotMatch(storageKey.slice("loop-collapsed:".length), /[\s/#]/);
   });
 
   it("不同 group.key 生成不同存储键（各项目互不串号）", () => {
