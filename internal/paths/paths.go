@@ -88,33 +88,35 @@ func RunWorktree(runID string) string { return filepath.Join(Runs(), runID) }
 // GoalWorktree is the ephemeral deliver worktree for a goal.
 func GoalWorktree(goalID string) string { return filepath.Join(Runs(), "deliver-"+goalID) }
 
-// ScratchDomain is a scratch domain's persistent project root.
-func ScratchDomain(name string) string { return filepath.Join(Runs(), "scratch", name) }
+// ScratchDomain is a scratch project's persistent root. The directory key is
+// the immutable project ID (not the mutable, lossy human name), so renames and
+// delete/recreate cycles cannot inherit another project's tree.
+func ScratchDomain(projectID string) string { return filepath.Join(Runs(), "scratch", projectID) }
 
 // ScratchGoal is a scratch goal's durable record directory (work sandbox +
 // sub-goals). Project-level inputs/assets live one level up, under
 // ScratchDomain, and are shared by every goal of the project.
-func ScratchGoal(domainName, goalID string) string {
-	return filepath.Join(ScratchDomain(domainName), "goals", goalID)
+func ScratchGoal(projectID, goalID string) string {
+	return filepath.Join(ScratchDomain(projectID), "goals", goalID)
 }
 
 // ScratchGoalWork is the goal's mutable sandbox — the only directory an agent
 // writes. materials/ and assets/ inside it are links to pinned project-level
 // versions.
-func ScratchGoalWork(domainName, goalID string) string {
-	return filepath.Join(ScratchGoal(domainName, goalID), "work")
+func ScratchGoalWork(projectID, goalID string) string {
+	return filepath.Join(ScratchGoal(projectID, goalID), "work")
 }
 
 // ScratchProjectMaterials is the project's read-only input root. Versions are
 // keyed by the resolved source SHA; current is a symlink to the active one.
-func ScratchProjectMaterials(domainName string) string {
-	return filepath.Join(ScratchDomain(domainName), "materials")
+func ScratchProjectMaterials(projectID string) string {
+	return filepath.Join(ScratchDomain(projectID), "materials")
 }
 
 // ScratchProjectAssets is the project's durable, promoted asset root.
 // versions/<n> are immutable; current is a symlink to the active version.
-func ScratchProjectAssets(domainName string) string {
-	return filepath.Join(ScratchDomain(domainName), "assets")
+func ScratchProjectAssets(projectID string) string {
+	return filepath.Join(ScratchDomain(projectID), "assets")
 }
 
 // Proc is a processor run's scratch directory.

@@ -1,15 +1,18 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Sinkear/workloop/internal/paths"
+	"github.com/Sinkear/workloop/internal/store"
 )
 
 // ErrNotFound is returned by Get* when no row matches.
@@ -161,6 +164,63 @@ func RunsRoot() string {
 	return paths.Runs()
 }
 
+// ScratchRootOwnerMarker records the immutable project ID that owns a scratch
+// root, so a copied/migrated tree can be verified before use.
+const ScratchRootOwnerMarker = ".workloop-project-id"
+
+// MigrateScratchRoots moves pre-ID scratch roots (runs/scratch/<sanitized-name>)
+// to the immutable-ID layout. Idempotent; a destination that already exists
+// wins and the stale source is left untouched for operator inspection.
+func MigrateScratchRoots(ctx context.Context, st *store.Store) error {
+	rows, err := st.DB().QueryContext(ctx,
+		`SELECT id, name FROM domain WHERE type='scratch' ORDER BY created_at`)
+	if err != nil {
+		return fmt.Errorf("scratch roots: list projects: %w", err)
+	}
+	defer rows.Close()
+	type proj struct{ id, name string }
+	var projects []proj
+	for rows.Next() {
+		var p proj
+		if err := rows.Scan(&p.id, &p.name); err != nil {
+			return err
+		}
+		projects = append(projects, p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range projects {
+		realRoot := ScratchDomainRoot(p.id)
+		oldRoot := filepath.Join(paths.Runs(), "scratch", SanitizeDirName(p.name))
+		if info, err := os.Stat(realRoot); err == nil && info.IsDir() {
+			writeRootOwner(realRoot, p.id)
+			continue
+		}
+		if _, err := os.Stat(oldRoot); err != nil || realRoot == oldRoot {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(realRoot), 0o755); err != nil {
+			return fmt.Errorf("scratch roots: create parent: %w", err)
+		}
+		if err := os.Rename(oldRoot, realRoot); err != nil {
+			return fmt.Errorf("scratch roots: move %s -> %s: %w", oldRoot, realRoot, err)
+		}
+		writeRootOwner(realRoot, p.id)
+	}
+	return nil
+}
+
+func writeRootOwner(root, projectID string) {
+	_ = os.MkdirAll(root, 0o755)
+	path := filepath.Join(root, ScratchRootOwnerMarker)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(projectID), 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
 // SanitizeDirName turns a domain name into a safe directory name — a
 // hostile or odd name must not escape the scratch root (no /, no ..).
 func SanitizeDirName(name string) string {
@@ -185,34 +245,34 @@ func SanitizeDirName(name string) string {
 	return out
 }
 
-// ScratchDomainRoot is a scratch domain's persistent project root (named by
-// the sanitized domain name — a human can browse it).
-func ScratchDomainRoot(domainName string) string {
-	return filepath.Join(RunsRoot(), "scratch", SanitizeDirName(domainName))
+// ScratchDomainRoot is a scratch project's persistent root, keyed by the
+// immutable project ID so a rename or delete/recreate cannot inherit a tree.
+func ScratchDomainRoot(projectID string) string {
+	return filepath.Join(RunsRoot(), "scratch", projectID)
 }
 
 // ScratchGoalDir is a scratch goal's durable record directory (its work
 // sandbox plus sub-goal dirs). The branch analog: the goal's durable state
 // lives HERE across runs.
-func ScratchGoalDir(domainName, goalID string) string {
-	return filepath.Join(ScratchDomainRoot(domainName), "goals", goalID)
+func ScratchGoalDir(projectID, goalID string) string {
+	return filepath.Join(ScratchDomainRoot(projectID), "goals", goalID)
 }
 
 // ScratchGoalWorkDir is the goal's mutable sandbox. The workspace reader and
 // the executor both root here; materials/ and assets/ inside are links to
 // pinned project-level versions.
-func ScratchGoalWorkDir(domainName, goalID string) string {
-	return filepath.Join(ScratchGoalDir(domainName, goalID), "work")
+func ScratchGoalWorkDir(projectID, goalID string) string {
+	return filepath.Join(ScratchGoalDir(projectID, goalID), "work")
 }
 
 // ScratchProjectMaterialsDir is the project's read-only input root:
 // versions/<resolved-key>/ snapshots plus a `current` symlink.
-func ScratchProjectMaterialsDir(domainName string) string {
-	return filepath.Join(ScratchDomainRoot(domainName), "materials")
+func ScratchProjectMaterialsDir(projectID string) string {
+	return filepath.Join(ScratchDomainRoot(projectID), "materials")
 }
 
 // ScratchProjectAssetsDir is the project's durable promoted-asset root:
 // versions/<n>/ immutable snapshots plus a `current` symlink.
-func ScratchProjectAssetsDir(domainName string) string {
-	return filepath.Join(ScratchDomainRoot(domainName), "assets")
+func ScratchProjectAssetsDir(projectID string) string {
+	return filepath.Join(ScratchDomainRoot(projectID), "assets")
 }

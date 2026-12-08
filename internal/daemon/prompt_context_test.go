@@ -53,7 +53,7 @@ func TestFixedBlockShape(t *testing.T) {
 	t.Parallel()
 	d, st, goalID, agentID := seedCtx(t)
 	ctx := context.Background()
-	block := d.buildFixedBlock(ctx, goalID, agentID, "B", "owner", "g", "goal desc", "repo", "")
+	block := d.buildFixedBlock(ctx, goalID, agentID, "B", "owner", "g", "goal desc", "repo", "p", "")
 
 	for _, want := range []string{
 		"# Background & Requirements", "# Goal", "# Who You Are", "# Tools",
@@ -79,17 +79,17 @@ func TestFixedBlockRoleContracts(t *testing.T) {
 	t.Parallel()
 	d, _, goalID, agentID := seedCtx(t)
 	ctx := context.Background()
-	owner := d.buildFixedBlock(ctx, goalID, agentID, "B", "owner", "g", "", "repo", "")
+	owner := d.buildFixedBlock(ctx, goalID, agentID, "B", "owner", "g", "", "repo", "p", "")
 	for _, want := range []string{"only what you post as a", "never write ids", "JUDGED, not declared", "workloop subgoal create --title T --assignee <agent-id>"} {
 		if !strings.Contains(owner, want) {
 			t.Fatalf("the owner contract must carry %q", want)
 		}
 	}
-	reviewer := d.buildFixedBlock(ctx, goalID, agentID, "B", "review", "g", "", "repo", "")
+	reviewer := d.buildFixedBlock(ctx, goalID, agentID, "B", "review", "g", "", "repo", "p", "")
 	if !strings.Contains(reviewer, "REVIEW ONLY") || !strings.Contains(reviewer, "never do the work") {
 		t.Fatalf("the reviewer contract must be review-only, got:\n%s", reviewer)
 	}
-	sub := d.buildFixedBlock(ctx, goalID, agentID, "B", "subgoal", "g", "", "repo", "")
+	sub := d.buildFixedBlock(ctx, goalID, agentID, "B", "subgoal", "g", "", "repo", "p", "")
 	if !strings.Contains(sub, "To communicate results, use") {
 		t.Fatalf("the subgoal contract must direct results to goal comment, got:\n%s", sub)
 	}

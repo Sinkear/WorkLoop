@@ -59,10 +59,10 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 	if err != nil {
 		return 0, err
 	}
-	var name, typ string
+	var typ string
 	err = s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, projectID).
-		Scan(&name, &typ)
+		`SELECT COALESCE(type,'') FROM domain WHERE id=?`, projectID).
+		Scan(&typ)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -87,7 +87,7 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	root := ScratchProjectAssetsDir(name)
+	root := ScratchProjectAssetsDir(projectID)
 	versions := filepath.Join(root, "versions")
 	if err := os.MkdirAll(versions, 0o755); err != nil {
 		return 0, fmt.Errorf("assets: create versions: %w", err)
@@ -243,31 +243,30 @@ func uniqueSuffix() string {
 // a crash between a version rename and its DB row cannot keep serving (or
 // pinning) an unrecorded tree.
 func (s *AssetService) ReconcileAll(ctx context.Context) error {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, name FROM domain WHERE type='scratch'`)
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id FROM domain WHERE type='scratch'`)
 	if err != nil {
 		return fmt.Errorf("assets: list projects: %w", err)
 	}
 	defer rows.Close()
-	type proj struct{ id, name string }
-	var projects []proj
+	var projects []string
 	for rows.Next() {
-		var p proj
-		if err := rows.Scan(&p.id, &p.name); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		projects = append(projects, p)
+		projects = append(projects, id)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, p := range projects {
-		dbMax, _, err := s.maxAssetVersion(ctx, p.id, ScratchProjectAssetsDir(p.name))
+	for _, projectID := range projects {
+		dbMax, _, err := s.maxAssetVersion(ctx, projectID, ScratchProjectAssetsDir(projectID))
 		if err != nil {
 			return err
 		}
-		root := ScratchProjectAssetsDir(p.name)
+		root := ScratchProjectAssetsDir(projectID)
 		if err := quarantineAssetOrphans(root, dbMax); err != nil {
 			return err
 		}

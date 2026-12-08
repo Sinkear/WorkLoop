@@ -422,16 +422,16 @@ func digestPruneOrphanBatches(root string, articles []service.DigestArticle) {
 // (the artifacts are collected; the deliverable is the digest dir now).
 // The domain name is read from the goal row — never derived from constants.
 func (d *Daemon) pruneDigestScratchDir(ctx context.Context, goalID string) {
-	var domainName string
+	var projectID string
 	err := d.st.DB().QueryRowContext(ctx,
-		`SELECT d.name FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).Scan(&domainName)
+		`SELECT d.id FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).Scan(&projectID)
 	if err != nil {
 		return
 	}
-	if domainName == "" {
+	if projectID == "" {
 		return
 	}
-	dir := service.ScratchGoalDir(domainName, goalID)
+	dir := service.ScratchGoalDir(projectID, goalID)
 	if err := os.RemoveAll(dir); err != nil {
 		logging.Infof("digest: remove scratch goal dir %s: %v", dir, err)
 	}

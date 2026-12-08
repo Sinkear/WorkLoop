@@ -70,10 +70,10 @@ func (s *WorkspaceService) ProjectRoot(ctx context.Context, projectID string) (s
 	if projectID == "" {
 		return "", NewFieldRequiredError("project id")
 	}
-	var name, typ string
+	var typ string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(name,''), COALESCE(type,'') FROM domain WHERE id=?`, projectID).
-		Scan(&name, &typ)
+		`SELECT COALESCE(type,'') FROM domain WHERE id=?`, projectID).
+		Scan(&typ)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -83,9 +83,12 @@ func (s *WorkspaceService) ProjectRoot(ctx context.Context, projectID string) (s
 	if typ != "scratch" {
 		return "", ErrWorkspaceUnsupported
 	}
-	root := ScratchDomainRoot(name)
+	root := ScratchDomainRoot(projectID)
 	if info, err := os.Lstat(root); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.IsDir()) {
 		return "", NewValidationError("项目工作区不是真实目录")
+	}
+	if err := verifyProjectOwner(root, projectID); err != nil {
+		return "", err
 	}
 	return root, nil
 }
@@ -98,11 +101,11 @@ func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (str
 	if goalID == "" {
 		return "", nil, NewFieldRequiredError("goal id")
 	}
-	var domainName, domainType string
+	var projectID, domainType string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT COALESCE(d.name,''), COALESCE(d.type,'')
+		`SELECT COALESCE(d.id,''), COALESCE(d.type,'')
 		 FROM goal g JOIN domain d ON d.id = g.project_id WHERE g.id=?`, goalID).
-		Scan(&domainName, &domainType)
+		Scan(&projectID, &domainType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, ErrNotFound
 	}
@@ -112,8 +115,8 @@ func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (str
 	if domainType != "scratch" {
 		return "", nil, ErrWorkspaceUnsupported
 	}
-	root := ScratchGoalWorkDir(domainName, goalID)
-	projectRoot := ScratchDomainRoot(domainName)
+	root := ScratchGoalWorkDir(projectID, goalID)
+	projectRoot := ScratchDomainRoot(projectID)
 	realProject, err := filepath.EvalSymlinks(projectRoot)
 	if err != nil {
 		realProject = filepath.Clean(projectRoot)
@@ -121,6 +124,9 @@ func (s *WorkspaceService) goalWorkRoot(ctx context.Context, goalID string) (str
 	// The sandbox itself must be a real directory at its canonical path. An
 	// agent can write inside work/, so a replaced work/ (or goals/<id>)
 	// symlink must not become an allowed read root.
+	if err := verifyProjectOwner(projectRoot, projectID); err != nil {
+		return "", nil, err
+	}
 	if info, lerr := os.Lstat(root); lerr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", nil, NewValidationError("工作区沙箱不是真实目录")
@@ -362,4 +368,17 @@ func isLikelyText(data []byte) bool {
 		}
 	}
 	return true
+}
+
+// verifyProjectOwner rejects a tree whose owner marker names another project.
+// Missing markers are allowed (new root before first run / pre-migration).
+func verifyProjectOwner(root, projectID string) error {
+	b, err := os.ReadFile(filepath.Join(root, ".workloop-project-id"))
+	if err != nil {
+		return nil
+	}
+	if got := strings.TrimSpace(string(b)); got != projectID {
+		return NewValidationError("项目工作区属于其它项目")
+	}
+	return nil
 }
