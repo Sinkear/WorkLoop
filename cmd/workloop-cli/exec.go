@@ -1060,6 +1060,9 @@ func machineProcWorkdir(runID string) string {
 // (runs/scratch/<domain>/goals/<goalID>/work; sub-goals under work/sg/<id>).
 // Project inputs live one level up and are linked into the sandbox.
 func scratchWorkdir(p link.RunDispatchParams) (string, error) {
+	if err := ensureProjectOwner(paths.ScratchDomain(p.ProjectID), p.ProjectID); err != nil {
+		return "", err
+	}
 	base := paths.ScratchGoalWork(p.ProjectID, p.GoalID)
 	if p.SubGoalID != "" {
 		base = filepath.Join(base, "sg", p.SubGoalID)
