@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -88,6 +89,18 @@ type queuedFrame struct {
 // short enough to sit inside the web client's initialize budget (45s).
 var chatOpenTimeout = 10 * time.Second
 
+// errChatClosedBeforeRegistration is the sentinel for the machine-side race
+// where the CLI exited between chat.open being sent and the daemon registering
+// the chat (log: "closed (machine-side) before registration"). The chat is dead
+// on arrival, so retrying once with a fresh chat id is the only way a
+// conversation survives it (Issue #4: this was the one-shot-session bug).
+var errChatClosedBeforeRegistration = errors.New("chat closed before registration")
+
+// chatOpenRetryBudget is how many EXTRA opens one OpenChatForAgent may spend on
+// that race. One: a second pre-registration close is a real failure (broken
+// CLI), not a race, and must surface instead of looping.
+const chatOpenRetryBudget = 1
+
 // chatSkills resolves the agent's selected skill ids (agent.skills JSON) to the
 // names/titles/descriptions the chat brief routes on. Order is the
 // selection order; an id that no longer exists is skipped (the machine push
@@ -115,7 +128,28 @@ func (d *Daemon) chatSkills(ctx context.Context, skillsJSON string) []chatSkill 
 // conversationID is the web conversation the chat belongs to ("" = no anchor):
 // it selects the turn-log continuity brief injected into this chat's AGENTS.md
 // and the key the relay records turns under.
+//
+// A machine-side close that arrives before this registration
+// (errChatClosedBeforeRegistration) leaves a one-shot chat behind: the CLI
+// exited between chat.open and the entry below. That is a race, not a user
+// error, so exactly one fresh open is spent on the same agent/conversation
+// before the failure is surfaced (Issue #4).
 func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID, conversationID string) (string, error) {
+	chatID, err := d.openChatForAgentOnce(ctx, agentID, conversationID)
+	for attempt := 0; attempt < chatOpenRetryBudget && errors.Is(err, errChatClosedBeforeRegistration); attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+		logging.Warnf("chat: open for agent %s closed before registration (%v) — reopening once on the same conversation %q", agentID, err, conversationID)
+		chatID, err = d.openChatForAgentOnce(ctx, agentID, conversationID)
+	}
+	return chatID, err
+}
+
+// openChatForAgentOnce performs one chat.open attempt. Only the wrapper above
+// retries; this function never loops, so the retry budget lives in exactly one
+// place.
+func (d *Daemon) openChatForAgentOnce(ctx context.Context, agentID, conversationID string) (string, error) {
 	var machineID, argsJSON, envJSON, agentName, agentType, skillsJSON string
 	if err := d.st.DB().QueryRowContext(ctx,
 		`SELECT r.machine_id, r.args, r.env, a.name, a.type, a.skills
@@ -159,7 +193,7 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID, conversationID s
 	// Host product attribution (Issue #4): this chat IS the host product, so a
 	// "file an Issue/VOD" request must land on workloop's Issues without the
 	// generic product-selection gate.
-	chatBrief += buildHostProductBrief(ctx, d.hostProduct)
+	chatBrief += buildHostProductBrief(ctx, d.hostProduct, d.chatSkills(ctx, skillsJSON))
 	// Continuation brief (Issue #4): the server-side turn log makes a NEW ACP
 	// session open WITH the prior conversation — a reopened page, a reconnected
 	// machine or tomorrow's turn no longer starts blank.
@@ -227,7 +261,7 @@ func (d *Daemon) OpenChatForAgent(ctx context.Context, agentID, conversationID s
 	d.chat.mu.Lock()
 	if pc, ok := d.chat.takeClosedLocked(res.ChatID); ok {
 		d.chat.mu.Unlock()
-		return "", fmt.Errorf("chat.open: machine closed the chat before registration: %s", pc.reason)
+		return "", fmt.Errorf("chat.open: machine closed the chat before registration: %s: %w", pc.reason, errChatClosedBeforeRegistration)
 	}
 	if d.chat.chats == nil {
 		d.chat.chats = map[string]*chatEntry{}
