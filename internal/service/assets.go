@@ -95,22 +95,33 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 	// Derive the next version from BOTH the DB and the filesystem, so an
 	// orphan version left by a crash is never reused (which would wedge every
 	// later promotion on a non-empty destination).
-	current, err := s.maxAssetVersion(ctx, projectID, root)
+	dbMax, fsMax, err := s.maxAssetVersion(ctx, projectID, root)
 	if err != nil {
 		return 0, err
 	}
-	currentDir := filepath.Join(versions, strconv.Itoa(current))
+	// FS versions above the recorded maximum are crash or stale-deploy orphans:
+	// they are quarantined, never used as the copy base. Current is aligned to
+	// the recorded max before a new version is exposed.
+	if err := quarantineAssetOrphans(root, dbMax); err != nil {
+		return 0, err
+	}
+	if err := switchCurrent(root, dbMax); err != nil {
+		return 0, err
+	}
+	currentDir := filepath.Join(versions, strconv.Itoa(dbMax))
 	if info, serr := os.Stat(currentDir); serr != nil || !info.IsDir() {
 		if err := os.MkdirAll(currentDir, 0o755); err != nil {
-			return 0, fmt.Errorf("assets: create v%d: %w", current, err)
+			return 0, fmt.Errorf("assets: create v%d: %w", dbMax, err)
 		}
 	}
-	next := current + 1
+	markAssetTreeReadOnly(currentDir)
+	next := dbMax + 1
+	_ = fsMax // only used to detect orphans; they are quarantined above
 	tmp := filepath.Join(versions, ".tmp-"+strconv.Itoa(next)+"-"+uniqueSuffix())
 	_ = os.RemoveAll(tmp)
 	if err := copyAssetTree(currentDir, tmp); err != nil {
 		_ = os.RemoveAll(tmp)
-		return 0, fmt.Errorf("assets: copy v%d: %w", current, err)
+		return 0, fmt.Errorf("assets: copy v%d: %w", dbMax, err)
 	}
 	dst := filepath.Join(tmp, filepath.FromSlash(target))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -146,18 +157,18 @@ func (s *AssetService) Promote(ctx context.Context, projectID, artifactID, targe
 	return next, nil
 }
 
-// maxAssetVersion takes the maximum of the DB history and the on-disk version
-// directories, so a crash between rename and record cannot make the next
-// promotion collide with (or copy from) the wrong version.
-func (s *AssetService) maxAssetVersion(ctx context.Context, projectID, root string) (int, error) {
+// maxAssetVersion reports the highest recorded version and the highest numeric
+// directory. The DB is the copy base; the FS value is used only to choose a
+// collision-free next number.
+func (s *AssetService) maxAssetVersion(ctx context.Context, projectID, root string) (int, int, error) {
 	var dbMax int
 	if err := s.st.DB().QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version),0) FROM project_asset_version WHERE project_id=?`, projectID).Scan(&dbMax); err != nil {
-		return 0, fmt.Errorf("assets: current version: %w", err)
+		return 0, 0, fmt.Errorf("assets: current version: %w", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "versions"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("assets: scan versions: %w", err)
+		return 0, 0, fmt.Errorf("assets: scan versions: %w", err)
 	}
 	fsMax := 0
 	for _, e := range entries {
@@ -169,10 +180,39 @@ func (s *AssetService) maxAssetVersion(ctx context.Context, projectID, root stri
 			fsMax = n
 		}
 	}
-	if fsMax > dbMax {
-		return fsMax, nil
+	return dbMax, fsMax, nil
+}
+
+// quarantineAssetOrphans moves numeric version dirs above the recorded max
+// into assets/quarantine. They have no DB history, so they must never become a
+// copy base or current target.
+func quarantineAssetOrphans(root string, dbMax int) error {
+	versions := filepath.Join(root, "versions")
+	entries, err := os.ReadDir(versions)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("assets: scan orphans: %w", err)
 	}
-	return dbMax, nil
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		n, err := strconv.Atoi(e.Name())
+		if err != nil || n <= dbMax {
+			continue
+		}
+		qroot := filepath.Join(root, "quarantine")
+		if err := os.MkdirAll(qroot, 0o755); err != nil {
+			return fmt.Errorf("assets: create quarantine: %w", err)
+		}
+		dest := filepath.Join(qroot, strconv.Itoa(n)+"-"+uniqueSuffix())
+		if err := os.Rename(filepath.Join(versions, e.Name()), dest); err != nil {
+			return fmt.Errorf("assets: quarantine v%d: %w", n, err)
+		}
+	}
+	return nil
 }
 
 func removeAssetVersion(dir string) {
@@ -196,6 +236,51 @@ func chmodAssetTreeWritable(root string) {
 
 func uniqueSuffix() string {
 	return strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// ReconcileAll aligns each scratch project's assets/current with the recorded
+// DB max and quarantines unrecorded orphan versions. Called on daemon boot so
+// a crash between a version rename and its DB row cannot keep serving (or
+// pinning) an unrecorded tree.
+func (s *AssetService) ReconcileAll(ctx context.Context) error {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, name FROM domain WHERE type='scratch'`)
+	if err != nil {
+		return fmt.Errorf("assets: list projects: %w", err)
+	}
+	defer rows.Close()
+	type proj struct{ id, name string }
+	var projects []proj
+	for rows.Next() {
+		var p proj
+		if err := rows.Scan(&p.id, &p.name); err != nil {
+			return err
+		}
+		projects = append(projects, p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range projects {
+		dbMax, _, err := s.maxAssetVersion(ctx, p.id, ScratchProjectAssetsDir(p.name))
+		if err != nil {
+			return err
+		}
+		root := ScratchProjectAssetsDir(p.name)
+		if err := quarantineAssetOrphans(root, dbMax); err != nil {
+			return err
+		}
+		dir := filepath.Join(root, "versions", strconv.Itoa(dbMax))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		markAssetTreeReadOnly(dir)
+		if err := switchCurrent(root, dbMax); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CurrentVersion returns the active asset version (0 when nothing has ever

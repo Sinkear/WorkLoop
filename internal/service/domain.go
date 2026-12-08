@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/store"
@@ -68,6 +69,11 @@ type Domain struct {
 	// artifacts.
 	ScratchDir string `json:"scratch_dir,omitempty"`
 }
+
+// domainScratchMu serializes the sanitized-root check with the insert/update.
+// The DB has no unique constraint on the lossy scratch root yet; a process-wide
+// lock is the smallest correct guard for the single-daemon model.
+var domainScratchMu sync.Mutex
 
 type DomainService struct {
 	st  *store.Store
@@ -179,6 +185,8 @@ func (s *DomainService) validateScratchRootUnique(ctx context.Context, selfID, n
 }
 
 func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
+	domainScratchMu.Lock()
+	defer domainScratchMu.Unlock()
 	if d.Name == "" {
 		return nil, NewFieldRequiredError("name")
 	}
@@ -483,6 +491,8 @@ func (s *DomainService) validateIssueTracking(ctx context.Context, d *Domain) er
 // changed after creation (e.g. a single agent → a squad, the whole point of
 // the edit path).
 func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domain, error) {
+	domainScratchMu.Lock()
+	defer domainScratchMu.Unlock()
 	// The edit path never changes type — repo/scratch is fixed at creation.
 	// Fetching the old domain both checks existence and yields the DB's real
 	// type for validation. The frontend edit form omits type, so the decoded

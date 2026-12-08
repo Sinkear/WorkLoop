@@ -2312,6 +2312,13 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 				runMaterials = &m
 			}
 		}
+		assetsVersion := 0
+		assetsPinned := domainType == "scratch"
+		if domainType == "scratch" {
+			_ = d.st.DB().QueryRowContext(ctx,
+				`SELECT COALESCE(MAX(version),0) FROM project_asset_version WHERE project_id=?`, projectID).
+				Scan(&assetsVersion)
+		}
 		// A compiled blueprint task's output contract rides the dispatch; the
 		// executor validates required files before reporting completed. Only
 		// the executing subgoal run owes artifacts — review/consult/verify
@@ -2338,8 +2345,10 @@ func (d *Daemon) runTask(ctx context.Context, q *service.ClaimedRow) {
 			Scratch:       domainType == "scratch", DomainName: domainName,
 			ProjectID: projectID, GitURL: gitURL, GitCredentials: gitCredentials,
 			DefaultBranch: defaultBranch, GitIdentity: gitIdentity, Materials: runMaterials,
-			ExpectedArtifacts: expectedArtifacts,
-			ACPSpawn:          args, Env: dispatchEnv, Model: agentModel,
+			ProjectAssetsVersion: assetsVersion,
+			ProjectAssetsPinned:  assetsPinned,
+			ExpectedArtifacts:    expectedArtifacts,
+			ACPSpawn:             args, Env: dispatchEnv, Model: agentModel,
 			ArtifactFiles:    artifactFiles,
 			ProjectSkillsDir: d.projectSkillsDirFor(ctx, runtimeMachineID, args),
 			RunProfile:       d.buildRunProfile(ctx, q.GoalID, q.AgentID, agentName, runRole, goalTitle, goalDesc, domainType, domainName, issueSection, subGoalID),

@@ -220,7 +220,7 @@ func listInRoots(root string, allowed []string, relPath string, limit int) (*Wor
 	out := &WorkspaceListing{Exists: true, Path: clean, Entries: make([]WorkspaceEntry, 0, len(entries))}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".workloop-") || name == ".current.tmp" {
+		if strings.HasPrefix(name, ".workloop-") || strings.HasPrefix(name, ".current.tmp") {
 			continue // platform markers, not user output
 		}
 		full := filepath.Join(target, name)
@@ -264,6 +264,11 @@ func readInRoots(root string, allowed []string, relPath string, maxBytes int64) 
 	}
 	if clean == "" {
 		return nil, NewValidationError("请选择一个文件")
+	}
+	for _, part := range strings.Split(clean, string(os.PathSeparator)) {
+		if strings.HasPrefix(part, ".workloop-") || strings.HasPrefix(part, ".current.tmp") {
+			return nil, NewValidationError("平台保留文件不可读取")
+		}
 	}
 	target := filepath.Join(root, clean)
 	if err := ensureInsideAny(allowed, target); err != nil {

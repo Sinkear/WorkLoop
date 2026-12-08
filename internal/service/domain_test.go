@@ -324,3 +324,30 @@ func TestDomainScratchRootCollision(t *testing.T) {
 		t.Fatalf("rename onto an existing scratch root must be refused")
 	}
 }
+
+// The sanitized-root check and insert must be serialized; two concurrent
+// creates that sanitize to the same root may not both succeed.
+func TestDomainScratchRootCollisionConcurrent(t *testing.T) {
+	st := newTestStore(t)
+	svc := NewDomainService(st, events.NewBus())
+	ctx := context.Background()
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for _, name := range []string{"race-0 a", "race-0.a"} {
+		go func(name string) {
+			<-start
+			_, err := svc.Create(ctx, Domain{Type: "scratch", Name: name})
+			errs <- err
+		}(name)
+	}
+	close(start)
+	success := 0
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err == nil {
+			success++
+		}
+	}
+	if success != 1 {
+		t.Fatalf("exactly one colliding create may succeed, got %d", success)
+	}
+}

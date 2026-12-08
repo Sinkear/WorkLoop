@@ -78,7 +78,7 @@ func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*proje
 		}
 		in.MaterialsDir, in.MaterialsKey, in.MaterialsSHA = dir, key, sha
 	}
-	assetsDir, assetsVer, err := pinGoalAssets(project, goalRoot)
+	assetsDir, assetsVer, err := pinGoalAssets(project, goalRoot, p.ProjectAssetsVersion, p.ProjectAssetsPinned)
 	if err != nil {
 		return nil, err
 	}
@@ -92,18 +92,27 @@ func prepareProjectInputs(ctx context.Context, p link.RunDispatchParams) (*proje
 // pinGoalMaterials returns the goal's pinned materials version, materializing
 // the project-level version first when this goal (or the project) has none.
 func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, goalRoot string) (dir, key, sha string, err error) {
+	matsRoot := paths.ScratchProjectMaterials(sanitizeName(p.DomainName))
+	projectMarker := filepath.Join(matsRoot, materialsSourceMarker)
 	goalMarker := filepath.Join(goalRoot, materialsSourceMarker)
-	if v, err := readMaterialMarker(goalMarker); err == nil && v.Dir != "" {
-		if info, serr := os.Stat(v.Dir); serr == nil && info.IsDir() {
-			return v.Dir, v.Key, v.SHA, nil
+	// The goal marker is the authority for an in-flight goal: a project ref /
+	// URL edit (or a retry/sub-goal after that edit) must not move its inputs.
+	// It is accepted whenever its pinned dir is an existing version under this
+	// project's materials tree; the current dispatch config is not consulted.
+	if v, rerr := readMaterialMarker(goalMarker); rerr == nil && v.Dir != "" && materialVersionDirValid(matsRoot, v.Dir) {
+		if v.Key == "" {
+			v.Key = filepath.Base(v.Dir)
 		}
+		scrubMaterialMarker(&v)
+		scrubProjectMarker(projectMarker)
+		return writeGoalMaterialPin(goalMarker, v)
 	}
-
 	ref := strings.TrimSpace(p.Materials.Ref)
 	if ref == "" {
 		ref = "main"
 	}
 	sub := strings.Trim(strings.TrimSpace(p.Materials.Path), "/")
+	urlHash := hashURL(p.Materials.GitURL)
 	if strings.Contains(sub, "..") {
 		return "", "", "", fmt.Errorf("inputs: invalid materials path %q", p.Materials.Path)
 	}
@@ -112,26 +121,43 @@ func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, go
 			return "", "", "", fmt.Errorf("inputs: materials.path must not include .git")
 		}
 	}
-	matsRoot := paths.ScratchProjectMaterials(sanitizeName(p.DomainName))
-	projectMarker := filepath.Join(matsRoot, materialsSourceMarker)
-	if v, err := readMaterialMarker(projectMarker); err == nil && v.Ref == ref && v.Path == sub && v.GitURL == p.Materials.GitURL {
-		if info, serr := os.Stat(v.Dir); serr == nil && info.IsDir() {
-			return writeGoalMaterialPin(goalMarker, v)
+	if v, err := readMaterialMarker(projectMarker); err == nil && v.Ref == ref && v.Path == sub {
+		// Legacy markers predate url_hash: their git_url field still holds the
+		// raw URL. Match it once, then rewrite the marker sanitized so the
+		// credential is never persisted again and the pinned version does not
+		// silently move to the current branch tip.
+		if v.URLHash == urlHash || (v.URLHash == "" && v.DisplayURL == p.Materials.GitURL) {
+			if info, serr := os.Stat(v.Dir); serr == nil && info.IsDir() {
+				v.DisplayURL = gitutil.SanitizeURL(p.Materials.GitURL)
+				v.URLHash = urlHash
+				if err := writeMaterialMarker(projectMarker, v); err != nil {
+					return "", "", "", err
+				}
+				return writeGoalMaterialPin(goalMarker, v)
+			}
 		}
 	}
 
 	url := gitutil.CloneURL(p.Materials.GitURL, p.GitCredentials)
 	cacheKey := hashMaterialsKey(p.Materials.GitURL, ref)
 	cache := paths.MaterialsCache(cacheKey)
-	resolved, err := ensureMaterialsCache(ctx, cache, url, ref)
-	if err != nil {
-		return "", "", "", fmt.Errorf("inputs: fetch %s@%s: %w", gitutil.SanitizeURL(p.Materials.GitURL), ref, err)
-	}
-	key = cacheKey[:8] + "-" + resolved[:12]
-	versionDir := filepath.Join(matsRoot, "versions", key)
-	if info, serr := os.Stat(versionDir); serr != nil || !info.IsDir() {
+	// Fetch + copy run under the SAME cache lock: releasing it after checkout
+	// would let another run fetch a different commit into the worktree before
+	// this run has finished copying it.
+	var versionDir, resolved string
+	err = withFileLock(cache+".lock", func() error {
+		var e error
+		resolved, e = ensureMaterialsCacheLocked(ctx, cache, url, ref)
+		if e != nil {
+			return fmt.Errorf("fetch %s@%s: %w", gitutil.SanitizeURL(p.Materials.GitURL), ref, e)
+		}
+		key = cacheKey[:8] + "-" + resolved[:12]
+		versionDir = filepath.Join(matsRoot, "versions", key)
+		if info, serr := os.Stat(versionDir); serr == nil && info.IsDir() {
+			return nil
+		}
 		if err := os.MkdirAll(filepath.Join(matsRoot, "versions"), 0o755); err != nil {
-			return "", "", "", fmt.Errorf("inputs: create materials versions: %w", err)
+			return fmt.Errorf("create materials versions: %w", err)
 		}
 		tmp := versionDir + ".tmp-" + uniqueSuffix()
 		_ = os.RemoveAll(tmp)
@@ -142,24 +168,72 @@ func pinGoalMaterials(ctx context.Context, p link.RunDispatchParams, project, go
 		}
 		if err := copyMaterialsTree(src, dst); err != nil {
 			_ = os.RemoveAll(tmp)
-			return "", "", "", fmt.Errorf("inputs: copy %s: %w", sub, err)
+			return fmt.Errorf("copy %s: %w", sub, err)
 		}
 		if err := os.Rename(tmp, versionDir); err != nil {
 			_ = os.RemoveAll(tmp)
 			if info, serr := os.Stat(versionDir); serr != nil || !info.IsDir() {
-				return "", "", "", fmt.Errorf("inputs: publish materials version: %w", err)
+				return fmt.Errorf("publish materials version: %w", err)
 			}
 		}
 		markMaterialsReadOnly(versionDir)
+		return nil
+	})
+	if err != nil {
+		return "", "", "", fmt.Errorf("inputs: %w", err)
 	}
 	if err := updateCurrentSymlink(matsRoot, filepath.Join("versions", key)); err != nil {
 		return "", "", "", err
 	}
-	v := materialMarker{GitURL: p.Materials.GitURL, Ref: ref, Path: sub, Dir: versionDir, Key: key, SHA: resolved}
+	v := materialMarker{DisplayURL: gitutil.SanitizeURL(p.Materials.GitURL), URLHash: urlHash, Ref: ref, Path: sub, Dir: versionDir, Key: key, SHA: resolved}
 	if err := writeMaterialMarker(projectMarker, v); err != nil {
 		return "", "", "", err
 	}
 	return writeGoalMaterialPin(goalMarker, v)
+}
+
+// materialVersionDirValid accepts only an existing version directory inside
+// this project's materials/versions tree.
+func materialVersionDirValid(matsRoot, dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	versions := filepath.Join(matsRoot, "versions")
+	rel, err := filepath.Rel(versions, filepath.Clean(dir))
+	if err != nil || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	realVersions, verr := filepath.EvalSymlinks(versions)
+	if verr != nil {
+		realVersions = filepath.Clean(versions)
+	}
+	realDir, derr := filepath.EvalSymlinks(dir)
+	if derr != nil {
+		return false
+	}
+	realVersions = filepath.Clean(realVersions)
+	realDir = filepath.Clean(realDir)
+	return realDir == realVersions || strings.HasPrefix(realDir, realVersions+string(os.PathSeparator))
+}
+
+// scrubMaterialMarker removes any embedded credential from a marker and
+// derives url_hash from the ORIGINAL (possibly raw) display value.
+func scrubMaterialMarker(v *materialMarker) {
+	raw := v.DisplayURL
+	v.DisplayURL = gitutil.SanitizeURL(raw)
+	if v.URLHash == "" && raw != "" {
+		v.URLHash = hashURL(raw)
+	}
+}
+
+// scrubProjectMarker upgrades a legacy project marker in place without
+// replacing its own pinned version with the goal's older pin.
+func scrubProjectMarker(path string) {
+	if v, err := readMaterialMarker(path); err == nil {
+		scrubMaterialMarker(&v)
+		_ = writeMaterialMarker(path, v)
+	}
 }
 
 func writeGoalMaterialPin(path string, v materialMarker) (dir, key, sha string, err error) {
@@ -171,7 +245,7 @@ func writeGoalMaterialPin(path string, v materialMarker) (dir, key, sha string, 
 
 // pinGoalAssets returns the goal's pinned asset version. Version 0 is the
 // empty baseline; promotions create immutable versions under assets/versions.
-func pinGoalAssets(project, goalRoot string) (dir string, version int, err error) {
+func pinGoalAssets(project, goalRoot string, dispatchVersion int, pinned bool) (dir string, version int, err error) {
 	goalMarker := filepath.Join(goalRoot, "assets-version")
 	if raw, err := os.ReadFile(goalMarker); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
@@ -181,10 +255,22 @@ func pinGoalAssets(project, goalRoot string) (dir string, version int, err error
 			}
 		}
 	}
-	assetsRoot := paths.ScratchProjectAssets(filepath.Base(project))
-	v, dir, err := currentAssetsVersion(assetsRoot)
-	if err != nil {
-		return "", 0, err
+	v := dispatchVersion
+	if !pinned {
+		// A new CLI paired with an older daemon cannot know the recorded max;
+		// fall back to the filesystem current pointer rather than pinning v0.
+		var cerr error
+		v, _, cerr = currentAssetsVersion(paths.ScratchProjectAssets(filepath.Base(project)))
+		if cerr != nil {
+			return "", 0, cerr
+		}
+	}
+	dir = filepath.Join(paths.ScratchProjectAssets(filepath.Base(project)), "versions", strconv.Itoa(v))
+	if _, serr := os.Stat(dir); serr != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", 0, fmt.Errorf("inputs: create assets v%d: %w", v, err)
+		}
+		markMaterialsReadOnly(dir)
 	}
 	tmp := goalMarker + ".tmp-" + uniqueSuffix()
 	if err := os.WriteFile(tmp, []byte(strconv.Itoa(v)), 0o644); err != nil {
@@ -289,12 +375,15 @@ func writeGoalInputsMarker(goalRoot string, in *projectInputs) error {
 }
 
 type materialMarker struct {
-	GitURL string `json:"git_url"`
-	Ref    string `json:"ref"`
-	Path   string `json:"path"`
-	Dir    string `json:"dir"`
-	Key    string `json:"key"`
-	SHA    string `json:"sha"`
+	// DisplayURL is sanitized; URLHash is the only comparison key, so an
+	// embedded credential can never be persisted in a browsable marker.
+	DisplayURL string `json:"git_url,omitempty"`
+	URLHash    string `json:"url_hash,omitempty"`
+	Ref        string `json:"ref"`
+	Path       string `json:"path"`
+	Dir        string `json:"dir"`
+	Key        string `json:"key"`
+	SHA        string `json:"sha"`
 }
 
 func readMaterialMarker(path string) (materialMarker, error) {
@@ -319,19 +408,6 @@ func writeMaterialMarker(path string, v materialMarker) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// ensureMaterialsCache fetches (url, ref) into cache and returns the resolved
-// commit SHA. A full SHA cache hit needs no network; a tag/branch refreshes
-// once per project materialization (the project marker then keeps it stable).
-func ensureMaterialsCache(ctx context.Context, cache, url, ref string) (string, error) {
-	var resolved string
-	err := withFileLock(cache+".lock", func() error {
-		var e error
-		resolved, e = ensureMaterialsCacheLocked(ctx, cache, url, ref)
-		return e
-	})
-	return resolved, err
 }
 
 // withFileLock serializes one materials cache across concurrent CLI runs on
@@ -475,4 +551,9 @@ func markMaterialsReadOnly(root string) {
 func hashMaterialsKey(url, ref string) string {
 	sum := sha256.Sum256([]byte(url + "\x00" + ref))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+func hashURL(url string) string {
+	sum := sha256.Sum256([]byte(url))
+	return hex.EncodeToString(sum[:])
 }

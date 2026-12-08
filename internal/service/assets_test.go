@@ -75,17 +75,25 @@ func TestAssetPromotion(t *testing.T) {
 		t.Fatalf("v1 must stay frozen")
 	}
 
-	// An orphan version dir (crash between rename and record) is not reused.
+	// An unrecorded orphan version (crash between rename and record) must be
+	// quarantined, never used as the copy base, and the next version stays
+	// above the recorded history.
 	orphan := filepath.Join(assets, "versions", "5")
 	if err := os.MkdirAll(orphan, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(orphan, "orphan.txt"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(orphan, "failed-attempt.txt"), []byte("orphan"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	v, err = svc.Promote(ctx, dom.ID, "a1", "topic-bank/current-topic.md", "")
-	if err != nil || v != 6 {
-		t.Fatalf("orphan version must advance next, got v=%d err=%v", v, err)
+	if err != nil || v != 3 {
+		t.Fatalf("orphan must not advance recorded version, got v=%d err=%v", v, err)
+	}
+	if _, err := os.Stat(filepath.Join(assets, "versions", "3", "failed-attempt.txt")); !os.IsNotExist(err) {
+		t.Fatalf("orphan bytes must not be copied into a recorded version")
+	}
+	if _, err := os.Stat(filepath.Join(assets, "versions", "5")); !os.IsNotExist(err) {
+		t.Fatalf("orphan version must be quarantined out of versions/")
 	}
 
 	// Cross-project artifact is refused.
@@ -98,6 +106,29 @@ func TestAssetPromotion(t *testing.T) {
 			t.Fatalf("path %q must be refused", bad)
 		}
 	}
+	// Startup/before-pin reconciliation aligns current to the recorded max and
+	// quarantines an unrecorded version.
+	stray := filepath.Join(assets, "versions", "9")
+	if err := os.MkdirAll(stray, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stray, "stray.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(assets, "current"))
+	if err := os.Symlink(filepath.Join("versions", "9"), filepath.Join(assets, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileAll(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if target, err := os.Readlink(filepath.Join(assets, "current")); err != nil || target != filepath.Join("versions", "3") {
+		t.Fatalf("current must align to recorded max 3, got %q %v", target, err)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatalf("unrecorded version 9 must be quarantined")
+	}
+
 	// A repo project has no assets.
 	repo, _ := NewDomainService(st, events.NewBus()).Create(ctx, Domain{Name: "代码项目", GitURL: "https://github.com/acme/repo.git"})
 	insert("a3", repo.ID, "outputs/x.md", "x")

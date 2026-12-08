@@ -73,6 +73,7 @@ export function GoalArtifacts({
   const isImage = selected ? IMAGE_EXT.test(selected.path || selected.name) : false;
 
   async function open(a: RunArtifact) {
+    const req = ++previewReq.current;
     setSelected(a);
     setPreview(null);
     setRaw(false);
@@ -87,8 +88,10 @@ export function GoalArtifacts({
     }
     try {
       const text = await getGoalArtifactText(a.id);
+      if (previewReq.current !== req) return;
       setPreview({ text, error: "" });
     } catch (e) {
+      if (previewReq.current !== req) return;
       setPreview({ text: "", error: e instanceof Error ? e.message : String(e) });
     }
   }

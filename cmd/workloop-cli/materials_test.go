@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -106,6 +107,30 @@ func TestProjectInputs(t *testing.T) {
 	}
 	if marker.Materials["sha"] == "" || marker.Assets["version"] != 0 {
 		t.Fatalf("inputs marker wrong: %+v", marker)
+	}
+
+	// An in-flight goal is authoritative: editing the project ref or rotating
+	// the URL must not move the same goal's pinned inputs.
+	retry := p
+	mretry := *p.Materials
+	retry.Materials = &mretry
+	retry.Materials.Ref = "main2"
+	again, err := prepareProjectInputs(ctx, retry)
+	if err != nil {
+		t.Fatalf("same-goal ref edit: %v", err)
+	}
+	if again.MaterialsDir != in.MaterialsDir {
+		t.Fatalf("same goal moved after a ref edit: %q -> %q", in.MaterialsDir, again.MaterialsDir)
+	}
+	mretry = *p.Materials
+	retry.Materials = &mretry
+	retry.Materials.GitURL = "https://oauth2:rotated@127.0.0.1:1/unreachable.git"
+	again, err = prepareProjectInputs(ctx, retry)
+	if err != nil {
+		t.Fatalf("same-goal URL edit must not fetch: %v", err)
+	}
+	if again.MaterialsDir != in.MaterialsDir {
+		t.Fatalf("same goal moved after a URL edit: %q -> %q", in.MaterialsDir, again.MaterialsDir)
 	}
 
 	// The project is pinned: a moved branch does not change the existing
@@ -249,5 +274,153 @@ func TestUpdateCurrentSymlinkConcurrent(t *testing.T) {
 	}
 	if target != "versions/1" && target != "versions/2" {
 		t.Fatalf("current link corrupted: %q", target)
+	}
+}
+
+// A pre-url_hash marker (old layout, raw git_url) must keep its pinned version
+// across a branch move, then be upgraded to the sanitized marker format.
+func TestLegacyMaterialMarkerKeepsPinnedVersion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
+	ctx := context.Background()
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := runGit(ctx, src, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, "data.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("v1\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
+	git("branch", "-M", "main")
+
+	domain := "legacy 项目"
+	rawURL := "file://" + src
+	p := link.RunDispatchParams{
+		GoalID: "g1", DomainName: domain,
+		Materials: &link.RunMaterials{GitURL: rawURL, Path: "data.md"},
+	}
+	in, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	matsRoot := paths.ScratchProjectMaterials(sanitizeName(domain))
+	markerPath := filepath.Join(matsRoot, materialsSourceMarker)
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["url_hash"] == nil || m["url_hash"] == "" {
+		t.Fatalf("new marker must carry url_hash: %s", raw)
+	}
+	// Downgrade to the pre-url_hash shape.
+	delete(m, "url_hash")
+	m["git_url"] = rawURL
+	old, _ := json.Marshal(m)
+	if err := os.WriteFile(markerPath, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	write("v2\n")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2")
+	p.GoalID = "g2"
+	in2, err := prepareProjectInputs(ctx, p)
+	if err != nil {
+		t.Fatalf("prepare legacy: %v", err)
+	}
+	if in2.MaterialsDir != in.MaterialsDir {
+		t.Fatalf("legacy marker must keep the pinned version, got %q -> %q", in.MaterialsDir, in2.MaterialsDir)
+	}
+	if b, _ := os.ReadFile(filepath.Join(in2.MaterialsDir, "data.md")); string(b) != "v1\n" {
+		t.Fatalf("legacy marker silently moved to the branch tip: %q", b)
+	}
+	raw, _ = os.ReadFile(markerPath)
+	m = map[string]any{}
+	_ = json.Unmarshal(raw, &m)
+	if m["url_hash"] == nil || m["url_hash"] == "" {
+		t.Fatalf("legacy marker must be upgraded with url_hash: %s", raw)
+	}
+}
+
+// A same-goal retry with both markers legacy must scrub BOTH markers, not just
+// the goal one, and never leave the raw credential on disk.
+func TestGoalMarkerHitScrubsLegacyProjectMarker(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WORKLOOP_HOME", home)
+	t.Cleanup(func() { chmodTreeWritable(home) })
+	ctx := context.Background()
+	src := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := runGit(ctx, src, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(src, "data.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v1")
+	git("branch", "-M", "main")
+
+	domain := "scrub 项目"
+	p := link.RunDispatchParams{
+		GoalID: "g1", DomainName: domain,
+		Materials: &link.RunMaterials{GitURL: "file://" + src, Path: "data.md"},
+	}
+	if _, err := prepareProjectInputs(ctx, p); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	goalRoot := paths.ScratchGoal(sanitizeName(domain), p.GoalID)
+	projectMarker := filepath.Join(paths.ScratchProjectMaterials(sanitizeName(domain)), materialsSourceMarker)
+	goalMarker := filepath.Join(goalRoot, materialsSourceMarker)
+	rawSecret := "https://oauth2:topsecret@example.invalid/case.git"
+	for _, path := range []string{projectMarker, goalMarker} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "url_hash")
+		m["git_url"] = rawSecret
+		out, _ := json.Marshal(m)
+		if err := os.WriteFile(path, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := prepareProjectInputs(ctx, p); err != nil {
+		t.Fatalf("retry same goal: %v", err)
+	}
+	for _, path := range []string{projectMarker, goalMarker} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "topsecret") {
+			t.Fatalf("marker %s still contains the credential: %s", path, b)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		if m["url_hash"] == nil || m["url_hash"] == "" {
+			t.Fatalf("marker %s was not upgraded with url_hash: %s", path, b)
+		}
 	}
 }
