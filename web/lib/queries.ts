@@ -176,7 +176,9 @@ import type {
   RsiDetail,
   RsiRound,
   RsiSession,
+  BlueprintDetail,
 } from "./types";
+import { removeVersionFromDetail } from "./draft-delete-feedback";
 
 // ── Query keys ──
 export const qk = {
@@ -1571,11 +1573,21 @@ export function useDeleteBlueprint() {
 }
 
 // 删除草稿版本（乱填草稿的清理口）：已发布/被引用的情况由服务端 409 拒绝。
-export function useDeleteBlueprintVersion() {
+// 删除草稿版本（乱填草稿的清理口）：已发布/被引用的情况由服务端 409 拒绝。
+// 成功时先把该版本从详情缓存摘掉：删除接口已返回成功，版面不必等下一次
+// refetch 才更新（刷新延迟/失败时草稿仍留着，等于「删了没删」）。
+export function useDeleteBlueprintVersion(blueprintId?: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (versionId: string) => deleteBlueprintVersion(versionId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["blueprints"] }),
+    onSuccess: (_data, versionId) => {
+      if (blueprintId) {
+        qc.setQueryData<BlueprintDetail>(qk.blueprint(blueprintId), (prev) =>
+          removeVersionFromDetail(prev, versionId)
+        );
+      }
+      return qc.invalidateQueries({ queryKey: ["blueprints"] });
+    },
   });
 }
 
