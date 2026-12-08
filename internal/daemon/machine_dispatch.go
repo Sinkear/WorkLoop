@@ -626,6 +626,15 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	delete(d.machineLastEvent, p.RunID)
 	delete(d.machineRunMachine, p.RunID)
 	d.machineLastEventMu.Unlock()
+	// A completed goal/probe turn must leave a retrievable summary. The
+	// executor may have written its product only to a workdir report, a
+	// declared run_artifact, or a goal comment; backfill run.result_summary
+	// from the same priority chain the eval side reads so "completed" never
+	// means "no output" (Issue #11). The intake path stamps its own summary
+	// above and is untouched.
+	if p.Status == "completed" {
+		p.Summary = d.backfillRunSummary(ctx, p.RunID, p.Summary)
+	}
 	if err := d.runSvc.Finish(ctx, p.RunID, p.Status, p.Summary); err != nil && !errors.Is(err, service.ErrRunAlreadyTerminal) {
 		logging.Infof("machine: finish run %s: %v", p.RunID, err)
 		return
@@ -644,6 +653,31 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	if importGoalID != "" && p.Status == "completed" {
 		d.approveImportGoal(ctx, importGoalID, p.RunID)
 	}
+}
+
+// backfillRunSummary returns a non-empty summary for a completed run. When the
+// executor reported none, it resolves the turn's output through the shared
+// priority chain (result_summary → run_artifact → workdir reports → goal
+// comment). Resolution failures never fail the run; the original summary is
+// kept so the terminal path still completes.
+func (d *Daemon) backfillRunSummary(ctx context.Context, runID, summary string) string {
+	if strings.TrimSpace(summary) != "" || d.st == nil {
+		return summary
+	}
+	var goalID string
+	if err := d.st.DB().QueryRowContext(ctx, `SELECT goal_id FROM run WHERE id=?`, runID).Scan(&goalID); err != nil || goalID == "" {
+		return summary
+	}
+	out, err := service.CollectProbeOutput(ctx, d.st, goalID)
+	if err != nil {
+		logging.Warnf("daemon: run %s: resolve completed output: %v", runID, err)
+		return summary
+	}
+	if out.Empty() {
+		return summary
+	}
+	logging.Infof("daemon: run %s: backfilled result_summary from %s", runID, out.Source)
+	return out.Text
 }
 
 // ingestProcessorFinished completes a machine-dispatched processor run

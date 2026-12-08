@@ -459,7 +459,24 @@ func (r *GoalWorkflowRunner) collect(ctx context.Context, goalID string) (artifa
 	for _, sessionCost := range costBySession {
 		totalCost += sessionCost
 	}
-	return strings.Join(parts, "\n\n"), runID, totalCost, nil
+	artifact = strings.Join(parts, "\n\n")
+	if strings.TrimSpace(artifact) == "" {
+		// A completed turn may have written its product only to a workdir
+		// report, a declared artifact, or a goal comment (Issue #11). Read
+		// the same fallback chain the judge uses instead of reporting an
+		// empty artifact for a turn that actually produced something.
+		out, ferr := CollectProbeOutput(ctx, r.Store, goalID)
+		if ferr != nil {
+			return "", "", totalCost, ferr
+		}
+		if !out.Empty() {
+			artifact = out.Text
+			if runID == "" {
+				runID = out.RunID
+			}
+		}
+	}
+	return artifact, runID, totalCost, nil
 }
 
 func (r *GoalWorkflowRunner) abandon(goalID, reason string) {

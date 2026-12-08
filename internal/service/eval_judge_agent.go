@@ -306,23 +306,11 @@ func (g *GoalJudgeInvoker) abandon(goalID string) {
 }
 
 func (g *GoalJudgeInvoker) collect(ctx context.Context, goalID string) (string, error) {
-	rows, err := g.Store.DB().QueryContext(ctx,
-		`SELECT result_summary FROM run WHERE goal_id=? ORDER BY created_at`, goalID)
+	out, err := CollectProbeOutput(ctx, g.Store, goalID)
 	if err != nil {
-		return "", fmt.Errorf("list judging runs: %w", err)
+		return "", err
 	}
-	defer rows.Close()
-	var parts []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return "", fmt.Errorf("scan judging run: %w", err)
-		}
-		if strings.TrimSpace(s) != "" {
-			parts = append(parts, s)
-		}
-	}
-	return strings.Join(parts, "\n\n"), rows.Err()
+	return out.Text, nil
 }
 
 // judgeSourceRef marks a judging goal so it is distinguishable from training
