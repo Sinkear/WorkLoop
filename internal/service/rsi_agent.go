@@ -859,10 +859,10 @@ func (s *RSIService) createAgentProposal(ctx context.Context, goalID, reportID, 
 		logging.Warnf("[rsi] agent proposal %q rejected by data-flow guard: %v", p.Title, err)
 		return false, "agent proposal rejected: " + err.Error(), nil
 	}
-	if owner, err := s.proposalKeyOwner(ctx, blueprintID, p.Patches); err != nil {
-		return false, "", err
-	} else if owner != "" {
-		return false, "agent proposal touches keys already owned by pending proposal " + owner, nil
+	claims := s.liveClaimedKeys(ctx, blueprintID)
+	conflicts := sortedConflictKeys(patchKeys(p.Patches), claims)
+	if len(conflicts) > 0 {
+		return false, "agent proposal rejected: " + claimConflictMessage(conflicts[0], claims[conflicts[0]]), nil
 	}
 	findingID := refs[strings.TrimSpace(p.FindingRef)]
 	if findingID == "" {
@@ -973,34 +973,6 @@ func specNodeText(n SpecNode) string {
 		b.WriteString(n.Router.Fallback)
 	}
 	return b.String()
-}
-
-func (s *RSIService) proposalKeyOwner(ctx context.Context, blueprintID string, patches []BlueprintPatch) (string, error) {
-	keys := patchKeys(patches)
-	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT p.id,p.patches_json FROM blueprint_proposal p
-		   JOIN blueprint_version v ON v.id=p.base_version_id
-		  WHERE v.blueprint_id=? AND p.status IN ('pending','approved')`, blueprintID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, raw string
-		if rows.Scan(&id, &raw) != nil {
-			continue
-		}
-		var existing []BlueprintPatch
-		if json.Unmarshal([]byte(raw), &existing) != nil {
-			continue
-		}
-		for k := range patchKeys(existing) {
-			if keys[k] {
-				return id, nil
-			}
-		}
-	}
-	return "", rows.Err()
 }
 
 func (s *RSIService) finalizeRound(ctx context.Context, sessionID, summary string, findings []RsiFinding) {

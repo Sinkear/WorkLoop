@@ -423,3 +423,62 @@ func TestReconcileStaleAnalysisKeepsRecentQueuedRun(t *testing.T) {
 		t.Fatalf("live queued run/session = %s/%s/%s, want queued/analyzing/queued", runStatus, sessionStatus, analysisState)
 	}
 }
+
+// TestAgentProposalReleasesKeyAfterPublishedApproval is the agent-path
+// regression for Issue #9: the agent proposal guard must share MR 5's
+// liveClaimedKeys release predicate, so an approved proposal whose applied
+// draft has been published no longer owns the node/edge keys. Before the
+// alignment, rsi_agent.go had its own proposalKeyOwner SQL that ignored
+// published drafts and refused such proposals forever.
+func TestAgentProposalReleasesKeyAfterPublishedApproval(t *testing.T) {
+	ctx := context.Background()
+	_, _, bs, rsi, st, goalID, _, _, _ := translateFixture(t, plainTaskEndJSON)
+	sg := sgOf(t, st, goalID)
+	g := graphFor(t, st, goalID, []string{"t1"}, map[string]int64{"t1": 30000})
+	g.Nodes[0].Attempt = 3
+	g.Nodes = append(g.Nodes, WorkflowNode{Key: "v:t1", Kind: "verify", SubGoalID: sg["t1"], Reworks: 2, Attempt: 3})
+	sessionID := prepReviewSession(t, st, rsi, goalID, g)
+	findingID := insertFinding(t, st, sessionID, "retry_amplification")
+
+	first, err := rsi.DraftProposalFromFinding(ctx, findingID)
+	if err != nil {
+		t.Fatalf("draft first proposal: %v", err)
+	}
+	_, draft, err := bs.ApproveProposal(ctx, first.ID, "human", "tester")
+	if err != nil {
+		t.Fatalf("approve first proposal: %v", err)
+	}
+	if draft == nil || draft.Status != "draft" {
+		t.Fatalf("approve must open an unpublished draft, got %+v", draft)
+	}
+
+	proposal := analysisAgentProposal{
+		Title:      "agent retry iteration",
+		Hypothesis: "the agent iterates on the same node after human review",
+		FindingRef: "f",
+		Patches:    first.Patches,
+	}
+	refs := map[string]string{"f": findingID}
+
+	// Approved + draft unpublished still owns the keys.
+	ok, reason, err := rsi.createAgentProposal(ctx, goalID, "rep-agent", "ag-agent", proposal, refs)
+	if err != nil {
+		t.Fatalf("agent proposal before publish: %v", err)
+	}
+	if ok {
+		t.Fatalf("agent proposal must be refused while %s is approved and unpublished", first.ID)
+	}
+	if !strings.Contains(reason, first.ID) {
+		t.Fatalf("refusal should name the owning proposal %s, got %q", first.ID, reason)
+	}
+
+	// Publishing the applied draft releases the keys; the agent may iterate.
+	if _, err := bs.Publish(ctx, draft.ID, "publish approved draft"); err != nil {
+		t.Fatalf("publish applied draft: %v", err)
+	}
+	proposal.Title = "agent retry after publish"
+	ok, reason, err = rsi.createAgentProposal(ctx, goalID, "rep-agent", "ag-agent", proposal, refs)
+	if err != nil || !ok {
+		t.Fatalf("agent proposal after publish = ok:%v reason:%q err:%v", ok, reason, err)
+	}
+}
