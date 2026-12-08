@@ -94,8 +94,8 @@ func TestCollectProbeOutputPriorityAndDegradation(t *testing.T) {
 	}
 	writeReport(t, dir, "reports_bad.json", `not json`)
 	if _, err := st.DB().ExecContext(ctx,
-		`INSERT INTO comment (id,goal_id,author_type,author_id,content,created_at)
-		 VALUES (?,?,?,?,?,?)`, newID(), goalID, "agent", agentID, "turn result from comment", now()); err != nil {
+		`INSERT INTO comment (id,goal_id,author_type,author_id,content,run_id,created_at)
+		 VALUES (?,?,?,?,?,?,?)`, newID(), goalID, "agent", agentID, "turn result from comment", "run-1", now()); err != nil {
 		t.Fatalf("seed comment: %v", err)
 	}
 	out, err = CollectProbeOutput(ctx, st, goalID)
@@ -135,7 +135,13 @@ func TestRecordInferShapeSkipsEmptyProbe(t *testing.T) {
 	_, _, _, st := newTestCluster(t)
 	rsi := NewRSIService(st, events.NewBus())
 	ctx := context.Background()
-	goalID, _ := seedProbeGoal(t, st, GoalExecutionContextProbe)
+	goalID, agentID := seedProbeGoal(t, st, GoalExecutionContextProbe)
+
+	// Neither a human instruction nor a leader dispatch comment (recorded as an
+	// agent identity but with an empty run_id — a trigger/context row) may be
+	// mistaken for the turn's output and defeat the empty-probe guard.
+	seedComment(t, st, goalID, "human", "u-human", "please redo everything", "", "2026-02-01T00:00:00Z")
+	seedComment(t, st, goalID, "agent", "leader-dispatch", "dispatch: run the probe again", "", "2026-02-02T00:00:00Z")
 
 	if err := rsi.RecordInferShape(ctx, goalID); err != nil {
 		t.Fatalf("empty probe must be skipped without error: %v", err)
@@ -147,5 +153,121 @@ func TestRecordInferShapeSkipsEmptyProbe(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("empty probe recorded %d infer shapes, want 0", n)
+	}
+	_ = agentID
+}
+
+func seedComment(t *testing.T, st *store.Store, goalID, authorType, authorID, content, runID, created string) {
+	t.Helper()
+	if _, err := st.DB().ExecContext(context.Background(),
+		`INSERT INTO comment (id,goal_id,author_type,author_id,content,run_id,created_at)
+		 VALUES (?,?,?,?,?,?,?)`,
+		newID(), goalID, authorType, authorID, content, runID, created); err != nil {
+		t.Fatalf("seed comment: %v", err)
+	}
+}
+
+// TestCollectProbeOutputGoalCommentIgnoresNonProductComments covers review
+// item ①: a newer human instruction or a newer leader dispatch comment (an
+// agent identity with an empty run_id) must not shadow the older, genuinely
+// run-scoped agent product comment.
+func TestCollectProbeOutputGoalCommentIgnoresNonProductComments(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	goalID, agentID := seedProbeGoal(t, st, GoalExecutionContextProbe)
+
+	// The real turn product: an agent comment scoped to its run.
+	seedComment(t, st, goalID, "agent", agentID, "PRODUCT: 18KB of cases", "run-prod", "2026-01-01T00:00:00Z")
+	// Newer human instruction — not a turn product.
+	seedComment(t, st, goalID, "human", "u-human", "please redo everything", "", "2026-02-01T00:00:00Z")
+	// Newer leader dispatch comment: agent identity, but a trigger row (run_id='').
+	seedComment(t, st, goalID, "agent", "leader-dispatch", "dispatch: run the probe", "", "2026-03-01T00:00:00Z")
+
+	out, err := CollectProbeOutput(ctx, st, goalID)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if out.Source != ProbeOutputGoalComment {
+		t.Fatalf("source = %q, want %q", out.Source, ProbeOutputGoalComment)
+	}
+	if out.Text != "PRODUCT: 18KB of cases" {
+		t.Fatalf("human/dispatch comment shadowed the product: got %q", out.Text)
+	}
+	if out.RunID != "run-prod" {
+		t.Fatalf("run id = %q, want run-prod", out.RunID)
+	}
+}
+
+// TestCollectProbeOutputReportNewestRunWins covers review item ②: with a
+// retried goal, the current attempt's report must win over an earlier
+// attempt's, and the returned RunID must point at the run that produced it.
+func TestCollectProbeOutputReportNewestRunWins(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	goalID, agentID := seedProbeGoal(t, st, GoalExecutionContextProbe)
+
+	oldDir := t.TempDir()
+	writeReport(t, oldDir, "reports_rsi.json", `{"summary":"OLD attempt"}`)
+	newDir := t.TempDir()
+	writeReport(t, newDir, "reports_rsi.json", `{"summary":"NEW attempt"}`)
+
+	seedProbeRun(t, st, goalID, agentID, "run-old", "", oldDir)
+	seedProbeRun(t, st, goalID, agentID, "run-new", "", newDir)
+	if _, err := st.DB().ExecContext(ctx, `UPDATE run SET created_at='2026-01-01T00:00:00Z' WHERE id='run-old'`); err != nil {
+		t.Fatalf("age old run: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE run SET created_at='2026-06-01T00:00:00Z' WHERE id='run-new'`); err != nil {
+		t.Fatalf("age new run: %v", err)
+	}
+
+	out, err := CollectProbeOutput(ctx, st, goalID)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if out.Source != ProbeOutputReportFile {
+		t.Fatalf("source = %q, want %q", out.Source, ProbeOutputReportFile)
+	}
+	if out.Text != `{"summary":"NEW attempt"}` {
+		t.Fatalf("old attempt's report won: got %q", out.Text)
+	}
+	if out.RunID != "run-new" {
+		t.Fatalf("run id = %q, want run-new", out.RunID)
+	}
+}
+
+// TestCollectProbeOutputArtifactNewestSingleTextual covers review item ③: the
+// artifact source must return a single textual payload (never concatenated
+// JSON) and skip a binary artifact instead of letting it shadow a text one.
+func TestCollectProbeOutputArtifactNewestSingleTextual(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	goalID, agentID := seedProbeGoal(t, st, GoalExecutionContextProbe)
+	seedProbeRun(t, st, goalID, agentID, "run-art", "", "")
+
+	insertArtifact := func(name, content, encoding, mediaType, created string) {
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO run_artifact (id,run_id,goal_id,name,path,content,encoding,media_type,created_at)
+			 VALUES (?,?,?,?,?,?,?,?,?)`,
+			newID(), "run-art", goalID, name, "out/"+name, content, encoding, mediaType, created); err != nil {
+			t.Fatalf("seed artifact %s: %v", name, err)
+		}
+	}
+	// An older textual JSON artifact.
+	insertArtifact("old.json", `{"points":[{"point_id":"old"}]}`, "utf8", "application/json", "2026-01-01T00:00:00Z")
+	// A newer binary image artifact (base64 of bytes that are not valid UTF-8).
+	binary := base64.StdEncoding.EncodeToString([]byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe})
+	insertArtifact("image.png", binary, "base64", "image/png", "2026-05-01T00:00:00Z")
+	// The newest textual artifact: this is the one that must be returned alone.
+	insertArtifact("new.json", `{"points":[{"point_id":"new"}]}`, "utf8", "application/json", "2026-09-01T00:00:00Z")
+
+	out, err := CollectProbeOutput(ctx, st, goalID)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if out.Source != ProbeOutputRunArtifact {
+		t.Fatalf("source = %q, want %q", out.Source, ProbeOutputRunArtifact)
+	}
+	if out.Text != `{"points":[{"point_id":"new"}]}` {
+		t.Fatalf("expected the single newest textual artifact, got %q", out.Text)
 	}
 }
