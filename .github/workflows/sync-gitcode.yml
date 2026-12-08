@@ -6,8 +6,10 @@ name: Sync GitCode main to GitHub
 # GitHub within minutes only if something calls workflow_dispatch.
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/15 * * * *'   # backstop only — GitHub throttles this hard (observed 5-9h gaps)
   workflow_dispatch:
+  repository_dispatch:        # real-time path: GitCode push (webhook → relay) calls
+    types: [gitcode-push]     # POST /repos/Sinkear/WorkLoop/dispatches with this type
 
 permissions:
   contents: write
