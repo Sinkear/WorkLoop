@@ -223,7 +223,7 @@ export default function WorkbenchPage() {
     <PageBody className="space-y-5">
       <PageHeader
         title="Loop 工作台"
-        desc="消息中心：训练进度看板先回答「跑到哪了」，再看需要你拍板的事和其余在跑的活。"
+        desc="消息中心：训练进度看板回答「跑到哪了」，再看需要你拍板的事和其余在跑的活。"
       />
       <LoopTabs />
 
@@ -294,50 +294,6 @@ export default function WorkbenchPage() {
         ]}
       />
 
-      <SectionCard
-        title="训练进度"
-        count={runningTraining.length}
-        desc="所有正在执行、等待分析或分析中的 Loop 轮次；进度按工作流节点验收与迭代阶段推进。"
-        action={
-          <Link
-            href="/training"
-            className="shrink-0 whitespace-nowrap text-xs text-ink-3 hover:text-accent"
-          >
-            打开 Loop →
-          </Link>
-        }
-        bodyClassName="p-0"
-      >
-        {trainingLifecycle.isLoading && !runningTraining.length ? (
-          <div className="grid gap-3 p-4 md:grid-cols-2">
-            {[0, 1].map((index) => (
-              <div
-                key={index}
-                className="h-24 animate-pulse rounded-lg border border-line bg-surface-2/40"
-              />
-            ))}
-          </div>
-        ) : trainingLifecycle.isError && !runningTraining.length ? (
-          <div className="px-4 py-5 text-xs text-err">
-            训练进度暂时不可用：{String(trainingLifecycle.error)}
-          </div>
-        ) : runningTraining.length === 0 ? (
-          <Empty icon={<Activity className="h-5 w-5" />}>
-            现在没有在跑的训练轮次。发起一轮训练后，执行、等待分析和分析中的进度会固定显示在这里。
-          </Empty>
-        ) : (
-          <div className="divide-y divide-line">
-            {runningTraining.map((loop) => (
-              <TrainingProgressRow
-                key={loop.goal_id}
-                loop={loop}
-                project={projectName.get(loop.project_id)}
-              />
-            ))}
-          </div>
-        )}
-      </SectionCard>
-
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-4">
           <SectionCard
@@ -385,7 +341,7 @@ export default function WorkbenchPage() {
           <SectionCard
             title="普通任务进行中"
             count={active.length}
-            desc="负责人正在推进、且不属于训练轮次的任务；训练进度在上方单独展开。"
+            desc="负责人正在推进、且不属于训练轮次的任务；训练进度在右边「迭代待看」下方单独展开。"
             bodyClassName="p-0"
           >
             {active.length === 0 ? (
@@ -453,6 +409,50 @@ export default function WorkbenchPage() {
               <div className="divide-y divide-line">
                 {readyReviews.slice(0, 4).map((session) => (
                   <ReviewRow key={session.id} session={session} projects={projectName} />
+                ))}
+              </div>
+            )}
+          </SectionCard>
+
+          <SectionCard
+            title="训练进度"
+            count={runningTraining.length}
+            desc="按工作流节点验收推进。"
+            action={
+              <Link
+                href="/training"
+                className="shrink-0 whitespace-nowrap text-xs text-ink-3 hover:text-accent"
+              >
+                打开 Loop →
+              </Link>
+            }
+            bodyClassName="p-0"
+          >
+            {trainingLifecycle.isLoading && !runningTraining.length ? (
+              <div className="grid gap-3 p-4">
+                {[0, 1].map((index) => (
+                  <div
+                    key={index}
+                    className="h-24 animate-pulse rounded-lg border border-line bg-surface-2/40"
+                  />
+                ))}
+              </div>
+            ) : trainingLifecycle.isError && !runningTraining.length ? (
+              <div className="px-4 py-5 text-xs text-err">
+                训练进度暂时不可用：{String(trainingLifecycle.error)}
+              </div>
+            ) : runningTraining.length === 0 ? (
+              <Empty icon={<Activity className="h-5 w-5" />}>
+                现在没有在跑的训练轮次。发起一轮训练后，执行、等待分析和分析中的进度会固定显示在这里。
+              </Empty>
+            ) : (
+              <div className="divide-y divide-line">
+                {runningTraining.map((loop) => (
+                  <TrainingProgressRow
+                    key={loop.goal_id}
+                    loop={loop}
+                    project={projectName.get(loop.project_id)}
+                  />
                 ))}
               </div>
             )}
@@ -582,7 +582,7 @@ function TrainingProgressRow({
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium text-ink">{loop.goal_title}</span>
+            <span className="min-w-0 truncate text-sm font-medium text-ink">{loop.goal_title}</span>
             <span className="shrink-0 font-mono text-[10px] text-ink-3">R{loop.round_no}</span>
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-3">
@@ -621,7 +621,7 @@ function TrainingProgressRow({
         </div>
         <span className="shrink-0 font-mono text-[10px] text-ink-3">{progress.percent}%</span>
       </div>
-      <p className="mt-1 pl-5 text-[10px] leading-relaxed text-ink-3">{progress.detail}</p>
+      <p className="mt-1 truncate pl-5 text-[10px] leading-relaxed text-ink-3">{progress.detail}</p>
     </Link>
   );
 }
