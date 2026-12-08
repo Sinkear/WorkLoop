@@ -167,6 +167,8 @@ curl -X POST http://127.0.0.1:${DAEMON_PORT:-47813}/templates/refresh \
 2. **squad 模板**：leader + 成员 + 分工 + 协作说明。适合复用“一个小队怎么协作”。
 3. **project 模板**：domain 策略 + team + 初始 goals + schedules。适合复用“一个项目怎么启动”。
 
+案例 / 基准类项目不要绑工作仓：用 `domain.type: scratch` + `spec.materials: {git_url, ref, path}` 声明只读材料源。平台在 run 前把材料按 ref 拷到工作区 `materials/`，agent 产出写 `outputs/`，任务页「工作区」可直接浏览（`GET /goals/{id}/workspace`；v1 仅同机部署）。这样每轮产出不会 push 回材料仓。需要真正改代码的项目仍然用 repo 域 + `spec.workflow`。
+
 例如“制品升级流水线”可以这样组织：
 
 ```text

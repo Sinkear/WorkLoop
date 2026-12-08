@@ -571,6 +571,7 @@ function GoalDetailPageInner() {
           acceptanceSource={acceptanceSource}
           tab={railTab}
           onTabChange={setRailTab}
+          workspaceAvailable={domains?.find((d) => d.id === goal.domain_id)?.type === "scratch"}
           className="lg:h-[930px]"
         />
       </div>

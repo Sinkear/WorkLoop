@@ -325,6 +325,16 @@ type GoalWaitParams struct {
 // executor needs, a readonly snapshot assembled at dispatch time. The
 // machine spawns the runtime (ACPSpawn), opens its local workdir, runs
 // the prompt, and uploads events/finish — it never queries the platform.
+// RunMaterials is a scratch project's pinned materials source (transport
+// shape). Ref is a tag/commit (a branch is allowed but only resolved when the
+// goal workspace is first materialized). Path is the subdirectory to
+// materialize (” = the whole repo).
+type RunMaterials struct {
+	GitURL string `json:"git_url"`
+	Ref    string `json:"ref,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
 type RunDispatchParams struct {
 	RunID     string `json:"run_id"`
 	GoalID    string `json:"goal_id"`
@@ -351,6 +361,10 @@ type RunDispatchParams struct {
 	GitCredentials string `json:"git_credentials,omitempty"`
 	DefaultBranch  string `json:"default_branch,omitempty"`
 	GitIdentity    string `json:"git_identity,omitempty"` // "name <email>" for commits
+	// Materials is a scratch project's pinned input source. The executor
+	// materializes it read-only at <workdir>/materials; it is NEVER pushed.
+	// nil = no materials.
+	Materials *RunMaterials `json:"materials,omitempty"`
 
 	// Runtime spawn config (from the machine-owned runtime row).
 	ACPSpawn []string `json:"acp_spawn"` // argv of the ACP stdio server

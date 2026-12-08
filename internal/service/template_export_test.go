@@ -213,3 +213,36 @@ func TestTemplateExportProjectKeepsGitURL(t *testing.T) {
 		}
 	}
 }
+
+// A scratch project's materials source must round-trip through export: losing
+// it would export a materials-less project that can never find its inputs.
+func TestTemplateExportProjectKeepsMaterials(t *testing.T) {
+	t.Setenv("WORKLOOP_HOME", t.TempDir())
+	ctx := context.Background()
+	st := newTestStore(t)
+	bus := events.NewBus()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO domain (id,type,name,default_branch,materials,created_at)
+		 VALUES ('d-case','scratch','小红书案例','main','{"git_url":"https://gitcode.com/Sinkear/workloop-case.git","ref":"case-xhs-v0.1.2","path":"cases/xhs-creator"}','now')`); err != nil {
+		t.Fatalf("insert domain: %v", err)
+	}
+	out := t.TempDir()
+	res, err := NewTemplateExportService(st, bus).Export(ctx, TemplateExportOptions{
+		Kind: "project", ID: "小红书案例", OutDir: out, WithSkills: false,
+	})
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	raw, err := os.ReadFile(res.Path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	_, specAny, err := ParseTemplateForTest(string(raw))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	spec := specAny.(*projectSpec)
+	if spec.Materials == nil || spec.Materials.Ref != "case-xhs-v0.1.2" || spec.Materials.Path != "cases/xhs-creator" {
+		t.Fatalf("materials lost on export: %+v", spec.Materials)
+	}
+}

@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS domain (
     pull_assignee_type     TEXT NOT NULL DEFAULT 'agent',  -- M4-B PR pull: agent | squad (what pull_assignee points at)
     webhook_secret         TEXT NOT NULL DEFAULT '',        -- repo-level webhook secret ('' = use platform.webhook_secret)
     acceptance_level       TEXT NOT NULL DEFAULT '',        -- 项目验收级别: '' = 待定/未设置 | hitl（人工验收，默认回落）| hootl（自动验收）
+    materials              TEXT NOT NULL DEFAULT '',        -- scratch 项目的材料源（JSON: git_url/ref/path）；repo 域恒为 ''
     created_at             TEXT NOT NULL
 );
 

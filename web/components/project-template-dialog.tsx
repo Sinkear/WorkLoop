@@ -418,7 +418,9 @@ function TemplateCard({
 function PreviewBox({ spec }: { spec: ProjectTemplateSpec }) {
   const repo = spec.repo;
   const repoText = spec.domain?.type === "scratch"
-    ? "无仓库项目（scratch），任务产物是项目目录里的文件与汇报。"
+    ? spec.materials
+      ? `无仓库工作区（scratch）：运行前按 ${spec.materials.ref || "main"} 把 ${spec.materials.git_url} 的材料只读拷到 materials/，产物写 outputs/，不写回材料仓。`
+      : "无仓库项目（scratch），任务产物是项目目录里的文件与汇报。"
     : repo?.create
       ? `在 GitCode 新建${repo.visibility === "public" ? "公开" : "私有"}仓库${repo.auto_init === false ? "" : "（含初始提交）"}并绑定项目。`
       : spec.domain?.git_url

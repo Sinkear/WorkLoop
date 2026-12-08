@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,21 @@ import (
 	"github.com/Sinkear/workloop/internal/events"
 	"github.com/Sinkear/workloop/internal/store"
 )
+
+// DomainMaterials is a scratch project's pinned input source (a benchmark or
+// case repo). It is NOT a working repo: runs never commit or push to it; the
+// machine materializes it read-only under the run workspace's materials/ dir.
+// Ref should be a tag or commit SHA for reproducibility. A branch is allowed,
+// but the goal's copy is materialized once: a later branch move does not change
+// the inputs of a goal already in flight (a new goal resolves the new tip).
+type DomainMaterials struct {
+	GitURL string `json:"git_url"`
+	Ref    string `json:"ref,omitempty"`
+	// Path is the subdirectory to materialize ('' = the whole repo). The
+	// destination keeps the same relative path under materials/, so
+	// `materials/cases/<case>/…` references stay stable.
+	Path string `json:"path,omitempty"`
+}
 
 // Domain is an asset/evolution domain: a shared repo (or a scratch project
 // directory) plus its routing/acceptance configuration. type=repo is the M0
@@ -40,6 +56,9 @@ type Domain struct {
 	// goals in review), "hootl" = human-out-of-the-loop (auto approve).
 	// Repo webhook/poller-created goals inherit it (see issue.Poller).
 	AcceptanceLevel string `json:"acceptance_level"`
+	// Materials is the scratch project's pinned input source. nil = no
+	// materials. Repo domains must keep it nil (their inputs are the repo).
+	Materials *DomainMaterials `json:"materials,omitempty"`
 	// WebhookSecret is the repo-level webhook signing secret. '' = fall back
 	// to the platform secret (app_settings platform.webhook_secret).
 	WebhookSecret string `json:"webhook_secret"`
@@ -72,6 +91,61 @@ func validateAcceptanceLevel(level string) error {
 	}
 }
 
+// validateDomainMaterials checks the materials descriptor shape: only a
+// scratch project may carry one, git_url is required, and every field is
+// normalized (ref defaults to main).
+func validateDomainMaterials(domainType string, m *DomainMaterials) (*DomainMaterials, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if domainType != "scratch" {
+		return nil, NewValidationError("materials 只用于 scratch 项目：repo 项目的输入就是它自己的仓库")
+	}
+	url := strings.TrimSpace(m.GitURL)
+	if url == "" {
+		return nil, NewFieldRequiredError("materials.git_url")
+	}
+	ref := strings.TrimSpace(m.Ref)
+	if ref == "" {
+		ref = "main"
+	}
+	path := strings.Trim(strings.TrimSpace(m.Path), "/")
+	if strings.Contains(path, "..") {
+		return nil, NewValidationError("materials.path 不能包含 ..")
+	}
+	return &DomainMaterials{GitURL: url, Ref: ref, Path: path}, nil
+}
+
+// encodeDomainMaterials is the DB shape ("" = none).
+func encodeDomainMaterials(m *DomainMaterials) (string, error) {
+	if m == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("encode materials: %w", err)
+	}
+	return string(b), nil
+}
+
+// decodeDomainMaterials tolerates an old/corrupt value: materials are inputs,
+// not authority, so a bad row degrades to "no materials" instead of bricking
+// the project list.
+func decodeDomainMaterials(raw string) *DomainMaterials {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var m DomainMaterials
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(m.GitURL) == "" {
+		return nil
+	}
+	return &m
+}
+
 func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 	if d.Name == "" {
 		return nil, NewFieldRequiredError("name")
@@ -94,6 +168,11 @@ func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 	default:
 		return nil, NewValidationError("domain type must be repo or scratch")
 	}
+	materials, err := validateDomainMaterials(d.Type, d.Materials)
+	if err != nil {
+		return nil, err
+	}
+	d.Materials = materials
 	if d.DefaultBranch == "" {
 		d.DefaultBranch = "main"
 	}
@@ -115,10 +194,14 @@ func (s *DomainService) Create(ctx context.Context, d Domain) (*Domain, error) {
 	}
 	d.ID = newID()
 	d.CreatedAt = now()
-	_, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO domain (id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.Type, d.Name, d.GitURL, d.DefaultBranch, d.GitIdentity, d.GitCredentials, d.MaxRunDuration, d.IssueRepo, d.IssueAssignee, d.IssueAssigneeType, d.IssueProvider, d.PullAssignee, d.PullAssigneeType, d.WebhookSecret, d.AcceptanceLevel, d.CreatedAt)
+	materialsJSON, err := encodeDomainMaterials(d.Materials)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.st.DB().ExecContext(ctx,
+		`INSERT INTO domain (id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,materials,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.Type, d.Name, d.GitURL, d.DefaultBranch, d.GitIdentity, d.GitCredentials, d.MaxRunDuration, d.IssueRepo, d.IssueAssignee, d.IssueAssigneeType, d.IssueProvider, d.PullAssignee, d.PullAssigneeType, d.WebhookSecret, d.AcceptanceLevel, materialsJSON, d.CreatedAt)
 	if err != nil {
 		if ve := dupNameCodedError(err, CodeDomainNameExists, "domain", d.Name); ve != nil {
 			return nil, ve
@@ -140,7 +223,7 @@ func fillScratchDir(d *Domain) {
 
 func (s *DomainService) List(ctx context.Context) ([]Domain, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,created_at
+		`SELECT id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,COALESCE(materials,''),created_at
 		 FROM domain ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -149,9 +232,11 @@ func (s *DomainService) List(ctx context.Context) ([]Domain, error) {
 	out := []Domain{}
 	for rows.Next() {
 		var d Domain
-		if err := rows.Scan(&d.ID, &d.Type, &d.Name, &d.GitURL, &d.DefaultBranch, &d.GitIdentity, &d.GitCredentials, &d.MaxRunDuration, &d.IssueRepo, &d.IssueAssignee, &d.IssueAssigneeType, &d.IssueProvider, &d.PullAssignee, &d.PullAssigneeType, &d.WebhookSecret, &d.AcceptanceLevel, &d.CreatedAt); err != nil {
+		var materialsRaw string
+		if err := rows.Scan(&d.ID, &d.Type, &d.Name, &d.GitURL, &d.DefaultBranch, &d.GitIdentity, &d.GitCredentials, &d.MaxRunDuration, &d.IssueRepo, &d.IssueAssignee, &d.IssueAssigneeType, &d.IssueProvider, &d.PullAssignee, &d.PullAssigneeType, &d.WebhookSecret, &d.AcceptanceLevel, &materialsRaw, &d.CreatedAt); err != nil {
 			return nil, err
 		}
+		d.Materials = decodeDomainMaterials(materialsRaw)
 		out = append(out, d)
 	}
 	for i := range out {
@@ -162,16 +247,18 @@ func (s *DomainService) List(ctx context.Context) ([]Domain, error) {
 
 func (s *DomainService) Get(ctx context.Context, id string) (*Domain, error) {
 	var d Domain
+	var materialsRaw string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,created_at
+		`SELECT id,type,name,git_url,default_branch,git_identity,git_credentials,max_run_duration,issue_repo,issue_assignee,issue_assignee_type,issue_provider,pull_assignee,pull_assignee_type,webhook_secret,acceptance_level,COALESCE(materials,''),created_at
 		 FROM domain WHERE id=?`, id).
-		Scan(&d.ID, &d.Type, &d.Name, &d.GitURL, &d.DefaultBranch, &d.GitIdentity, &d.GitCredentials, &d.MaxRunDuration, &d.IssueRepo, &d.IssueAssignee, &d.IssueAssigneeType, &d.IssueProvider, &d.PullAssignee, &d.PullAssigneeType, &d.WebhookSecret, &d.AcceptanceLevel, &d.CreatedAt)
+		Scan(&d.ID, &d.Type, &d.Name, &d.GitURL, &d.DefaultBranch, &d.GitIdentity, &d.GitCredentials, &d.MaxRunDuration, &d.IssueRepo, &d.IssueAssignee, &d.IssueAssigneeType, &d.IssueProvider, &d.PullAssignee, &d.PullAssigneeType, &d.WebhookSecret, &d.AcceptanceLevel, &materialsRaw, &d.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	d.Materials = decodeDomainMaterials(materialsRaw)
 	fillScratchDir(&d)
 	return &d, nil
 }
@@ -393,6 +480,21 @@ func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domai
 	if d.WebhookSecret == "" {
 		d.WebhookSecret = old.WebhookSecret
 	}
+	// Materials belong to the project type/apply path, not the generic edit
+	// form (which cannot express them). A nil incoming value means
+	// "unchanged"; a repo domain must never gain materials.
+	if d.Materials == nil {
+		d.Materials = old.Materials
+	}
+	materials, err := validateDomainMaterials(d.Type, d.Materials)
+	if err != nil {
+		return nil, err
+	}
+	d.Materials = materials
+	materialsJSON, err := encodeDomainMaterials(d.Materials)
+	if err != nil {
+		return nil, err
+	}
 	// Issue/PR routing is owned by the explicit SetAssignees endpoint (the
 	// project "接入" tab). The generic edit form round-trips the values it was
 	// given, but a repo edit must never silently re-route work — and it must
@@ -408,8 +510,8 @@ func (s *DomainService) Update(ctx context.Context, id string, d Domain) (*Domai
 		return nil, err
 	}
 	_, err = s.st.DB().ExecContext(ctx,
-		`UPDATE domain SET name=?, git_url=?, default_branch=?, git_identity=?, git_credentials=?, issue_repo=?, issue_assignee=?, issue_assignee_type=?, issue_provider=?, pull_assignee=?, pull_assignee_type=?, webhook_secret=?, acceptance_level=? WHERE id=?`,
-		d.Name, d.GitURL, d.DefaultBranch, d.GitIdentity, d.GitCredentials, d.IssueRepo, d.IssueAssignee, d.IssueAssigneeType, d.IssueProvider, d.PullAssignee, d.PullAssigneeType, d.WebhookSecret, d.AcceptanceLevel, id)
+		`UPDATE domain SET name=?, git_url=?, default_branch=?, git_identity=?, git_credentials=?, issue_repo=?, issue_assignee=?, issue_assignee_type=?, issue_provider=?, pull_assignee=?, pull_assignee_type=?, webhook_secret=?, acceptance_level=?, materials=? WHERE id=?`,
+		d.Name, d.GitURL, d.DefaultBranch, d.GitIdentity, d.GitCredentials, d.IssueRepo, d.IssueAssignee, d.IssueAssigneeType, d.IssueProvider, d.PullAssignee, d.PullAssigneeType, d.WebhookSecret, d.AcceptanceLevel, materialsJSON, id)
 	if err != nil {
 		if ve := dupNameCodedError(err, CodeDomainNameExists, "domain", d.Name); ve != nil {
 			return nil, ve

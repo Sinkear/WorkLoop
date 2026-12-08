@@ -427,6 +427,11 @@ func (s *TemplateExportService) exportProject(ctx context.Context, opts Template
 		Goals:     tplGoals,
 		Schedules: tplScheds,
 	}
+	if d.Materials != nil {
+		spec.Materials = &tplMaterials{
+			GitURL: d.Materials.GitURL, Ref: d.Materials.Ref, Path: d.Materials.Path,
+		}
+	}
 	if d.Type != "scratch" && strings.TrimSpace(d.GitURL) == "" {
 		res.Warnings = append(res.Warnings, "repo project template has no git_url in the spec; apply requires -git-url (or repo.create) because a repo cannot be inferred")
 	}
