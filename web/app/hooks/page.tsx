@@ -19,13 +19,13 @@ import {
   Empty,
   Field,
   inputCls,
-  PageBody,
   PageHeader,
   SectionCard,
   Skeleton,
   StatStrip,
   Toolbar,
 } from "@/components/ui";
+import { SettingsShell } from "@/components/settings-shell";
 import { relTime } from "@/lib/utils";
 import {
   HOOK_EVENTS,
@@ -569,7 +569,7 @@ export default function HooksPage() {
   };
 
   return (
-    <PageBody>
+    <SettingsShell>
       <PageHeader
         title="Hooks"
         desc="工作流结束后执行的自定义脚本——通知、度量、清理、回写外部系统。在任务或项目上绑定，事件触发时由 daemon 执行。"
@@ -649,6 +649,6 @@ export default function HooksPage() {
       {showCreate && <CreateHookDialog onClose={() => setShowCreate(false)} />}
       {detail && <HookDetailDialog item={detail} onClose={() => setDetail(null)} />}
       {testResult && <TestResultDialog run={testResult} onClose={() => setTestResult(null)} />}
-    </PageBody>
+    </SettingsShell>
   );
 }

@@ -63,7 +63,7 @@ const (
 // EvalSuite is one version of a case set.
 type EvalSuite struct {
 	ID                 string `json:"id"`
-	ProjectID           string `json:"project_id"`
+	ProjectID          string `json:"project_id"`
 	SquadID            string `json:"squad_id"`
 	BlueprintID        string `json:"blueprint_id"`
 	BlueprintVersionID string `json:"blueprint_version_id"`
@@ -147,10 +147,14 @@ type CaseInput struct {
 	SuiteID            string
 	CaseID             string
 	BlueprintVersionID string
-	Prompt             string
-	Attachments        []string
-	DomainTags         []string
-	Degraded           bool // only set by two-sided validation
+	// SquadID is the suite's owning squad. A probe measures that squad's
+	// workflow, so the goal it creates must be owned by the squad too —
+	// otherwise the workflow-ownership guard rejects the pin.
+	SquadID     string
+	Prompt      string
+	Attachments []string
+	DomainTags  []string
+	Degraded    bool // only set by two-sided validation
 }
 
 // CaseOutput is the runner's artifact plus its cost ledger. Status is advisory:
@@ -435,7 +439,7 @@ func (s *EvalService) requireDraftSuite(ctx context.Context, suiteID string) (*E
 		return nil, err
 	}
 	if su.Status != SuiteDraft {
-		return nil, NewValidationError(fmt.Sprintf(
+		return nil, NewSuiteChangedError(fmt.Sprintf(
 			"eval suite %s is %s and immutable: a frozen suite is a version — open version %d instead of editing it",
 			su.ID, su.Status, su.Version+1))
 	}
@@ -596,7 +600,8 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 
 	base := CaseInput{
 		SuiteID: c.SuiteID, CaseID: c.ID, BlueprintVersionID: su.BlueprintVersionID,
-		Prompt: c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
+		SquadID: su.SquadID,
+		Prompt:  c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
 	}
 	ref, err := ex.RunCase(ctx, base)
 	if err != nil {
@@ -661,7 +666,7 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 		return nil, nil, fmt.Errorf("re-check eval suite before validation write: %w", err)
 	}
 	if freshStatus != SuiteDraft {
-		return nil, nil, NewValidationError(fmt.Sprintf(
+		return nil, nil, NewSuiteChangedError(fmt.Sprintf(
 			"eval suite %s became %s while case %s was validating: rejected — the frozen suite is immutable",
 			su.ID, freshStatus, c.ID))
 	}

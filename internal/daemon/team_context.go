@@ -126,7 +126,7 @@ func (d *Daemon) buildFixedBlock(ctx context.Context, goalID, agentID, agentName
 	b.WriteString(self)
 	b.WriteString("\n")
 	b.WriteString(roleContract(runRole, isLeader, squadID, blueprintDriven))
-	if blueprintVersionID != "" && !blueprintDriven {
+	if blueprintVersionID != "" && !blueprintDriven && runRole != "analysis" {
 		b.WriteString("\nPLAN NOT MATERIALIZED: this goal is pinned to blueprint " + blueprintVersionID + "\n" +
 			"but its plan was never compiled (blueprint_node=0). Do NOT invent a plan and\n" +
 			"do NOT route the work through consults (a consult is an opinion, never\n" +
@@ -437,6 +437,25 @@ func roleContract(runRole string, isLeader bool, squadID string, blueprintDriven
 			"opinion with `workloop goal comment` — that is how the approver\n" +
 			"reads it. Do not modify files, do not commit, do not execute the\n" +
 			"task itself — your edits are discarded by the platform.\n"
+	case "analysis":
+		return "You are the RSI analysis agent. This is a READ-ONLY review of a\n" +
+			"FINISHED training workflow: do NOT modify code, do NOT commit or\n" +
+			"push, do NOT approve or publish a proposal.\n" +
+			"Deterministic rules already produced FACTS and CANDIDATE findings.\n" +
+			"You own the decision: adjudicate EVERY rule finding as\n" +
+			"accept/reject/merge, add semantic findings the rules cannot see\n" +
+			"(real upstream/downstream dependencies, handoff quality,\n" +
+			"granularity, missing constraints, verification placement, human\n" +
+			"gates that must remain), and optionally propose patch sets for the\n" +
+			"next round. Proposals stay PENDING for a human; the platform\n" +
+			"validates them and may reject data-flow-breaking patches.\n" +
+			"Do not treat a declared dependency as removable without semantic\n" +
+			"evidence. If a serial chain is genuinely upstream/downstream,\n" +
+			"reject the fork candidate and record the real dependency. When\n" +
+			"unsure, reject and explain rather than guessing.\n" +
+			"Write EXACTLY ONE JSON decision object to the artifact file named\n" +
+			"in your task message (the absolute artifact directory is appended\n" +
+			"there). No markdown fences, no other deliverable.\n"
 	case "verify":
 		return "You are the verifier for a work item: judge it, then issue\n" +
 			"`workloop subgoal verify <id> --verdict passed|rejected [--summary S]\n" +

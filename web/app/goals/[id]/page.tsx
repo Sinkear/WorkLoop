@@ -4,31 +4,24 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, ChevronDown, ChevronUp, RotateCcw, Workflow, X } from "lucide-react";
-import { useGoal, useAgents, useSquads, useDomains, useGoalEvents, useGoalWorkflow, useBlueprintGraph, useHeldGates, useResolveHeldGate, usePlanAlignment } from "@/lib/queries";
+import { RotateCcw, X } from "lucide-react";
+import { useGoal, useAgents, useSquads, useDomains, useGoalEvents, useHeldGates, useResolveHeldGate } from "@/lib/queries";
 import { parseHandoffNote } from "@/lib/utils";
 import { GoalActions, ReviewPanel } from "@/components/goal-actions";
 import { GoalComments } from "@/components/goal-comments";
 import { GoalContextRail, type GoalContextTab } from "@/components/goal-context-rail";
-import { WorkflowGraphView } from "@/components/training/workflow-graph";
-import { PlanAlignmentCard } from "@/components/plan-alignment-card";
-import { GoalStatusBar, GoalTimelinePanel } from "@/components/goal-timeline";
+import { GoalStatusBar } from "@/components/goal-timeline";
 import { CategoryBadge } from "@/components/category-badge";
-import { Badge, AttentionChip, SectionCard, PageBody, Segmented } from "@/components/ui";
+import { Badge, AttentionChip, SectionCard, PageBody } from "@/components/ui";
 import type { Goal, HeldGate } from "@/lib/types";
 
-// ── 任务页 = 文档流：编排图全宽在前，对话面板固定高 ─────────────
+// ── 任务页 = 文档流：对话面板固定高 ─────────────
 //
-// 一屏式「左对话 + 右上下文」工作台实践下来，编排图挤在 400px 窄栏里
-// 没法读。这版把图从右栏拿出来、全宽放在对话上方，页面恢复普通滚动
-// 文档（不再是定高一屏）；对话面板保留固定高度、内部自己滚，行内容
-// 宽度回到消息列自己的 max-w。
+// 对话面板保留固定高度、内部自己滚，行内容宽度回到消息列自己的 max-w。
 //
 // 版面（整页可滚）：
 //   顶栏          返回 / 标题 + badges + 持有者状态 / 元信息 / 操作
-//   计划与执行    默认收起；页头正下方一颗卡片入口，点开就在入口正下方
-//                 展开（执行图·计划图 / 计划 vs 实际 / 时间线三个 tab）
-//   警示区        持门决策卡、handoff、计划偏差（有才渲染）
+//   警示区        持门决策卡、handoff（有才渲染）
 //   主体 grid     左：GoalComments（固定高度，内部自滚）
 //                 右：GoalContextRail（执行 / 详情，子任务+运行）
 
@@ -138,42 +131,11 @@ function GoalDetailPageInner() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const id = params.id;
-  // 计划与执行默认收起：工作流图、逐节点对账都是"想看细节时才看"的重内容，
-  // 首屏先给任务本体（标题/警示/对话）。收起时下面三条查询全部 disabled，
-  // 进页不会预取工作流图数据（展开才拉）。
-  const [planOpen, setPlanOpen] = useState(false);
   const { data: goal, isLoading } = useGoal(id);
   const { data: agents } = useAgents();
   const { data: squads } = useSquads();
   const { data: domains } = useDomains();
-  const {
-    data: workflow,
-    isLoading: workflowLoading,
-    isError: workflowError,
-    error: workflowErr,
-  } = useGoalWorkflow(planOpen ? id : "");
-  // 工作流规范图（Phase A）：goal 钉了 published 版本时展示「计划态」——
-  // 与执行图（实际怎么跑）对照。收起或未钉版本时传空 id，enabled=false 不发请求。
-  const {
-    data: blueprintGraph,
-    isLoading: bpGraphLoading,
-    isError: bpGraphError,
-    error: bpGraphErr,
-  } = useBlueprintGraph(planOpen ? (goal?.blueprint_version_id ?? "") : "");
-  // 计划偏差提示（警示区）与「计划 vs 实际」tab 共用同一份对账数据
-  // （同一 query）。三态解构齐全：tab 内的加载/出错兜底（MINOR-6）要用。
-  // 收起时不传 goalId，避免为了一个提示提前拉全量对账。
-  const {
-    data: alignment,
-    isLoading: alignmentLoading,
-    isError: alignmentError,
-  } = usePlanAlignment(planOpen ? id : null);
   const [railTab, setRailTab] = useState<GoalContextTab>("exec");
-  // 计划与执行卡视图（2026-11-28 用户反馈重构）：
-  //   graphs   = 执行图与规范图（计划）上下同框，1:1 同缩放直接对比；
-  //   align    = 计划 vs 实际逐节点对账表（从右栏移上来）；
-  //   timeline = 原「执行 flow」弹窗里的纵向时间线，现作为同级 tab。
-  const [planView, setPlanView] = useState<"graphs" | "align" | "timeline">("graphs");
 
   // 重开提示 = 一次性 toast，页面上不常驻（用户反馈）。handoff_note 是
   // "Reopened"/"Reopened: X" 时弹一下告诉人，6 秒自己走；同一会话对同一条
@@ -251,24 +213,6 @@ function GoalDetailPageInner() {
       : domain.acceptance_level === goal.category
         ? "与项目一致"
         : "历史数据：与项目当前级别不一致（以项目为准）";
-
-  const deviations = alignment?.deviations ?? [];
-  const hasPlanWarning =
-    !!goal.blueprint_version_id && !!alignment?.pinned && (!alignment.materialized || deviations.length > 0);
-
-  // 计划与执行卡的副标题与两图 error 文案：先算后用（MINOR-7：三元
-  // 嵌套读不出层次，提到 JSX 之前的具名 const / helper）。
-  const planDesc =
-    planView === "timeline"
-      ? "执行时间线：谁在什么时候接手、运行多久、并行与循环，以及人工审批决策点；点节点还能展开单次 run 的汇报与交互流"
-      : planView === "align"
-        ? goal.blueprint_version_id
-          ? "逐节点对账：计划节点是否有对应的执行子任务与 run；计划外子任务/咨询化执行都会列出来"
-          : "自动拆解任务没有钉住的工作流，暂无逐节点计划对账——下方说明了怎么才有"
-        : goal.blueprint_version_id
-          ? "上：实时执行图（实际怎么跑）；下：计划图（钉住的工作流规范，应然结构）——上下对照看计划 vs 实际"
-          : "只读执行图：节点是子任务/验证/审查/咨询/集成，边是依赖与时序；任务终态后迭代会冻结同一张图";
-  const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   return (
     <PageBody className="space-y-2.5 px-4 py-4 sm:px-6">
@@ -369,8 +313,7 @@ function GoalDetailPageInner() {
             </div>
           </div>
 
-          {/* 操作：右对齐一行，允许换行。执行 flow 入口已从这里移除，
-              改由页头下方的「计划与执行」卡片承担（见下）。
+          {/* 操作：右对齐一行，允许换行。
               注意绝不能 w-full——父级是 lg:flex-row，w-full 会把左边
               min-w-0 flex-1 的标题块挤到 0 宽，标题/徽章/元信息全部
               垂直堆叠溢出，看起来就像"乱码"（2026-11-28 用户反馈）。 */}
@@ -380,169 +323,10 @@ function GoalDetailPageInner() {
         </div>
       </header>
 
-      {/* ── 计划与执行入口：页头正下方，一张安静的卡片按钮 ──
-          入口不塞进页头右侧：那里已经排满操作按钮，而卡片式入口需要
-          标题+一行说明，硬塞会挤成乱码。放在页头下方独占一行，展开区
-          紧贴其下——点击处即展开处，不把人带到页面底部。 */}
-      <button
-        type="button"
-        aria-expanded={planOpen}
-        aria-controls="plan-execution-panel"
-        onClick={() => setPlanOpen((v) => !v)}
-        className="group flex w-full items-center gap-3 rounded-2xl border border-line bg-surface-1 px-3.5 py-3 text-left shadow-xs transition-colors duration-150 hover:border-accent/40 hover:bg-surface-2/40"
-      >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent">
-          <Workflow className="h-4 w-4" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13px] font-semibold text-ink">计划与执行</span>
-          <span className="mt-0.5 block truncate text-[11px] text-ink-3">
-            执行图 · 计划图 · 计划 vs 实际 · 执行时间线，按需展开
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-ink-3 transition-colors group-hover:text-accent">
-          {planOpen ? "收起" : "展开"}
-          {planOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </span>
-      </button>
-
-      {/* ── 警示区（有才渲染）：持门决策 > 计划偏差 ──
+      {/* ── 警示区（有才渲染）：持门决策 ──
           重开不再放这里：handoff_note=Reopened 是一次性状态翻转，改为
           进页/出现时弹 toast（见页面末尾 reopenToast）。 */}
       <GateDecisionCard goalId={id} />
-
-      {planOpen && hasPlanWarning && (
-        <button
-          type="button"
-          onClick={() => setPlanView("align")}
-          className="flex shrink-0 min-w-0 items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/[0.12] px-3 py-2 text-left text-xs text-amber-200 transition-colors hover:border-amber-500/60 hover:bg-amber-500/[0.18]"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <span className="shrink-0 font-medium">
-            {alignment?.materialized
-              ? `计划偏差 ${deviations.length} 处`
-              : "计划未物化"}
-          </span>
-          <span className="min-w-0 truncate text-amber-300/80">
-            计划与实际不一致，点「计划 vs 实际」查看逐节点对账
-          </span>
-        </button>
-      )}
-
-      {/* ── 计划与执行展开区（仅展开时渲染）──
-          原「计划与执行」卡与原「执行 flow」弹窗的内容都收在这里：
-          ① graphs：规范图（计划）和执行图上下排版，方便逐节点对比；
-          ② align：计划 vs 实际（逐节点对账），和两图同级 tab；
-          ③ timeline：执行时间线（原弹窗的 FlowCard），节点展开/run 详情
-             等交互原样保留。
-          默认收起，所以整块数据查询统一由 planOpen 控制（见上方 hooks）；
-          这里再按 planOpen 条件挂载，收起时连图组件都不实例化。 */}
-      {planOpen && (
-        <div id="plan-execution-panel">
-          <SectionCard
-            className="rounded-2xl shadow-sm"
-            title="计划与执行"
-            count={
-              planView === "align"
-                ? alignment?.planned
-                : planView === "timeline"
-                  ? undefined
-                  : workflow?.nodes?.length
-            }
-            desc={planDesc}
-            descInBody
-            bodyClassName="p-0"
-            titleExtra={
-              <Segmented
-                value={planView}
-                onChange={setPlanView}
-                options={[
-                  { value: "graphs", label: "执行图 · 计划图" },
-                  { value: "align", label: "计划 vs 实际" },
-                  { value: "timeline", label: "时间线" },
-                ]}
-              />
-            }
-            action={
-              <button
-                type="button"
-                onClick={() => setPlanOpen(false)}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
-              >
-                <ChevronUp className="h-3.5 w-3.5" />
-                收起
-              </button>
-            }
-          >
-            {planView === "timeline" ? (
-              <GoalTimelinePanel goalId={id} goalStatus={goal.status} />
-            ) : planView === "align" ? (
-              goal.blueprint_version_id ? (
-                // 对账数据三态兜底（MINOR-6）：PlanAlignmentCard 只在
-                // data 就绪且已钉住时渲染；加载中/出错时若不在这里
-                // 接住，tab 会是一块无解释的空白。
-                !alignment && alignmentLoading ? (
-                  <div className="flex items-center justify-center px-4 py-10 text-xs text-ink-3">
-                    对账数据加载中…
-                  </div>
-                ) : alignmentError ? (
-                  <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
-                    <p className="text-xs font-medium text-red-400">对账数据加载失败</p>
-                    <p className="text-[11px] text-ink-3">稍后重试；也可以刷新页面重新拉取。</p>
-                  </div>
-                ) : (
-                  <PlanAlignmentCard goalId={id} />
-                )
-              ) : (
-                <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface-2 text-ink-3">
-                    <AlertTriangle className="h-4 w-4" />
-                  </span>
-                  <p className="text-xs font-medium text-ink-2">没有逐节点对账表</p>
-                  <p className="max-w-md text-[11px] leading-relaxed text-ink-3">
-                    「计划 vs 实际」把钉住的工作流逐节点与实际执行对账（计划节点 ↔
-                    子任务 ↔ runs、计划外子任务、偏差清单）。本任务是
-                    <strong className="text-ink-2">自动拆解</strong>：创建时没有指定工作流，由
-                    Agent 现场编排，没有计划基线可对。创建任务时选择（或事后给任务钉住）工作流后，这里会展示逐节点对账表。
-                  </p>
-                </div>
-              )
-            ) : (
-              <div className="divide-y divide-line">
-                <WorkflowGraphView
-                  graph={workflow}
-                  loading={workflowLoading}
-                  error={workflowError ? errText(workflowErr) : null}
-                  heightClass="min-h-[380px]"
-                />
-                {goal.blueprint_version_id ? (
-                  <WorkflowGraphView
-                    graph={blueprintGraph ?? null}
-                    loading={bpGraphLoading}
-                    error={bpGraphError ? errText(bpGraphErr) : null}
-                    variant="spec"
-                    showMetrics={false}
-                    heightClass="min-h-[320px]"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface-2 text-ink-3">
-                      <AlertTriangle className="h-4 w-4" />
-                    </span>
-                    <p className="text-xs font-medium text-ink-2">没有计划图（规范图）</p>
-                    <p className="max-w-md text-[11px] leading-relaxed text-ink-3">
-                      计划图是钉住的工作流规范（应然结构），与上方
-                      <strong className="text-ink-2">实时执行图</strong>
-                      上下对照就是逐节点的计划 vs 实际。本任务是自动拆解：Agent
-                      现场编排、无预先计划。创建任务时选择（或事后钉住）工作流后，这里会与执行图并排显示。
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-          </SectionCard>
-        </div>
-      )}
 
       {/* ── 主体：左对话（主要宽度）+ 右上下文栏（只留一小条）。
           并排从 1024（lg）就开始：用户期望的标准版式就是「上编排、
@@ -556,6 +340,7 @@ function GoalDetailPageInner() {
             面板自身不缩。 */}
         <div className="flex h-[930px] flex-col">
           <GoalComments
+            goal={goal}
             goalId={id}
             className="min-h-0"
             reviewSlot={

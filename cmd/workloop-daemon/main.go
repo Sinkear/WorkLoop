@@ -137,15 +137,16 @@ func main() {
 		logging.Warnf("seed builtin skills: %v", err)
 	}
 
-	// Seed the system-internal steward agent (type=steward) — used by team-import
-	// to run the exploration processor task. Binds to the first active runtime;
-	// skipped if no runtime is active yet (ImportTeam reports the error then).
-	// Runs after the builtin skill seed so the steward can reference it.
-	if err := agentSvc.SeedSteward(context.Background()); err != nil {
-		logging.Warnf("seed steward agent: %v", err)
+	// Seed the four global builtin agents (steward/executor/judge/proposer).
+	// They are created even when no runtime is active yet (runtime_id=''), so
+	// the eval UI can pre-select them; a runtime is bound later. Runs after the
+	// builtin skill seed so the steward can reference it.
+	if err := agentSvc.SeedBuiltinAgents(context.Background()); err != nil {
+		logging.Warnf("seed builtin agents: %v", err)
 	}
 	rsiSvc := service.NewRSIService(st, bus)
 	goalSvc.SetRSI(rsiSvc)
+	rsiSvc.SetRunService(runSvc)
 	// Blueprint service (Phase A, docs/BLUEPRINT-PROPOSAL.md): versioned
 	// spec graphs — CRUD + publish gate. GoalService compiles a goal's
 	// pinned version inside Activate; the server exposes the blueprint
@@ -278,6 +279,14 @@ func main() {
 
 	srv := server.New(st, bus, d, goalSvc, runSvc, commentSvc, squadSvc, schedSvc, domainSvc, imConn, teamImportSvc, skillSvc, intakeSvc)
 	evalSvc := service.NewEvalService(st, bus)
+	// A job row that says "running" after a restart is a lie: the process that
+	// owned it is gone. Stamping those rows interrupted is what lets the eval
+	// page say "resubmit to retry" instead of spinning on a dead job forever.
+	if n, err := evalSvc.RecoverInterruptedJobs(context.Background()); err != nil {
+		logging.Warnf("eval: recover interrupted jobs: %v", err)
+	} else if n > 0 {
+		logging.Infof("eval: marked %d interrupted job(s) from a previous run", n)
+	}
 	trainingCfg := service.LoadTrainingConfig(ctx, settingsSvc)
 	judgeCfg := service.LoadJudgeConfig(ctx, settingsSvc)
 	proposerCfg := service.LoadProposerConfig(ctx, settingsSvc)

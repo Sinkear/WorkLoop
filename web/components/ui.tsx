@@ -324,12 +324,15 @@ export function Dialog({
 export function ConfirmDialog({
   title,
   message,
+  error,
   onConfirm,
   onClose,
   loading,
 }: {
   title: string;
   message: string;
+  // 失败原因单独一块展示：拼进 message 会被当成提问句的一部分而被忽略
+  error?: string | null;
   onConfirm: () => void;
   onClose: () => void;
   loading?: boolean;
@@ -349,6 +352,14 @@ export function ConfirmDialog({
       }
     >
       <p className="text-sm text-ink-2">{message}</p>
+      {error && (
+        <p
+          role="alert"
+          className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm leading-relaxed text-red-300"
+        >
+          {error}
+        </p>
+      )}
     </Dialog>
   );
 }

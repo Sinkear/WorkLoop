@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { ComponentType } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Dumbbell,
   FlaskConical,
@@ -18,6 +19,7 @@ import {
 import { LoopTabs } from "@/components/loop-tabs";
 import { useCreateDialog } from "@/components/create/create-dialog";
 import { iterationFocusHint, iterationFocusLabel } from "@/lib/iteration-focus";
+import { readCollapsedFlag, writeCollapsedFlag } from "@/lib/collapsed-prefs";
 import {
   Badge,
   Empty,
@@ -31,7 +33,8 @@ import {
 } from "@/components/ui";
 import { useBlueprints, useDomains, useEvalSuites, useTrainingLifecycle } from "@/lib/queries";
 import { cn, relTime } from "@/lib/utils";
-import type { Blueprint, EvalSuite, LoopEvalRound, TrainingLoop } from "@/lib/types";
+import type { Blueprint, EvalSuite, LoopEvalRound, RsiAnalysisState, TrainingLoop } from "@/lib/types";
+import { analysisStateLabel } from "@/components/training/format";
 
 type Tone = "default" | "muted" | "accent" | "warn" | "err";
 type Stage = {
@@ -160,6 +163,10 @@ function taskStage(loop: TrainingLoop): Stage {
   };
 }
 
+function analysisHint(state: RsiAnalysisState): string {
+  return analysisStateLabel(state);
+}
+
 function findingsStage(loop: TrainingLoop): Stage {
   const session = loop.session;
   if (!session) {
@@ -175,8 +182,18 @@ function findingsStage(loop: TrainingLoop): Stage {
     return {
       label: "迭代发现",
       value: "分析中",
-      hint: "发现随分析产出",
+      hint: analysisHint(session.analysis_state),
       tone: "accent",
+      icon: Search,
+      href: `/training/${session.id}`,
+    };
+  }
+  if (session.status === "failed" && session.analysis_state === "failed") {
+    return {
+      label: "迭代发现",
+      value: "未完成",
+      hint: "分析 agent 未完成裁决，规则候选不作为本轮结论",
+      tone: "muted",
       icon: Search,
       href: `/training/${session.id}`,
     };
@@ -548,9 +565,28 @@ function WorkflowCard({
         ? `R${first.round_no}`
         : `R${first.round_no}–R${latest.round_no}，共 ${group.loops.length} 轮`;
 
+  // 折叠状态：默认展开；挂载后按本项目记忆回读（SSR 首帧不碰 localStorage）
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    setCollapsed(readCollapsedFlag(group.key));
+  }, [group.key]);
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      writeCollapsedFlag(group.key, next);
+      return next;
+    });
+  }
+
   return (
     <section className="overflow-hidden rounded-xl border border-line bg-surface-1 shadow-xs">
-      <header className="flex flex-wrap items-start gap-3 border-b border-line px-5 py-4">
+      <header
+        className={cn(
+          "flex flex-wrap items-start gap-3 px-5 py-4",
+          !collapsed && "border-b border-line",
+        )}
+      >
         <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-2 text-ink-2">
           <GitBranch className="h-4 w-4" />
         </span>
@@ -599,6 +635,20 @@ function WorkflowCard({
           </p>
         </div>
         <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-expanded={!collapsed}
+            aria-label={`${collapsed ? "展开" : "收起"} ${group.name}`}
+            title={collapsed ? "展开该项目明细" : "收起该项目明细"}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line px-2 text-[11px] text-ink-2 hover:border-accent/50 hover:text-accent"
+          >
+            <ChevronDown
+              className={cn("h-3 w-3 transition-transform", collapsed && "-rotate-90")}
+              aria-hidden="true"
+            />
+            {collapsed ? "展开" : "收起"}
+          </button>
           {pending && group.blueprintId ? (
             <Link
               href={`/workflows/${group.blueprintId}#wf-proposals`}
@@ -629,80 +679,84 @@ function WorkflowCard({
         </div>
       </header>
 
-      <div className="border-b border-line bg-surface-2/20 px-5 py-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-2">
-            <FlaskConical className="h-3.5 w-3.5 text-ink-3" />
-            评测集
-          </span>
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {group.suites.length ? (
-              group.suites.map((suite) => (
-                <SuiteChip
-                  key={suite.id}
-                  suite={suite}
-                  active={suite.id === activeSuiteId}
-                  evalRound={evals.get(suite.id)}
-                  pinnedVersion={pinnedVersions.get(suite.blueprint_version_id)}
-                />
-              ))
-            ) : (
-              <span className="text-[11px] text-ink-3">
-                尚未建立评测集。训练轮次可以继续，但没有同题实验判据；建议先冻结一个版本。
+      {collapsed ? null : (
+        <>
+          <div className="border-b border-line bg-surface-2/20 px-5 py-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-2">
+                <FlaskConical className="h-3.5 w-3.5 text-ink-3" />
+                评测集
               </span>
-            )}
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {group.suites.length ? (
+                  group.suites.map((suite) => (
+                    <SuiteChip
+                      key={suite.id}
+                      suite={suite}
+                      active={suite.id === activeSuiteId}
+                      evalRound={evals.get(suite.id)}
+                      pinnedVersion={pinnedVersions.get(suite.blueprint_version_id)}
+                    />
+                  ))
+                ) : (
+                  <span className="text-[11px] text-ink-3">
+                    尚未建立评测集。训练轮次可以继续，但没有同题实验判据；建议先冻结一个版本。
+                  </span>
+                )}
+              </div>
+              <Link
+                href={evalGroupHref(group)}
+                className="inline-flex w-full items-center justify-end gap-1 text-[11px] text-ink-3 hover:text-accent sm:w-auto"
+              >
+                管理评测集
+                <ArrowUpRight className="h-3 w-3" />
+              </Link>
+            </div>
           </div>
-          <Link
-            href={evalGroupHref(group)}
-            className="inline-flex w-full items-center justify-end gap-1 text-[11px] text-ink-3 hover:text-accent sm:w-auto"
-          >
-            管理评测集
-            <ArrowUpRight className="h-3 w-3" />
-          </Link>
-        </div>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
-        <span className="text-[11px] font-medium text-ink-2">训练全过程</span>
-        <span className="font-mono text-[10px] text-ink-3">{group.loops.length} 轮</span>
-        <span className="ml-auto hidden text-[10px] tracking-[0.04em] text-ink-3 sm:block">
-          从左到右：评测集 → 发起任务 → 发现 → 采纳 → 下一轮
-        </span>
-      </div>
-
-      {group.loops.length ? (
-        <div>
-          {group.loops.map((loop, index) => (
-            <RoundRow key={loop.goal_id} loop={loop} last={index === group.loops.length - 1} />
-          ))}
-        </div>
-      ) : (
-        <div className="px-5 py-8 text-center">
-          <p className="text-sm text-ink-2">
-            {group.suites.length
-              ? "评测集已经在位，下一步是发起第一轮训练任务。"
-              : "这个工作流还没有训练记录。先建评测集，再发起一轮训练。"}
-          </p>
-          <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-ink-3">
-            第一轮会从「评测集」开始，跑完执行后产出发现与提案，再把版本带到下一轮。
-          </p>
-          <div className="mt-3 flex justify-center gap-2">
-            <Link
-              href={evalGroupHref(group)}
-              className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:border-accent/50 hover:text-accent"
-            >
-              打开评测集
-            </Link>
-            <button
-              type="button"
-              onClick={() => onNewTask(group)}
-              className="inline-flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink hover:brightness-110"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建训练任务
-            </button>
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
+            <span className="text-[11px] font-medium text-ink-2">训练全过程</span>
+            <span className="font-mono text-[10px] text-ink-3">{group.loops.length} 轮</span>
+            <span className="ml-auto hidden text-[10px] tracking-[0.04em] text-ink-3 sm:block">
+              从左到右：评测集 → 发起任务 → 发现 → 采纳 → 下一轮
+            </span>
           </div>
-        </div>
+
+          {group.loops.length ? (
+            <div>
+              {group.loops.map((loop, index) => (
+                <RoundRow key={loop.goal_id} loop={loop} last={index === group.loops.length - 1} />
+              ))}
+            </div>
+          ) : (
+            <div className="px-5 py-8 text-center">
+              <p className="text-sm text-ink-2">
+                {group.suites.length
+                  ? "评测集已经在位，下一步是发起第一轮训练任务。"
+                  : "这个工作流还没有训练记录。先建评测集，再发起一轮训练。"}
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-ink-3">
+                第一轮会从「评测集」开始，跑完执行后产出发现与提案，再把版本带到下一轮。
+              </p>
+              <div className="mt-3 flex justify-center gap-2">
+                <Link
+                  href={evalGroupHref(group)}
+                  className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:border-accent/50 hover:text-accent"
+                >
+                  打开评测集
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => onNewTask(group)}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink hover:brightness-110"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建训练任务
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

@@ -191,5 +191,11 @@ func (s *ChatHistoryService) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// The replayable turn log belongs to the conversation: clearing it here
+	// means a deleted conversation cannot resurface through the turn/replay
+	// endpoints (Issue #4).
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM chat_turn WHERE conversation_id=?`, id); err != nil {
+		return fmt.Errorf("delete chat turns: %w", err)
+	}
 	return nil
 }

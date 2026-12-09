@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sinkear/workloop/internal/authscope"
@@ -73,6 +74,11 @@ type Handlers struct {
 	RSI *service.RSIService
 	// Eval is the Phase E evaluation-set service (nil = feature off).
 	Eval *service.EvalService
+	// Jobs runs the long evaluation tasks off the request path (nil = built on
+	// first submit from Eval; a test may inject one with a shorter timeout).
+	Jobs *service.EvalJobRunner
+	// jobsOnce guards the lazy build of Jobs (see eval_jobs.go).
+	jobsOnce sync.Once
 	// EvalExec holds the executor + judge used by the two execution endpoints.
 	// nil = reads work, runs answer 409.
 	EvalExec *service.EvalRuntime
@@ -90,6 +96,9 @@ type Handlers struct {
 	// ChatHistory persists the web chat workbench's conversations
 	// (server-side so every browser sees the same history).
 	ChatHistory *service.ChatHistoryService
+	// ChatTurns is the server-side, replayable turn log of a conversation
+	// (Issue #4): summary + bounded window, session anchor, HTTP read/replay.
+	ChatTurns *service.ChatTurnService
 	// Workspace reads a scratch goal's persistent project directory (materials
 	// in, outputs out). nil = endpoint unavailable (tests may omit it).
 	Workspace *service.WorkspaceService
@@ -143,6 +152,12 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /chat/conversations/{id}", h.getChatConversation)
 	mux.HandleFunc("PUT /chat/conversations/{id}", h.saveChatConversation)
 	mux.HandleFunc("DELETE /chat/conversations/{id}", h.deleteChatConversation)
+	// Server-side turn log (Issue #4): replayable summary + bounded window, the
+	// session anchor, and the append/clear contract for the chat runtime.
+	mux.HandleFunc("GET /chat/conversations/{id}/turns", h.listChatTurns)
+	mux.HandleFunc("POST /chat/conversations/{id}/turns", h.appendChatTurn)
+	mux.HandleFunc("GET /chat/conversations/{id}/replay", h.getChatReplay)
+	mux.HandleFunc("DELETE /chat/conversations/{id}/turns", h.deleteChatTurns)
 	mux.HandleFunc("GET /goals/{id}/blueprint-gates", h.listBlueprintGates)
 	mux.HandleFunc("GET /goals/{id}/plan-alignment", h.getPlanAlignment)
 	mux.HandleFunc("GET /goals/{id}/env-changes", h.listEnvChanges)
@@ -190,6 +205,9 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /eval/suites", h.createEvalSuite)
 	mux.HandleFunc("GET /eval/suites/{id}", h.getEvalSuite)
 	mux.HandleFunc("POST /eval/suites/{id}/cases", h.addEvalCase)
+	mux.HandleFunc("POST /eval/suites/{id}/jobs", h.submitEvalJobEndpoint)
+	mux.HandleFunc("GET /eval/suites/{id}/jobs", h.listEvalJobs)
+	mux.HandleFunc("GET /eval/jobs/{id}", h.getEvalJob)
 	mux.HandleFunc("POST /eval/suites/{id}/generate-cases", h.generateEvalCases)
 	mux.HandleFunc("POST /eval/suites/{id}/freeze", h.freezeEvalSuite)
 	mux.HandleFunc("GET /eval/suites/{id}/runs", h.listEvalRuns)
@@ -1412,7 +1430,7 @@ type domainWebhookDelivery struct {
 }
 
 type domainWebhookResponse struct {
-	ProjectID       string                  `json:"project_id"`
+	ProjectID      string                  `json:"project_id"`
 	Provider       string                  `json:"provider"`
 	Repo           string                  `json:"repo"`
 	Path           string                  `json:"path"`
@@ -1469,7 +1487,7 @@ func (h *Handlers) getDomainWebhook(w http.ResponseWriter, r *http.Request) {
 	provider := domainWebhookProvider(d)
 	secret, source := h.effectiveWebhookSecret(r.Context(), d)
 	out := domainWebhookResponse{
-		ProjectID:       d.ID,
+		ProjectID:      d.ID,
 		Provider:       provider,
 		Repo:           d.IssueRepo,
 		Path:           "/webhooks/" + provider,

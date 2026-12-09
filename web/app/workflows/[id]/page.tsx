@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
@@ -16,6 +16,7 @@ import {
   useSquads,
 } from "@/lib/queries";
 import { useCreateDialog } from "@/components/create/create-dialog";
+import { draftDeleteErrorText, draftDeleteSuccessText } from "@/lib/draft-delete-feedback";
 import { WorkflowHero } from "@/components/workflows/workflow-hero";
 import { WorkflowGraphPanel } from "@/components/workflows/workflow-graph-panel";
 import { WorkflowVersions } from "@/components/workflows/workflow-versions";
@@ -25,6 +26,7 @@ import { WorkflowAB } from "@/components/workflows/workflow-ab";
 import { WorkflowJsonCard } from "@/components/workflows/workflow-json-card";
 import { WorkflowSpecEditor } from "@/components/workflows/workflow-spec-editor";
 import { WorkflowTabs, type WorkflowTab } from "@/components/workflows/workflow-tabs";
+import { tabFromLocation, tabUrl } from "@/lib/workflow-tab";
 import { WorkflowErrorBox } from "@/components/workflows/workflow-shared";
 
 function mutError(e: unknown): string {
@@ -53,6 +55,29 @@ export default function WorkflowDetailPage() {
 
   const [selectedVersionId, setSelectedVersionId] = useState("");
   const [tab, setTab] = useState<WorkflowTab>("spec");
+
+  // 深链 → 页签：/workflows/<id>#wf-proposals（并兼容 ?tab=proposals）直接落在
+  // 「优化提案」。此前页签初始值恒为 spec，对话里的「工作流」链接会落到「规范」，
+  // 这是“有提案却到不了提案页”的根因之一。hash 变化（手改地址 / 前进后退）时
+  // 同步；切页签时把当前页签回写 hash，刷新和复制地址仍停在同一页签。
+  useEffect(() => {
+    const apply = () => setTab(tabFromLocation(window.location.hash, window.location.search));
+    apply();
+    window.addEventListener("hashchange", apply);
+    window.addEventListener("popstate", apply);
+    return () => {
+      window.removeEventListener("hashchange", apply);
+      window.removeEventListener("popstate", apply);
+    };
+  }, []);
+
+  const selectTab = useCallback((next: WorkflowTab) => {
+    setTab(next);
+    const url = tabUrl(window.location.pathname, window.location.search, next);
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (url !== current) window.history.replaceState(null, "", url);
+  }, []);
+
   const effectiveVersionId =
     versions.find((v) => v.id === selectedVersionId)?.id ??
     versions.find((v) => v.status === "published")?.id ??
@@ -76,7 +101,7 @@ export default function WorkflowDetailPage() {
   const newDraft = useNewBlueprintDraft(id);
   const publish = usePublishBlueprintVersion();
   const del = useDeleteBlueprint();
-  const delVersion = useDeleteBlueprintVersion();
+  const delVersion = useDeleteBlueprintVersion(id);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -92,17 +117,17 @@ export default function WorkflowDetailPage() {
   // 会切去「规范」页签、提案组件卸载，所以这条引导 toast 由页面层持有（样式与
   // goal-board 的自研 toast 同款：项目没有 toast 库）。tone="warn" 用于后端
   // 建下一轮 goal 失败但批准本身已成功的降级提示。
-  const [approveToast, setApproveToast] = useState<{
+  const [noticeToast, setNoticeToast] = useState<{
     tone: "ok" | "warn";
     text: string;
     goalId?: string;
   } | null>(null);
 
   useEffect(() => {
-    if (!approveToast) return;
-    const t = setTimeout(() => setApproveToast(null), 4200);
+    if (!noticeToast) return;
+    const t = setTimeout(() => setNoticeToast(null), 4200);
     return () => clearTimeout(t);
-  }, [approveToast]);
+  }, [noticeToast]);
 
   function openPublish() {
     setPublishChangelog("");
@@ -155,12 +180,17 @@ export default function WorkflowDetailPage() {
 
   async function confirmDeleteVersion() {
     if (!confirmDeleteVersionId) return;
+    const versionNo = deletingVersion?.version ?? 0;
     try {
       await delVersion.mutateAsync(confirmDeleteVersionId);
       setSelectedVersionId("");
       setConfirmDeleteVersionId(null);
+      setDeleteVersionError(null);
+      // 成功必须有反馈：否则只有「确认框自己消失」可感知，看起来就像没反应
+      setNoticeToast({ tone: "ok", text: draftDeleteSuccessText(versionNo) });
     } catch (e) {
-      setDeleteVersionError(mutError(e));
+      // 失败保留确认框，原因以独立错误块展示（409 引用/发布拒绝原样透出）
+      setDeleteVersionError(draftDeleteErrorText(e));
     }
   }
 
@@ -197,7 +227,7 @@ export default function WorkflowDetailPage() {
 
           <WorkflowTabs
             value={tab}
-            onChange={setTab}
+            onChange={selectTab}
             proposalCount={proposalList.length}
             pendingProposalCount={pendingProposalCount}
           />
@@ -240,15 +270,15 @@ export default function WorkflowDetailPage() {
               blueprintId={id}
               onDraftCreated={(versionId) => {
                 setSelectedVersionId(versionId);
-                setTab("spec");
+                selectTab("spec");
               }}
               onNextRoundGoal={(goalId, createError) =>
                 createError
-                  ? setApproveToast({
+                  ? setNoticeToast({
                       tone: "warn",
                       text: `提案已批准，但自动创建下一轮训练 goal 失败：${createError}`,
                     })
-                  : setApproveToast({
+                  : setNoticeToast({
                       tone: "ok",
                       text: "提案已批准，并已自动创建下一轮训练 goal（未启动）",
                       goalId,
@@ -348,23 +378,24 @@ export default function WorkflowDetailPage() {
       {confirmDeleteVersionId && deletingVersion && (
         <ConfirmDialog
           title="删除草稿版本？"
-          message={`删除草稿 v${deletingVersion.version}？只会删这一份草稿，已发布版本不受影响。${deleteVersionError ? `（${deleteVersionError}）` : ""}`}
+          message={`删除草稿 v${deletingVersion.version}？只会删这一份草稿，已发布版本不受影响。`}
+          error={deleteVersionError}
           loading={delVersion.isPending}
           onConfirm={confirmDeleteVersion}
           onClose={() => setConfirmDeleteVersionId(null)}
         />
       )}
 
-      {approveToast && (
+      {noticeToast && (
         <div
           className={`fixed bottom-6 left-1/2 z-[70] max-w-[min(560px,90vw)] -translate-x-1/2 rounded-lg border bg-surface-1 px-3.5 py-2 text-[12px] shadow-xl shadow-black/30 page-enter ${
-            approveToast.tone === "warn" ? "border-amber-500/40 text-amber-300" : "border-accent/40 text-ink"
+            noticeToast.tone === "warn" ? "border-amber-500/40 text-amber-300" : "border-accent/40 text-ink"
           }`}
         >
-          {approveToast.text}
-          {approveToast.goalId && (
+          {noticeToast.text}
+          {noticeToast.goalId && (
             <Link
-              href={`/goals/${approveToast.goalId}`}
+              href={`/goals/${noticeToast.goalId}`}
               className="ml-1 text-accent underline underline-offset-2 hover:text-accent-dim"
             >
               查看 goal

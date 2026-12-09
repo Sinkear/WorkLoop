@@ -28,13 +28,51 @@ func (h *Handlers) requireEval() (*service.EvalService, error) {
 // immediately (no daemon restart). The static fields remain as a test/startup
 // fallback when Settings is absent.
 func (h *Handlers) currentEvalConfigs(ctx context.Context) (*service.TrainingConfig, *service.JudgeConfig, *service.ProposerConfig, bool) {
+	var training *service.TrainingConfig
+	var judge *service.JudgeConfig
+	var proposer *service.ProposerConfig
+	loaded := false
 	if h.Settings == nil {
-		return h.Training, h.Judge, h.Proposer, h.Training != nil || h.Judge != nil || h.Proposer != nil
+		training, judge, proposer = h.Training, h.Judge, h.Proposer
+		loaded = training != nil || judge != nil || proposer != nil
+	} else {
+		t := service.LoadTrainingConfig(ctx, h.Settings)
+		j := service.LoadJudgeConfig(ctx, h.Settings)
+		p := service.LoadProposerConfig(ctx, h.Settings)
+		training, judge, proposer = &t, &j, &p
+		loaded = true
 	}
-	training := service.LoadTrainingConfig(ctx, h.Settings)
-	judge := service.LoadJudgeConfig(ctx, h.Settings)
-	proposer := service.LoadProposerConfig(ctx, h.Settings)
-	return &training, &judge, &proposer, true
+	h.applyBuiltinEvalDefaults(ctx, training, judge, proposer)
+	return training, judge, proposer, loaded
+}
+
+// applyBuiltinEvalDefaults falls back to the global builtin executor/judge/
+// proposer when no explicit quick-setup identity is saved. The builtin agents
+// are global singletons seeded at boot, so operators no longer have to pick
+// three agents before opening an evaluation set. An explicit saved identity
+// always wins; the fallback only fills empty slots.
+func (h *Handlers) applyBuiltinEvalDefaults(ctx context.Context, training *service.TrainingConfig, judge *service.JudgeConfig, proposer *service.ProposerConfig) {
+	if h.Agent == nil {
+		return
+	}
+	if training != nil && training.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleExecutor); err == nil {
+			training.AssigneeType = service.AssigneeTypeAgent
+			training.AssigneeID = a.ID
+		}
+	}
+	if judge != nil && judge.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleJudge); err == nil {
+			judge.AssigneeType = service.AssigneeTypeAgent
+			judge.AssigneeID = a.ID
+		}
+	}
+	if proposer != nil && proposer.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleProposer); err == nil {
+			proposer.AssigneeType = service.AssigneeTypeAgent
+			proposer.AssigneeID = a.ID
+		}
+	}
 }
 
 func (h *Handlers) currentEvalRuntime(ctx context.Context) *service.EvalRuntime {
@@ -154,12 +192,17 @@ func (h *Handlers) addEvalCase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, c, err)
 }
 
-// generateEvalCases lets the configured case author (the proposer agent)
-// draft a batch of probes from a human direction. The batch is validated and
-// inserted atomically as drafts; validation/freezing remain human-triggered.
+// generateEvalCases lets the configured case author (the proposer agent) draft a
+// batch of probes from a human direction. The batch is validated and inserted
+// atomically as drafts; validation/freezing remain human-triggered.
+//
+// Since Issue #10 this answers 202 + job_id instead of blocking on the agent
+// turn: one authoring turn takes minutes, the gateway used to answer 504 first,
+// and r.Context() meant a closed tab cancelled the turn and lost the drafted
+// cases. Poll GET /eval/jobs/{id} for the result (the same CaseAuthorResult shape
+// this endpoint used to return).
 func (h *Handlers) generateEvalCases(w http.ResponseWriter, r *http.Request) {
-	es, err := h.requireEval()
-	if err != nil {
+	if _, err := h.requireEval(); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
@@ -174,18 +217,27 @@ func (h *Handlers) generateEvalCases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid generate-cases payload: %w", err))
 		return
 	}
-	result, err := es.AuthorCases(r.Context(), r.PathValue("id"), body, rt.Author)
-	writeJSON(w, result, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobGenerateCases, Payload: body})
 }
 
+// validateEvalCase runs the two-sided check. Two executor/judge passes over one
+// case are also a long turn, so it is a job too; the poller returns
+// {"case":..., "failures":...} exactly as the synchronous response did.
 func (h *Handlers) validateEvalCase(w http.ResponseWriter, r *http.Request) {
-	es, ex, judge, err := h.requireEvalRuntime()
+	es, _, _, err := h.requireEvalRuntime()
 	if err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	c, failures, err := es.ValidateCase(r.Context(), r.PathValue("id"), ex, judge)
-	writeJSON(w, map[string]any{"case": c, "failures": failures}, err)
+	caseID := r.PathValue("id")
+	owner, err := es.SuiteOfCase(r.Context(), caseID)
+	if err != nil {
+		writeJSON(w, nil, err)
+		return
+	}
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: owner, Kind: service.EvalJobValidate, SubjectID: caseID})
 }
 
 func (h *Handlers) freezeEvalSuite(w http.ResponseWriter, r *http.Request) {
@@ -218,48 +270,35 @@ func (h *Handlers) listEvalRuns(w http.ResponseWriter, r *http.Request) {
 // suite's frozen cases. The bytes are a patch list? No — a round needs versions,
 // so the body carries baseline/candidate version ids.
 func (h *Handlers) runEvalRound(w http.ResponseWriter, r *http.Request) {
-	es, ex, judge, err := h.requireEvalRuntime()
-	if err != nil {
+	if _, _, _, err := h.requireEvalRuntime(); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	// Decode into a plain wire shape: RoundInput carries interfaces, and
 	// decoding JSON straight into it would either fail or let a client inject
-	// an executor. Executors always come from the daemon's configuration.
-	var wire struct {
-		BaselineVersionID  string              `json:"baseline_version_id"`
-		CandidateVersionID string              `json:"candidate_version_id"`
-		RoundNo            int                 `json:"round_no"`
-		Config             service.RoundConfig `json:"config"`
-	}
+	// an executor. Executors always come from the daemon's configuration; the
+	// worker rebuilds RoundInput at execution time.
+	var wire service.EvalRoundJobPayload
 	if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid round payload: %w", err))
 		return
 	}
-	body := service.RoundInput{
-		SuiteID: r.PathValue("id"), BaselineVersionID: wire.BaselineVersionID,
-		CandidateVersionID: wire.CandidateVersionID, RoundNo: wire.RoundNo,
-		Config: wire.Config, Executor: ex, Judge: judge,
-	}
-	round, admission, err := es.RunRound(r.Context(), body)
-	writeJSON(w, map[string]any{"round": round, "admission": admission}, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobRounds, Payload: wire})
 }
 
 func (h *Handlers) rejudgeEvalSuite(w http.ResponseWriter, r *http.Request) {
-	es, judge, err := h.requireEvalJudge()
-	if err != nil {
+	if _, _, err := h.requireEvalJudge(); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
-	var body struct {
-		VersionID string `json:"version_id"`
-	}
+	var body service.EvalRejudgeJobPayload
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid rejudge payload: %w", err))
 		return
 	}
-	drift, checked, err := es.RejudgeSuite(r.Context(), r.PathValue("id"), body.VersionID, judge)
-	writeJSON(w, map[string]any{"drift": drift, "checked": checked}, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobRejudge, Payload: body})
 }
 
 func (h *Handlers) listEvalConstraints(w http.ResponseWriter, r *http.Request) {
@@ -291,8 +330,7 @@ func (h *Handlers) addEvalConstraint(w http.ResponseWriter, r *http.Request) {
 // a draft version. The proposer's reply is data; the platform validates it
 // (V1–V6, V7) and a human still publishes.
 func (h *Handlers) proposeEvalPatch(w http.ResponseWriter, r *http.Request) {
-	es, err := h.requireEval()
-	if err != nil {
+	if _, err := h.requireEval(); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
@@ -312,8 +350,9 @@ func (h *Handlers) proposeEvalPatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("base_version_id is required"))
 		return
 	}
-	staged, err := es.ProposeAndStage(r.Context(), r.PathValue("id"), body.BaseVersionID, rt.Proposer)
-	writeJSON(w, staged, err)
+	h.submitEvalJob(w, r, service.EvalJobInput{
+		SuiteID: r.PathValue("id"), Kind: service.EvalJobPropose,
+		Payload: service.EvalProposeJobPayload{BaseVersionID: body.BaseVersionID}})
 }
 
 func (h *Handlers) trainingStatus(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +365,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 	if !loaded || training == nil {
 		out["executor"] = map[string]any{"configured": false, "reason": "training config is not loaded"}
 	} else {
-		name := h.agentName(ctx, training.AssigneeID)
+		name := h.roleName(ctx, training.AssigneeType, training.AssigneeID)
 		out["executor"] = map[string]any{
 			"configured":    training.Configured(),
 			"reason":        training.MissingReason(),
@@ -334,6 +373,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"assignee_type": training.AssigneeType,
 			"assignee_id":   training.AssigneeID,
 			"assignee_name": name,
+			"runtime_id":    h.roleRuntimeID(ctx, training.AssigneeType, training.AssigneeID),
 		}
 	}
 	if !loaded || judge == nil {
@@ -343,7 +383,8 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"configured": judge.Configured(), "reason": judge.MissingReason(),
 			"budget_usd": judge.BudgetUSD, "timeout_seconds": judge.Timeout.Seconds(),
 			"assignee_type": judge.AssigneeType, "assignee_id": judge.AssigneeID,
-			"assignee_name": h.agentName(ctx, judge.AssigneeID),
+			"assignee_name": h.roleName(ctx, judge.AssigneeType, judge.AssigneeID),
+			"runtime_id":    h.roleRuntimeID(ctx, judge.AssigneeType, judge.AssigneeID),
 		}
 	}
 	if !loaded || proposer == nil {
@@ -353,10 +394,45 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"configured": proposer.Configured(), "reason": proposer.MissingReason(),
 			"budget_usd": proposer.BudgetUSD, "timeout_seconds": proposer.Timeout.Seconds(),
 			"assignee_type": proposer.AssigneeType, "assignee_id": proposer.AssigneeID,
-			"assignee_name": h.agentName(ctx, proposer.AssigneeID),
+			"assignee_name": h.roleName(ctx, proposer.AssigneeType, proposer.AssigneeID),
+			"runtime_id":    h.roleRuntimeID(ctx, proposer.AssigneeType, proposer.AssigneeID),
 		}
 	}
 	return out
+}
+
+// roleRuntimeID resolves an agent-backed eval role's runtime. Squad roles
+// resolve through their leader elsewhere, so this returns "" for them rather
+// than asserting a runtime the UI cannot verify here.
+func (h *Handlers) roleRuntimeID(ctx context.Context, assigneeType, id string) string {
+	if id == "" || strings.TrimSpace(assigneeType) == service.AssigneeTypeSquad || h.Agent == nil {
+		return ""
+	}
+	a, err := h.Agent.Get(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return a.RuntimeID
+}
+
+// roleName resolves an eval role's display name. The id is an agent or squad
+// depending on assignee_type (the legacy default is agent). A missing target
+// resolves to "" so the status endpoint still renders the id.
+func (h *Handlers) roleName(ctx context.Context, assigneeType, id string) string {
+	if id == "" {
+		return ""
+	}
+	if strings.TrimSpace(assigneeType) == service.AssigneeTypeSquad {
+		if h.Squad == nil {
+			return ""
+		}
+		sq, err := h.Squad.Get(ctx, id)
+		if err != nil {
+			return ""
+		}
+		return sq.Name
+	}
+	return h.agentName(ctx, id)
 }
 
 func (h *Handlers) agentName(ctx context.Context, id string) string {
@@ -384,38 +460,63 @@ func (h *Handlers) saveTrainingConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ExecutorAgentID string `json:"executor_agent_id"`
-		JudgeAgentID    string `json:"judge_agent_id"`
-		ProposerAgentID string `json:"proposer_agent_id"`
+		ExecutorAgentID      string `json:"executor_agent_id"`
+		JudgeAgentID         string `json:"judge_agent_id"`
+		ProposerAgentID      string `json:"proposer_agent_id"`
+		ExecutorAssigneeType string `json:"executor_assignee_type"`
+		JudgeAssigneeType    string `json:"judge_assignee_type"`
+		ProposerAssigneeType string `json:"proposer_assignee_type"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid training config payload: %w", err))
 		return
 	}
-	fields := []struct {
-		name string
-		id   string
+	// A role's identity may be an agent (legacy default) or a squad. The type is
+	// optional: an old client that sends only ids keeps the agent contract.
+	roles := []struct {
+		idField, typeField string
+		id, rawType        string
 	}{
-		{"executor_agent_id", body.ExecutorAgentID},
-		{"judge_agent_id", body.JudgeAgentID},
-		{"proposer_agent_id", body.ProposerAgentID},
+		{"executor_agent_id", "executor_assignee_type", body.ExecutorAgentID, body.ExecutorAssigneeType},
+		{"judge_agent_id", "judge_assignee_type", body.JudgeAgentID, body.JudgeAssigneeType},
+		{"proposer_agent_id", "proposer_assignee_type", body.ProposerAgentID, body.ProposerAssigneeType},
 	}
-	for _, f := range fields {
-		if strings.TrimSpace(f.id) == "" {
-			writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError(f.name))
+	types := make([]string, len(roles))
+	for i, role := range roles {
+		id := strings.TrimSpace(role.id)
+		if id == "" {
+			writeErr(w, http.StatusBadRequest, service.NewFieldRequiredError(role.idField))
 			return
 		}
-		if _, err := h.Agent.Get(r.Context(), f.id); err != nil {
-			writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown agent", f.name)))
+		typ, ok := service.NormalizeAssigneeType(role.rawType)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s must be %q or %q", role.typeField, service.AssigneeTypeAgent, service.AssigneeTypeSquad)))
 			return
 		}
+		switch typ {
+		case service.AssigneeTypeSquad:
+			if h.Squad == nil {
+				writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("squad service is not configured"))
+				return
+			}
+			if _, err := h.Squad.Get(r.Context(), id); err != nil {
+				writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown squad", role.idField)))
+				return
+			}
+		default:
+			if _, err := h.Agent.Get(r.Context(), id); err != nil {
+				writeErr(w, http.StatusBadRequest, service.NewValidationError(fmt.Sprintf("%s references an unknown agent", role.idField)))
+				return
+			}
+		}
+		types[i] = typ
 	}
 	for _, kv := range [][2]string{
-		{service.TrainingAssigneeTypeSetting, "agent"},
+		{service.TrainingAssigneeTypeSetting, types[0]},
 		{service.TrainingAssigneeIDSetting, strings.TrimSpace(body.ExecutorAgentID)},
-		{service.JudgeAssigneeTypeSetting, "agent"},
+		{service.JudgeAssigneeTypeSetting, types[1]},
 		{service.JudgeAssigneeIDSetting, strings.TrimSpace(body.JudgeAgentID)},
-		{service.ProposerAssigneeTypeSetting, "agent"},
+		{service.ProposerAssigneeTypeSetting, types[2]},
 		{service.ProposerAssigneeIDSetting, strings.TrimSpace(body.ProposerAgentID)},
 	} {
 		if err := h.Settings.Set(r.Context(), kv[0], kv[1]); err != nil {

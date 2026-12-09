@@ -115,7 +115,7 @@ func ensureGitWorkdir(ctx context.Context, p link.RunDispatchParams) (workdir, r
 	// (subgoal, agent) — the worktree survives across turns, so dirt, the
 	// branch checkout, and the agent CLI's cwd-keyed session store all
 	// continue (a prior session id resolves only in the exact cwd it was
-	// recorded against). Read-only roles (consult/review/verify) keep a
+	// recorded against). Read-only roles (consult/review/verify/analysis) keep a
 	// fresh per-run workdir — their edits die with it (the discard
 	// mechanism). A same-run retry lands on the same key, subsuming the
 	// old per-runID reuse.

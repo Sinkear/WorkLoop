@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ArrowDown, Check, EyeOff, GitBranch, Wand2 } from "lucide-react";
 import { Button, Empty, SectionCard } from "@/components/ui";
 import { useDraftProposalFromFinding, useUpdateRsiFinding } from "@/lib/queries";
-import type { BlueprintProposal, RsiDetail, RsiFinding } from "@/lib/types";
+import type { BlueprintProposal, RsiAnalysisState, RsiDetail, RsiFinding } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { categoryLabel, confidenceMeta, severityMeta } from "./format";
 
@@ -151,13 +151,16 @@ function FindingStatusChip({ status }: { status: RsiFinding["status"] }) {
 
 // 空态/不可用态按状态给文案：分析中、失败、跳过的原因不同，
 // 不能统一说成“没有命中结构规则”（那会被误读成“分析过了但没发现问题”）。
-function emptyCopy(status: string, hasReport: boolean): string {
+function emptyCopy(status: string, analysisState: RsiAnalysisState, hasReport: boolean): string {
   switch (status) {
     case "waiting":
       return "会话还在等待任务进入终态；分析开始后这里会列出命中的结构/分派/信息流瓶颈。";
     case "analyzing":
       return "正在分析当前编排图；完成后这里会列出命中的结构/分派/信息流瓶颈。分析完成前不展示旧报告里的发现。";
     case "failed":
+      if (analysisState === "failed") {
+        return "分析 agent 未完成裁决；规则阶段的候选事实不作为本轮结论展示，可点「重跑分析」重新让 agent 参与。";
+      }
       return "分析失败，没有产出可展示的发现。错误原因见页面顶部；修复后可点「重跑分析」重试。";
     case "skipped":
       return "本次会话被跳过（未开启迭代或采样未命中），没有执行结构分析，因此没有发现。";
@@ -233,7 +236,7 @@ export function TrainingFindings({ detail }: { detail: RsiDetail }) {
     return (
       <FindingsLayout detail={detail}>
         <SectionCard title="发现">
-          <Empty icon={<EyeOff className="h-5 w-5" />}>{emptyCopy(status, hasReport)}</Empty>
+          <Empty icon={<EyeOff className="h-5 w-5" />}>{emptyCopy(status, detail.session.analysis_state, hasReport)}</Empty>
         </SectionCard>
       </FindingsLayout>
     );
@@ -251,7 +254,7 @@ export function TrainingFindings({ detail }: { detail: RsiDetail }) {
     return (
       <FindingsLayout detail={detail}>
         <SectionCard title="发现">
-          <Empty icon={<EyeOff className="h-5 w-5" />}>{emptyCopy(status, hasReport)}</Empty>
+          <Empty icon={<EyeOff className="h-5 w-5" />}>{emptyCopy(status, detail.session.analysis_state, hasReport)}</Empty>
         </SectionCard>
       </FindingsLayout>
     );
@@ -304,6 +307,11 @@ export function TrainingFindings({ detail }: { detail: RsiDetail }) {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
                     <span>{categoryLabel(f.category)}</span>
+                    {f.source === "agent" && (
+                      <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-300">
+                        Agent 语义发现
+                      </span>
+                    )}
                     <span className="inline-flex items-center gap-1">
                       置信度
                       <span

@@ -1,3 +1,12 @@
+import {
+  GATEWAY_TIMEOUT,
+  GATEWAY_TIMEOUT_MESSAGE,
+  REQUEST_TIMEOUT_MESSAGE,
+  isGatewayStatus,
+  isGatewayTimeoutBody,
+} from "./gateway";
+import { linkAbort } from "./abort-link";
+import { pollEvalJob } from "./eval-jobs";
 import type { Runtime, Agent, Goal, Run, Comment, Squad, SquadMember, SquadRole, SquadRoleView, Schedule, Domain, TimelineItem, TeamImportResponse, TemplateSummary, TemplateDetail, ApplySquadOverrides, ApplySquadResult, ApplyProjectOverrides, ApplyProjectResult, ApplyWorkflowOverrides, ApplyWorkflowResult, TemplateRepoConfig, TemplateFetchResult, WebhookStatus, WebhookRegisterResult, Connection, ConnectionWebhookStatus, ProjectSquad, ExecutionMode, RsiSession, RsiDetail, RsiOverview, RsiRound, RsiFindingStatus, WorkflowGraph, WorkflowGoalSummary, TrainingLoop, TaskUsage, Blueprint, BlueprintVersion } from "./types";
 
 // 默认走同源 /backend/*（Next rewrites 转发到本机 daemon 47813）——反代出
@@ -24,14 +33,47 @@ export class ApiError extends Error {
   }
 }
 
+// 普通请求的等待预算。长任务已经不在请求里跑了（见下表 eval/jobs），
+// 所以 30s 足够覆盖读接口；超时一律折成可读错误，而不是把浏览器那句
+// "Failed to fetch" 直接甩给用户。
+const DEFAULT_TIMEOUT_MS = 30_000;
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   // FormData (multipart) 的 Content-Type 必须交给浏览器自动生成（带
   // boundary）；显式声明 application/json 会覆盖 boundary，服务端会把
   // multipart 字节当 JSON 解析（invalid character '-' in numeric literal）。
   const headers = init?.body instanceof FormData ? undefined : { "Content-Type": "application/json" };
-  const res = await fetch(`${API_BASE}${path}`, { headers, ...init });
+  const controller = new AbortController();
+  const callerSignal = init?.signal;
+  // 调用方的 signal 与自己的 30s 预算要同时生效：只把 caller 的 signal 交给
+  // fetch 会让超时彻底失效（fetch 只认一个 signal），只给自己的则丢掉调用方的
+  // 取消。linkAbort 把 caller 的 abort 转发进 controller（见 abort-link.test.ts）。
+  linkAbort(controller, callerSignal);
+  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      headers,
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    // 我们自己把请求掐掉的 → 超时；调用方主动取消 → 原样抛出（轮询停止
+    // 或页面卸载时的正常路径，不该被报成错误）。
+    if (controller.signal.aborted && !callerSignal?.aborted) {
+      throw new ApiError(GATEWAY_TIMEOUT, REQUEST_TIMEOUT_MESSAGE, 0);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const text = await res.text();
+    const contentType = res.headers.get("content-type");
+    // 网关超时页：绝不把 HTML 原文当 message 外显（Issue #10 的验收项）。
+    if (isGatewayTimeoutBody(contentType, text) || isGatewayStatus(res.status)) {
+      throw new ApiError(GATEWAY_TIMEOUT, GATEWAY_TIMEOUT_MESSAGE, res.status);
+    }
     let code: string | null = null;
     let detail: Record<string, unknown> | null = null;
     let message = text;
@@ -44,6 +86,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(code, message, res.status, detail);
   }
   if (res.status === 204) return undefined as T;
+  // 202 lands here too: the body is the {job_id,...} JSON, not a special case.
   return res.json();
 }
 
@@ -109,7 +152,7 @@ export const refreshRuntimeModels = (id: string) =>
 
 // ── Agent ──
 export const listAgents = () => api<Agent[]>("/agents");
-export const createAgent = (body: Omit<Agent, "id" | "created_at">) =>
+export const createAgent = (body: Omit<Agent, "id" | "created_at" | "builtin_role">) =>
   api<Agent>("/agents", { method: "POST", body: JSON.stringify(body) });
 export const updateAgent = (id: string, body: Record<string, unknown>) =>
   api<Agent>(`/agents/${id}`, { method: "PUT", body: JSON.stringify(body) });
@@ -702,21 +745,72 @@ export const addEvalCase = (
     body: JSON.stringify(body),
   });
 
+// ── 评测集长任务（Issue #10）──
+// 一个 agent 回合可能要几分钟；把它塞进请求会让网关先超时（HTML 504），
+// 客户端断连还会取消 r.Context() 让用例不落库。现在统一走 job：
+// 提交拿 job_id（202），再轮询 GET /eval/jobs/{id}。
+export const submitEvalJob = (
+  suiteId: string,
+  kind: import("./types").EvalJobKind,
+  input?: unknown,
+  caseId?: string,
+) =>
+  api<import("./types").EvalJobAccepted>(`/eval/suites/${suiteId}/jobs`, {
+    method: "POST",
+    body: JSON.stringify({ kind, input: input ?? {}, case_id: caseId }),
+  });
+
+export const getEvalJob = (jobId: string) =>
+  api<import("./types").EvalJob>(`/eval/jobs/${jobId}`);
+
+// 页面重新挂载时找回还在飞的 job：进度记录在服务端，组件状态不是唯一来源。
+export const listEvalJobs = (
+  suiteId: string,
+  kind?: import("./types").EvalJobKind,
+  activeOnly = false,
+) => {
+  const params = new URLSearchParams();
+  if (kind) params.set("kind", kind);
+  if (activeOnly) params.set("state", "active");
+  const query = params.toString();
+  return api<import("./types").EvalJob[]>(`/eval/suites/${suiteId}/jobs${query ? `?${query}` : ""}`);
+};
+
+// 必须拿到结果才能继续的流程（「校验全部草稿」要逐条计数失败）用这个把
+// job 等完；纯展示走 queries 的 useEvalJob 轮询。
+export const waitEvalJob = (jobId: string, opts?: { intervalMs?: number; timeoutMs?: number }) =>
+  pollEvalJob(
+    jobId,
+    {
+      fetchJob: getEvalJob,
+      sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      now: () => Date.now(),
+    },
+    opts,
+  );
+
 // 人给方向，agent 生成整批草稿；生成后仍需逐条双向校验与人工冻结。
+// 202 + job_id：结果从 job.result 读（形状仍是 EvalCaseAuthorResult）。
 export const generateEvalCases = (
   suiteId: string,
   body: { direction: string; count?: number },
-) =>
-  api<import("./types").EvalCaseAuthorResult>(`/eval/suites/${suiteId}/generate-cases`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+) => submitEvalJob(suiteId, "generate_cases", body);
 
-export const validateEvalCase = (caseId: string) =>
-  api<{ case: import("./types").EvalCase; failures: { reason: string; detail: string[] }[] }>(
-    `/eval/cases/${caseId}/validate`,
-    { method: "POST" },
-  );
+export const validateEvalCase = (caseId: string, suiteId: string) =>
+  submitEvalJob(suiteId, "validate", {}, caseId);
+
+export const runEvalRound = (
+  suiteId: string,
+  body: {
+    baseline_version_id?: string;
+    candidate_version_id: string;
+    round_no?: number;
+    config?: Record<string, unknown>;
+  },
+) => submitEvalJob(suiteId, "rounds", body);
+
+export const rejudgeEvalSuite = (suiteId: string, versionId: string) =>
+  submitEvalJob(suiteId, "rejudge", { version_id: versionId });
 
 export const freezeEvalSuite = (id: string) =>
   api<import("./types").EvalSuite>(`/eval/suites/${id}/freeze`, { method: "POST" });
@@ -734,11 +828,9 @@ export const saveEvalTrainingConfig = (body: import("./types").EvalTrainingConfi
   });
 
 // proposer 出的是一个闭枚举 patch 对象，平台校验后落成草稿版本；发布仍归人。
+// 提案同样是一个 agent 回合：202 + job_id，job.result 才是 StagedPatch。
 export const proposeEvalPatch = (suiteId: string, baseVersionId: string) =>
-  api<import("./types").StagedPatch>(`/eval/suites/${suiteId}/propose`, {
-    method: "POST",
-    body: JSON.stringify({ base_version_id: baseVersionId }),
-  });
+  submitEvalJob(suiteId, "propose", { base_version_id: baseVersionId });
 
 // 创建（web 工作流编辑器唯一后门之外的正规入口）：content 是完整的规范 JSON
 // 字符串，保存即过 V1–V6 校验，失败 400 带逐条原因。
@@ -944,6 +1036,38 @@ export const saveChatConversation = (
 
 export const deleteChatConversation = (id: string) =>
   api<void>(`/chat/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+// ── 对话回合日志（Issue #4）：服务端可回放的 summary + 有界窗口 + 会话锚点 ──
+export type ChatTurn = {
+  conversation_id: string;
+  seq: number;
+  agent_id?: string;
+  session_id?: string;
+  role: "user" | "assistant" | "system" | "summary";
+  text: string;
+  created_at: number;
+};
+
+export type ChatTurnReplay = {
+  conversation_id: string;
+  summary?: string;
+  turns: ChatTurn[];
+  session_id?: string;
+  total: number;
+};
+
+export const getChatTurnReplay = (id: string, params?: { agentId?: string; limit?: number }) => {
+  const q = new URLSearchParams();
+  if (params?.agentId) q.set("agent_id", params.agentId);
+  if (params?.limit) q.set("limit", String(params.limit));
+  const qs = q.toString();
+  return api<ChatTurnReplay>(
+    `/chat/conversations/${encodeURIComponent(id)}/replay${qs ? `?${qs}` : ""}`
+  );
+};
+
+export const deleteChatTurns = (id: string) =>
+  api<void>(`/chat/conversations/${encodeURIComponent(id)}/turns`, { method: "DELETE" });
 
 
 // ── Loop 工作台 · 训练生命周期 ──

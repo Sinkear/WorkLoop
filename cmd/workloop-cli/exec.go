@@ -274,6 +274,23 @@ func (e *executor) execute(p link.RunDispatchParams) {
 		p.Env["WORKLOOP_ASSETS_DIR"] = filepath.Join(workdir, "assets")
 	}
 
+	// The analysis run's only output is a file; the artifact directory is
+	// opaque to the agent, so it must be named explicitly (the processor
+	// branch above does the same for its artifacts).
+	if p.Role == "analysis" && len(p.ArtifactFiles) > 0 {
+		// The workdir can outlive an attempt: scratch goal dirs are durable by
+		// design, and a same-runID re-dispatch after a hard crash reuses the
+		// worktree. An earlier attempt's decision file must never be uploaded
+		// as THIS attempt's verdict — clear it before the agent starts.
+		for _, f := range p.ArtifactFiles {
+			if err := os.Remove(filepath.Join(workdir, f)); err != nil && !os.IsNotExist(err) {
+				cliLogf("exec: run %s: stale artifact %s not cleared: %v — a leftover file may be uploaded as this attempt's verdict", p.RunID, f, err)
+			}
+		}
+		p.Prompt += fmt.Sprintf("\n\nThe artifact files' ABSOLUTE directory: %s\n(Write %s there with your file tools; do NOT guess the working directory.)\n",
+			workdir, strings.Join(p.ArtifactFiles, ", "))
+	}
+
 	// The agent's persona (pushed via config.push) rides AGENTS.md in the
 	// workdir — the runtime loads it natively. The run's CONTEXT layer
 	// (platform background, goal, team, role contract, tool surface —
@@ -562,7 +579,9 @@ loop:
 		return
 	}
 	headSHA := ""
-	if !p.Scratch && !p.Proc {
+	// Analysis is READ-ONLY on the repository: its decision file is uploaded
+	// as an artifact, never published as a commit.
+	if !p.Scratch && !p.Proc && p.Role != "analysis" {
 		sha, err := commitAndPush(context.Background(), p, workdir, repo, branch, p.RunID, pushedProfile)
 		if err != nil {
 			cliLogf("exec: run %s commit/push failed: %v", p.RunID, err)

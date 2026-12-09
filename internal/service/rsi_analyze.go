@@ -93,6 +93,25 @@ func (s *RSIService) Analyze(ctx context.Context, sessionID string) error {
 		}
 		return err
 	}
+	// Terminal transitions can fire more than once (done + deliver, repeated
+	// reconcile). Once an analysis run is live it owns the session state and
+	// the report/findings it was built from; rebuilding behind its back would
+	// invalidate the finding ids in its prompt and force a failed verdict
+	// pass. The live run's finish is the only path that finalizes this round.
+	if s.runSvc != nil {
+		// Session state, not just run status: a completed run whose decision
+		// has not been applied yet is still the live authority for this round.
+		var liveRun, liveState string
+		if err := s.st.DB().QueryRowContext(ctx,
+			`SELECT COALESCE(analysis_run_id,''), COALESCE(analysis_state,'')
+			   FROM training_session WHERE id=?`, sessionID).Scan(&liveRun, &liveState); err != nil {
+			return fmt.Errorf("check live analysis state: %w", err)
+		}
+		if liveRun != "" && (liveState == "queued" || liveState == "running") {
+			logging.Infof("rsi: session %s already has live analysis run %s — skip duplicate analysis", sessionID, liveRun)
+			return nil
+		}
+	}
 
 	graph, err := s.BuildGoalWorkflow(ctx, goalID)
 	if err != nil {
@@ -144,10 +163,21 @@ func (s *RSIService) Analyze(ctx context.Context, sessionID string) error {
 	wfJSON, _ := json.Marshal(graph)
 	mj, _ := json.Marshal(metrics)
 	bj, _ := json.Marshal(baseline)
+	// With an analysis agent wired, the deterministic phase is NOT final: the
+	// report stays 'analyzing' until the agent's decision is applied. Legacy /
+	// rules-only callers keep the old ready-at-insert behavior.
+	reportStatus := "ready"
+	if s.runSvc != nil {
+		reportStatus = "analyzing"
+	}
+	reportFinishedAt := ""
+	if reportStatus == "ready" {
+		reportFinishedAt = now()
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO rsi_report (id,session_id,status,summary,metrics_json,baseline_json,workflow_json,narrative,created_at,finished_at)
-		 VALUES (?,?, 'ready', ?,?,?,?,?,?,?)`,
-		reportID, sessionID, summary, string(mj), string(bj), string(wfJSON), narr, now(), now()); err != nil {
+		 VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		reportID, sessionID, reportStatus, summary, string(mj), string(bj), string(wfJSON), narr, now(), reportFinishedAt); err != nil {
 		return err
 	}
 	for i := range findings {
@@ -236,6 +266,29 @@ func (s *RSIService) Analyze(ctx context.Context, sessionID string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if s.runSvc != nil {
+		// Agent-led path: rules stop at facts + candidates. The analysis run
+		// reads the frozen graph/findings and decides which candidates become
+		// proposals. A failure is explicit; this never silently finalizes.
+		if err := withBusyRetry(func() error {
+			return s.enqueueAnalysisAgent(ctx, sessionID, goalID, graph, findings)
+		}); err != nil {
+			reason := "analysis agent unavailable: " + err.Error()
+			_, _ = s.st.DB().ExecContext(ctx,
+				`UPDATE training_session SET status='failed', analysis_state='failed', error=?, finished_at=? WHERE id=?`,
+				reason, now(), sessionID)
+			_, _ = s.st.DB().ExecContext(ctx,
+				`UPDATE rsi_report SET status='failed', error=?, finished_at=? WHERE session_id=?`,
+				reason, now(), sessionID)
+			s.bus.Publish(ctx, events.Event{Topic: "rsi:analysis_failed", Payload: map[string]any{
+				"session_id": sessionID, "goal_id": goalID, "reason": reason,
+			}})
+			return fmt.Errorf("%s", reason)
+		}
+		return nil
+	}
+
+	// Legacy / rules-only path (tests and builds without a run scheduler).
 	// Phase D (proposal §13): deterministic finding→proposal translation.
 	// LLM+P split — every RSI rule (deterministic) may emit a finding; the
 	// translator (rsi_translate.go, also deterministic) turns each category
@@ -247,30 +300,7 @@ func (s *RSIService) Analyze(ctx context.Context, sessionID string) error {
 	// to it must not find an empty proposal list (the blank-proposal race
 	// reported in the 2026-11-21 blueprint-self-iteration use case).
 	blocks := s.draftAutoProposals(ctx, goalID, graph, findings)
-	// P3 (issue #31): rounds after a pending round-1 proposal used to draft
-	// nothing with zero trace. The block list is the "why" — surface it on the
-	// goal feed so the human reviewer sees WHICH proposal to approve/reject
-	// instead of an empty proposal panel.
-	if len(blocks) > 0 {
-		var b strings.Builder
-		fmt.Fprintf(&b, "🔒 本轮分析有 %d 条可执行优化建议未生成提案——待审提案占用了相关节点（或同名提案已存在）：\n", len(blocks))
-		for i, blk := range blocks {
-			switch blk.Reason {
-			case "touched":
-				fmt.Fprintf(&b, "%d. [%s]《%s》：待审提案 %s 已占用节点/边 %s\n", i+1, blk.FindingCategory, blk.ProposalTitle, blk.OwnerProposalID, blk.Key)
-			case "same-title":
-				fmt.Fprintf(&b, "%d. [%s]《%s》：同名提案 %s 已存在\n", i+1, blk.FindingCategory, blk.ProposalTitle, blk.OwnerProposalID)
-			default:
-				fmt.Fprintf(&b, "%d. [%s]《%s》：%s\n", i+1, blk.FindingCategory, blk.ProposalTitle, blk.Reason)
-			}
-		}
-		b.WriteString("请先审批或拒绝上述待审提案，下一轮分析即可继续自动转化。")
-		if _, err := s.st.DB().ExecContext(ctx,
-			`INSERT INTO comment (id,goal_id,author_type,author_id,parent_id,content,created_at) VALUES (?,?,'system','',NULL,?,?)`,
-			newID(), goalID, b.String(), now()); err != nil {
-			logging.Warnf("[rsi] surface translation blocks on goal %s: %v", goalID, err)
-		}
-	}
+	s.surfaceTranslationBlocks(ctx, goalID, blocks)
 	// 'ready' means the whole analysis pipeline settled — findings persisted
 	// AND deterministic proposals drafted. It is set after the tx (so a crash
 	// leaves the session retryable) and before the event below, so readers of

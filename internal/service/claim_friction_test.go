@@ -92,3 +92,37 @@ func TestClaimFrictionExplainsMachineOffline(t *testing.T) {
 		t.Fatalf("empty queue must produce no friction, got total=%d blocks=%+v err=%v", total, blocks, err)
 	}
 }
+
+// A queued run on an agent whose runtime_id is ” (the "not configured yet"
+// state) must explain itself instead of silently looking like an empty queue.
+// The query LEFT JOINs runtime so the blank row is visible.
+func TestClaimFrictionExplainsEmptyRuntime(t *testing.T) {
+	gs, rs, _, st := newTestCluster(t)
+	ctx := context.Background()
+	a := seedAgent(t, st, "no-runtime")
+	// Simulate the empty runtime binding the new schema allows.
+	if _, err := st.DB().ExecContext(ctx, `UPDATE agent SET runtime_id='' WHERE id=?`, a); err != nil {
+		t.Fatalf("clear runtime: %v", err)
+	}
+	domID := seedHootlDomain(t, st)
+	g, err := gs.Create(ctx, Goal{Title: "g", AssigneeType: "agent", AssigneeID: a,
+		Status: "active", ProjectID: domID})
+	if err != nil {
+		t.Fatalf("create goal: %v", err)
+	}
+	r := enqueueFirst(t, rs, g)
+
+	total, _, blocks, err := rs.ClaimFriction(ctx, []string{a})
+	if err != nil {
+		t.Fatalf("claim friction: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("total = %d, want 1", total)
+	}
+	if len(blocks) != 1 || blocks[0].RunID != r.ID {
+		t.Fatalf("expected friction for run %s, got %+v", r.ID, blocks)
+	}
+	if !strings.Contains(blocks[0].Reason, "runtime not configured") {
+		t.Fatalf("reason must name the unconfigured runtime, got %q", blocks[0].Reason)
+	}
+}

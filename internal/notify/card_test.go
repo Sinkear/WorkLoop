@@ -531,3 +531,39 @@ func TestIntakeDraftAgentKind(t *testing.T) {
 		t.Fatalf("goal-kind draft must use the same generalized framing: %s", p)
 	}
 }
+
+// An unbound steward (runtime_id=”) must fail Enqueue with a clear hint: the
+// claim gate inner-joins runtime, so queueing here would leave the run forever
+// queued. This is the new "builtin seeded without a runtime" state.
+func TestIntakeRejectsStewardWithoutRuntime(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bus := events.NewBus()
+	runSvc := service.NewRunService(st, bus)
+	agentSvc := service.NewAgentService(st, bus)
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,runtime_id,max_concurrent,created_at)
+		 VALUES ('steward-1','steward','steward','',1,?)`,
+		time.Now().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	qs := NewSQLQueryStore(st)
+	fake := &mapSettings{vals: map[string]string{}}
+	is := NewIntakeService(qs, fake, runSvc)
+	is.SetAgentService(agentSvc)
+
+	if _, err := is.Enqueue(ctx, "msg1", "prompt"); err == nil || !strings.Contains(err.Error(), "no runtime configured") {
+		t.Fatalf("expected no-runtime error, got %v", err)
+	}
+	var n int
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM run WHERE run_kind='processor' AND run_type='intake'`).Scan(&n); err != nil {
+		t.Fatalf("count intake runs: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("intake must not queue a run on an unbound steward, got %d", n)
+	}
+}

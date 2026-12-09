@@ -123,12 +123,17 @@ CREATE TABLE IF NOT EXISTS runtime (
 -- domain (worktree), never by the agent (DESIGN.md §6).
 -- type: standard (user-created, the default) | steward (system-internal
 -- agent for team-import / intake; auto-seeded at daemon startup).
+-- builtin_role marks the four global singleton agents seeded at daemon
+-- startup: steward | executor | judge | proposer. Ordinary user agents keep
+-- ''. A partial unique index (created by the store migration, not here — an
+-- old DB does not have this column yet) enforces at most one row per role.
 CREATE TABLE IF NOT EXISTS agent (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL UNIQUE,
     type            TEXT NOT NULL DEFAULT 'standard',  -- standard | steward
+    builtin_role    TEXT NOT NULL DEFAULT '',  -- '' | steward | executor | judge | proposer
     description     TEXT NOT NULL DEFAULT '',  -- human-facing one-liner (shown in the web list); distinct from system_prompt (the persona)
-    runtime_id      TEXT NOT NULL REFERENCES runtime(id),
+    runtime_id      TEXT NOT NULL DEFAULT '',  -- '' = no runtime configured yet (not dispatchable)
     system_prompt   TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',  -- optional override
     env             TEXT NOT NULL DEFAULT '{}', -- agent-level env, layered over runtime env
@@ -696,6 +701,26 @@ CREATE TABLE IF NOT EXISTS chat_conversation (
 
 CREATE INDEX IF NOT EXISTS idx_chat_conversation_updated ON chat_conversation(updated_at DESC);
 
+-- chat_turn: the server-side, replayable turn log for one conversation.
+-- chat_conversation.messages is an opaque client-owned blob (the browser's
+-- ChatMsg array): the server cannot replay it, so a reopened page / a new
+-- ACP session / the next day starts with no context. chat_turn is the
+-- server's own copy: one row per completed turn (user or assistant), ordered
+-- by seq per conversation, plus at most ONE role='summary' row (seq=0) that
+-- holds the folded, bounded digest of the turns that fell out of the window.
+CREATE TABLE IF NOT EXISTS chat_turn (
+    conversation_id TEXT NOT NULL,
+    seq             INTEGER NOT NULL,          -- 1.. per conversation; summary row = 0
+    agent_id        TEXT NOT NULL DEFAULT '',  -- the ACP agent that produced the turn
+    session_id      TEXT NOT NULL DEFAULT '',  -- the ACP session the turn ran in
+    role            TEXT NOT NULL,             -- user|assistant|system|summary
+    text            TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL DEFAULT 0 -- unix ms
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_turn_conv_seq ON chat_turn(conversation_id, seq);
+CREATE INDEX IF NOT EXISTS idx_chat_turn_conv_agent ON chat_turn(conversation_id, agent_id, seq);
+
 -- Append-only audit trail. Handoffs, child creations, squad evaluations, ...
 CREATE TABLE IF NOT EXISTS activity_log (
     id         TEXT PRIMARY KEY,
@@ -857,6 +882,12 @@ CREATE TABLE IF NOT EXISTS training_session (
     sample_rate     REAL NOT NULL DEFAULT 1,
     budget_usd      REAL NOT NULL DEFAULT 2,
     status          TEXT NOT NULL DEFAULT 'waiting',   -- waiting|analyzing|ready|failed|skipped
+    -- Agent-led RSI: deterministic rules produce facts/candidates first, then
+    -- an analysis run decides which candidates are adopted. analysis_state is
+    -- '' (legacy/rules-only), queued, running, done, failed.
+    analysis_state  TEXT NOT NULL DEFAULT '',
+    analysis_run_id TEXT NOT NULL DEFAULT '',
+    analysis_decision TEXT NOT NULL DEFAULT '',  -- raw structured decision written by the analysis run
     node_count       INTEGER NOT NULL DEFAULT 0,       -- frozen workflow summary (filled at analysis)
     critical_path_ms INTEGER NOT NULL DEFAULT 0,
     parallel_speedup REAL NOT NULL DEFAULT 0,
@@ -898,7 +929,7 @@ CREATE INDEX IF NOT EXISTS idx_workflow_edge_to ON workflow_edge(to_node);
 CREATE TABLE IF NOT EXISTS rsi_report (
     id            TEXT PRIMARY KEY,
     session_id    TEXT NOT NULL REFERENCES training_session(id),
-    status        TEXT NOT NULL DEFAULT 'ready',   -- ready|failed
+    status        TEXT NOT NULL DEFAULT 'ready',   -- analyzing|ready|failed
     summary       TEXT NOT NULL DEFAULT '',
     metrics_json  TEXT NOT NULL DEFAULT '{}',
     baseline_json TEXT NOT NULL DEFAULT '{}',
@@ -924,6 +955,7 @@ CREATE TABLE IF NOT EXISTS rsi_finding (
     suggestion  TEXT NOT NULL DEFAULT '',
     evidence_json TEXT NOT NULL DEFAULT '[]',
     score       REAL NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL DEFAULT 'rule',      -- rule|agent
     status      TEXT NOT NULL DEFAULT 'open',      -- open|confirmed|dismissed
     created_at  TEXT NOT NULL
 );
@@ -1176,3 +1208,42 @@ CREATE TABLE IF NOT EXISTS eval_constraint (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_eval_constraint_domain ON eval_constraint(project_id);
+
+-- eval_job: the durable unit of long-running evaluation work (agent case
+-- authoring, training rounds, rejudging, proposals, case validation). A single
+-- agent turn can run for minutes; running it inside the HTTP request that asked
+-- for it made an outer gateway time out first (HTML 504) and, because the
+-- handler used r.Context(), a closed tab cancelled the turn and the drafted
+-- cases were never persisted. The job row is what makes the work outlive both
+-- the request and the process.
+--
+-- state:     pending|running|done|failed|rejected|interrupted
+--            (rejected = the suite changed under the worker, e.g. frozen;
+--             interrupted = left running by a previous process)
+-- subject_id: the case id for kind=validate, '' for suite-level kinds — it is
+--            part of the idempotency key so two different cases can validate in
+--            parallel while a second click on the same one cannot.
+CREATE TABLE IF NOT EXISTS eval_job (
+    id         TEXT PRIMARY KEY,
+    suite_id   TEXT NOT NULL,
+    kind       TEXT NOT NULL,                     -- generate_cases|rounds|rejudge|propose|validate
+    subject_id TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT 'pending',
+    stage      TEXT NOT NULL DEFAULT '',
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    payload    TEXT NOT NULL DEFAULT '{}',
+    result     TEXT NOT NULL DEFAULT '',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_job_suite ON eval_job(suite_id, created_at);
+-- At most ONE pending/running job per (suite, kind, subject): a second click
+-- while a turn is in flight returns the same id instead of starting a second
+-- turn. This replaces holding the in-process suite mutex across a whole agent
+-- turn — the guard now lives in the database, so it is multi-instance safe and
+-- survives a restart. A finished row leaves the partial index, so retrying
+-- after done/failed works normally.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_eval_job_active
+    ON eval_job(suite_id, kind, subject_id)
+    WHERE state IN ('pending', 'running');

@@ -31,13 +31,13 @@ import {
   Empty,
   Field,
   inputCls,
-  PageBody,
   PageHeader,
   SectionCard,
   Skeleton,
   StatStrip,
   Toolbar,
 } from "@/components/ui";
+import { SettingsShell } from "@/components/settings-shell";
 import { relTime, cn } from "@/lib/utils";
 import type {
   Skill,
@@ -357,7 +357,7 @@ export default function SkillsPage() {
   });
 
   return (
-    <PageBody>
+    <SettingsShell>
       <PageHeader
         title="技能"
         desc="平台技能库：上传 skill 包（SKILL.md）或从远端仓库直接安装；勾选给 agent 后随 run 下发到项目级 skills 目录。绑定仓库后可检查更新、一键拉取；本地改动通过 PR 提交。"
@@ -467,7 +467,7 @@ export default function SkillsPage() {
           onClose={closeBatchSync}
         />
       )}
-    </PageBody>
+    </SettingsShell>
   );
 }
 

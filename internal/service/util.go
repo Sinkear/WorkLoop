@@ -23,6 +23,14 @@ var ErrNotFound = errors.New("not found")
 // Handlers map it to HTTP 400.
 var ErrValidation = errors.New("validation error")
 
+// ErrEvalSuiteChanged marks the refusal to write into an evaluation suite that
+// changed while the work was in flight (frozen or retired mid-turn). It wraps
+// ErrValidation — the HTTP mapping stays 400 — and exists as a typed marker so
+// the eval job runner can turn it into a `rejected` terminal state without
+// matching on error text: an agent turn that merely mentions "rejected" is a
+// failure to retry, not a suite-version conflict.
+var ErrEvalSuiteChanged = errors.New("eval suite changed while the work was in flight")
+
 // ErrForbidden is returned when the configured git token's identity lacks
 // push/PR permission on the skill's remote repository. Handlers map it to
 // HTTP 403.
@@ -42,6 +50,9 @@ type validationError struct {
 	msg    string
 	code   string
 	detail map[string]any
+	// suiteChanged marks a rejection caused by the evaluation suite changing
+	// mid-flight (see ErrEvalSuiteChanged).
+	suiteChanged bool
 }
 
 func (e *validationError) Error() string          { return e.msg }
@@ -49,8 +60,21 @@ func (e *validationError) Unwrap() error          { return ErrValidation }
 func (e *validationError) Code() string           { return e.code }
 func (e *validationError) Detail() map[string]any { return e.detail }
 
+// Is keeps errors.Is(err, ErrEvalSuiteChanged) working for the typed subset
+// while every validationError still unwraps to ErrValidation.
+func (e *validationError) Is(target error) bool {
+	return e.suiteChanged && target == ErrEvalSuiteChanged
+}
+
 // NewValidationError returns an error that satisfies errors.Is(err, ErrValidation).
 func NewValidationError(msg string) error { return &validationError{msg: msg} }
+
+// NewSuiteChangedError returns a validation error (HTTP 400, unchanged message)
+// that also satisfies errors.Is(err, ErrEvalSuiteChanged). Used where a long
+// evaluation step finds the suite frozen/retired before it can write.
+func NewSuiteChangedError(msg string) error {
+	return &validationError{msg: msg, suiteChanged: true}
+}
 
 // NewCodedError returns a validation error carrying a machine-readable code
 // (see codes.go). Handlers surface the code in the JSON body so the frontend

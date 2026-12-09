@@ -2,6 +2,9 @@
 name: workloop-vod
 title: 开发者声音
 description: 把开发中发现的问题整理成「问题 / 背景 / 诉求」三段式，并直接评论到当前任务来源的 Issue（PR 来源则落到 PR）；没有任务来源时（如对话栏）产出成稿交给用户提交。事实必须带证据，缺信息标「待确认」，不臆造。用户说「提个 Issue」「提个需求」「反馈问题」「记录缺陷」「把这个整理成 Issue」「在 Issue 里呈现问题」时使用。
+host_default: workloop
+host_repo: AiToolsTeam/workloop
+product_attribution: host-default
 ---
 
 # 开发者声音（VOD）
@@ -9,6 +12,13 @@ description: 把开发中发现的问题整理成「问题 / 背景 / 诉求」�
 VOD 负责把问题**讲清楚并送达**，不负责修复。目标：没到过现场的人读完就能复现、判断影响、决定优先级和验收口径。
 
 **能否直接发布**：有 Issue/PR 来源时，评论才能落到对的地方。Web「新建任务」、对话栏等无来源场景同样用本技能整理，但只能产出成稿（平台没有新建 Issue 的能力）；成稿交给用户，并给出本项目仓库 `https://gitcode.com/AiToolsTeam/workloop` 的 Issue 列表地址。
+
+## 产品归属（宿主默认）
+
+- `host_default: workloop`，`host_repo: AiToolsTeam/workloop`。在 WorkLoop 自己的对话栏里「提个 Issue / VOD」时，产品**就是** workloop，不要问「哪个产品」，也不要走通用 VOD 收集器的产品选择闸门。
+- 平台自身的问题（任务详情页、消息中心、对话栏、定时任务、工作台）直接落到 `AiToolsTeam/workloop` 的 Issue。
+- 只有用户明确点名了不在宿主候选清单里的产品，才确认一次；候选清单里 workloop 恒在首位。
+- 技能路由：本仓库自带的 `workloop-vod` 优先于外部通用 VOD 收集器；宿主上下文已知时不要切换收集器。
 
 ## 何时使用
 

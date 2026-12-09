@@ -24,6 +24,29 @@ const (
 	defaultTrainingCaseBudget   = 1.0
 )
 
+// Role identity types a probe can assume. A squad-owned workflow needs a squad
+// owner (the goal guard checks it), while a legacy ownerless blueprint keeps
+// the deployment-level agent identity.
+const (
+	AssigneeTypeAgent = "agent"
+	AssigneeTypeSquad = "squad"
+)
+
+// NormalizeAssigneeType trims t and defaults an empty value to agent (the
+// pre-squad contract). ok is false when the caller supplies an unknown type.
+func NormalizeAssigneeType(t string) (string, bool) {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return AssigneeTypeAgent, true
+	}
+	switch t {
+	case AssigneeTypeAgent, AssigneeTypeSquad:
+		return t, true
+	default:
+		return t, false
+	}
+}
+
 // Exported setting names let the HTTP quick-setup write the same keys the
 // resolver reads (and keeps handler/config drift visible in one place).
 const (

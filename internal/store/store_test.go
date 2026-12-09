@@ -87,3 +87,85 @@ func TestOpenMigratesVerificationResultIdempotently(t *testing.T) {
 		}
 	}
 }
+
+// A pre-builtin-role database has agent.runtime_id NOT NULL REFERENCES
+// runtime(id). Open must rebuild that table: runtime_id becomes optional,
+// builtin_role is added, and the partial unique index is created. A second
+// Open is a no-op. The old row is preserved.
+func TestOpenMigratesAgentRuntimeOptional(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-agent.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE agent (
+	    id              TEXT PRIMARY KEY,
+	    name            TEXT NOT NULL UNIQUE,
+	    type            TEXT NOT NULL DEFAULT 'standard',
+	    description     TEXT NOT NULL DEFAULT '',
+	    runtime_id      TEXT NOT NULL REFERENCES runtime(id),
+	    system_prompt   TEXT NOT NULL DEFAULT '',
+	    model           TEXT NOT NULL DEFAULT '',
+	    env             TEXT NOT NULL DEFAULT '{}',
+	    mcp_servers     TEXT NOT NULL DEFAULT '[]',
+	    skills          TEXT NOT NULL DEFAULT '[]',
+	    max_concurrent  INTEGER NOT NULL DEFAULT 1,
+	    created_at      TEXT NOT NULL
+	)`); err != nil {
+		t.Fatalf("create old agent table: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO agent (id,name,type,runtime_id,created_at)
+	 VALUES ('ag-old','Old Steward','steward','rt-old','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert old agent: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i+1, err)
+		}
+		var builtinRole string
+		if err := st.DB().QueryRow(`SELECT builtin_role FROM agent WHERE id='ag-old'`).
+			Scan(&builtinRole); err != nil {
+			st.Close()
+			t.Fatalf("Open #%d: read old row: %v", i+1, err)
+		}
+		if builtinRole != "" {
+			st.Close()
+			t.Fatalf("Open #%d: old builtin_role = %q, want empty (seed backfills later)", i+1, builtinRole)
+		}
+		// The FK is gone: an empty runtime id is a valid "not configured yet".
+		if _, err := st.DB().Exec(
+			`INSERT OR REPLACE INTO agent (id,name,runtime_id,created_at) VALUES ('ag-empty','Empty Runtime','','2026-01-02T00:00:00Z')`); err != nil {
+			st.Close()
+			t.Fatalf("Open #%d: insert empty runtime: %v", i+1, err)
+		}
+		var idx int
+		if err := st.DB().QueryRow(
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_agent_builtin_role'`).
+			Scan(&idx); err != nil {
+			st.Close()
+			t.Fatalf("Open #%d: check index: %v", i+1, err)
+		}
+		if idx != 1 {
+			st.Close()
+			t.Fatalf("Open #%d: builtin role index count = %d, want 1", i+1, idx)
+		}
+		if _, err := st.DB().Exec(
+			`INSERT OR REPLACE INTO agent (id,name,builtin_role,created_at) VALUES ('ag-exec','Executor','executor','2026-01-02T00:00:00Z')`); err != nil {
+			st.Close()
+			t.Fatalf("Open #%d: insert builtin role: %v", i+1, err)
+		}
+		if _, err := st.DB().Exec(
+			`INSERT INTO agent (id,name,builtin_role,created_at) VALUES ('ag-exec-2','Executor 2','executor','2026-01-02T00:00:00Z')`); err == nil {
+			st.Close()
+			t.Fatalf("Open #%d: duplicate builtin_role must violate the unique index", i+1)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("close #%d: %v", i+1, err)
+		}
+	}
+}

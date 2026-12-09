@@ -17,7 +17,7 @@ type TrainingLoop struct {
 	GoalID            string `json:"goal_id"`
 	GoalTitle         string `json:"goal_title"`
 	GoalStatus        string `json:"goal_status"`
-	ProjectID          string `json:"project_id"`
+	ProjectID         string `json:"project_id"`
 	SquadID           string `json:"squad_id"`
 	ExecutionMode     string `json:"execution_mode"`
 	IterationFocus    string `json:"iteration_focus"`
@@ -189,7 +189,7 @@ func (s *RSIService) Lifecycle(ctx context.Context, projectID string, days int) 
 	}
 
 	// Sessions (one per goal) + blueprint names.
-	sessRows, err := s.st.DB().QueryContext(ctx, `SELECT ts.goal_id, ts.id, ts.status, ts.finding_count, ts.node_count,
+	sessRows, err := s.st.DB().QueryContext(ctx, `SELECT ts.goal_id, ts.id, ts.status, ts.analysis_state, ts.analysis_run_id, ts.finding_count, ts.node_count,
 	       ts.critical_path_ms, ts.parallel_speedup, ts.error, ts.started_at, ts.sealed_at, ts.finished_at,
 	       COALESCE(ts.blueprint_id,''), COALESCE(b.name,''), COALESCE(bv.version,0), COALESCE(ts.blueprint_version_id,'')
 	  FROM training_session ts
@@ -201,7 +201,7 @@ func (s *RSIService) Lifecycle(ctx context.Context, projectID string, days int) 
 	for sessRows.Next() {
 		var sid string
 		var rs RsiSession
-		if err := sessRows.Scan(&sid, &rs.ID, &rs.Status, &rs.FindingCount, &rs.NodeCount,
+		if err := sessRows.Scan(&sid, &rs.ID, &rs.Status, &rs.AnalysisState, &rs.AnalysisRunID, &rs.FindingCount, &rs.NodeCount,
 			&rs.CriticalPathMS, &rs.ParallelSpeedup, &rs.Error,
 			&rs.StartedAt, &rs.SealedAt, &rs.FinishedAt, &rs.BlueprintID, &rs.BlueprintName,
 			&rs.BlueprintVersion, &rs.WorkflowVersionID); err != nil {

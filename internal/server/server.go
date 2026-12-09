@@ -226,6 +226,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		Blueprint:    s.blueprintSvc,
 		Hooks:        s.hookSvc,
 		ChatHistory:  service.NewChatHistoryService(s.st),
+		ChatTurns:    service.NewChatTurnService(s.st),
 		Workspace:    service.NewWorkspaceService(s.st),
 		Artifacts:    service.NewArtifactService(s.st),
 		Assets:       service.NewAssetService(s.st),
@@ -642,7 +643,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 			}
 		}()
 		defer close(pingDone)
-		chatID, err := s.d.OpenChatForAgent(r.Context(), agentID)
+		chatID, err := s.d.OpenChatForAgent(r.Context(), agentID, r.URL.Query().Get("conversation_id"))
 		if err != nil {
 			// The machine is offline or the agent is unknown — the ACP
 			// handshake never started (no pending JSON-RPC request to reject).

@@ -475,10 +475,10 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	if p.RunID == "" {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "run_id is required"}
 	}
-	var status, token, machineID, kind, runType, projectID string
+	var status, token, machineID, kind, runType, projectID, role string
 	if err := d.st.DB().QueryRowContext(ctx,
-		`SELECT status, token, machine_id, run_kind, run_type, project_id FROM run WHERE id=?`,
-		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &projectID); err != nil {
+		`SELECT status, token, machine_id, run_kind, run_type, project_id, COALESCE(role,'') FROM run WHERE id=?`,
+		p.RunID).Scan(&status, &token, &machineID, &kind, &runType, &projectID, &role); err != nil {
 		return &link.RPCError{Code: link.CodeInvalidParams, Message: "unknown run"}
 	}
 	if machineID != "" && machineID != mid {
@@ -521,14 +521,14 @@ func (d *Daemon) IngestRunFinished(ctx context.Context, mid string, p link.RunFi
 	// next dispatch's write timed out. The guards above stay synchronous;
 	// everything below is safe to defer (Finish is conditional and the
 	// completion stamps are idempotent).
-	go d.finishMachineRun(context.Background(), p, kind, runType, projectID)
+	go d.finishMachineRun(context.Background(), p, kind, runType, projectID, role)
 	return nil
 }
 
 // finishMachineRun runs the completion pipeline for an accepted terminal
 // report: processor artifacts OR branch adoption + Finish. It must never run
 // on the link handler goroutine.
-func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, projectID string) {
+func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams, kind, runType, projectID, role string) {
 	if kind == "processor" {
 		d.ingestProcessorFinished(ctx, p, runType, projectID)
 		return
@@ -576,6 +576,24 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 			}
 		}
 	}
+	// Agent-led RSI: the decision artifact must be persisted BEFORE Finish,
+	// because Finish's reconcile is what applies it. A completed run without
+	// a usable artifact is a FAILED analysis, never a silent rules-only ready.
+	if role == "analysis" && p.Status == "completed" {
+		reason := ""
+		if d.rsi == nil {
+			reason = "RSI service not wired"
+		} else if payload := p.Artifacts[service.RsiDecisionFile]; strings.TrimSpace(payload) == "" {
+			reason = "analysis run finished without " + service.RsiDecisionFile
+		} else if err := d.rsi.RecordAnalysisDecision(ctx, p.RunID, payload); err != nil {
+			reason = "store analysis decision: " + err.Error()
+		}
+		if reason != "" {
+			logging.Warnf("machine: run %s: %s", p.RunID, reason)
+			p.Status = "failed"
+			p.Summary = reason
+		}
+	}
 	if p.Status == "completed" {
 		// Freeze declared node outputs BEFORE branch adoption / goal
 		// reconcile. This runs for EVERY completed run (the service no-ops
@@ -608,6 +626,17 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	delete(d.machineLastEvent, p.RunID)
 	delete(d.machineRunMachine, p.RunID)
 	d.machineLastEventMu.Unlock()
+	// A completed PROBE turn must leave a retrievable summary. The executor may
+	// have written its product only to a workdir report, a declared
+	// run_artifact, or a goal comment; backfill run.result_summary from the same
+	// priority chain the eval side reads so "completed" never means "no output"
+	// (Issue #11). Scope is deliberately narrow: only execution_context='probe'
+	// runs are backfilled (see backfillRunSummary), preserving 决策 4-4 revised
+	// for ordinary runs. The intake path stamps its own summary above and is
+	// untouched.
+	if p.Status == "completed" {
+		p.Summary = d.backfillRunSummary(ctx, p.RunID, p.Summary)
+	}
 	if err := d.runSvc.Finish(ctx, p.RunID, p.Status, p.Summary); err != nil && !errors.Is(err, service.ErrRunAlreadyTerminal) {
 		logging.Infof("machine: finish run %s: %v", p.RunID, err)
 		return
@@ -626,6 +655,43 @@ func (d *Daemon) finishMachineRun(ctx context.Context, p link.RunFinishedParams,
 	if importGoalID != "" && p.Status == "completed" {
 		d.approveImportGoal(ctx, importGoalID, p.RunID)
 	}
+}
+
+// backfillRunSummary returns a non-empty summary for a completed probe run.
+// When the executor reported none, it resolves the turn's output through the
+// shared priority chain (result_summary → run_artifact → workdir reports → goal
+// comment), scoped to THIS run. Resolution failures never fail the run; the
+// original summary is kept so the terminal path still completes.
+//
+// Scope (Issue #11 review): only execution_context='probe' goals are backfilled.
+// Ordinary completed runs keep the 决策 4-4 revised semantics — the platform does
+// NOT extract a result_summary for them; their product is the agent's goal
+// comment, rendered by the notify layer. This is an explicit, deliberate
+// revision of that decision for the probe/eval slice only, recorded in
+// docs/design/probe-output-contract.md.
+func (d *Daemon) backfillRunSummary(ctx context.Context, runID, summary string) string {
+	if strings.TrimSpace(summary) != "" || d.st == nil {
+		return summary
+	}
+	var goalID, execContext string
+	if err := d.st.DB().QueryRowContext(ctx,
+		`SELECT r.goal_id, COALESCE(g.execution_context,'') FROM run r LEFT JOIN goal g ON g.id=r.goal_id WHERE r.id=?`,
+		runID).Scan(&goalID, &execContext); err != nil || goalID == "" {
+		return summary
+	}
+	if execContext != service.GoalExecutionContextProbe {
+		return summary
+	}
+	out, err := service.CollectProbeOutputForRun(ctx, d.st, goalID, runID)
+	if err != nil {
+		logging.Warnf("daemon: run %s: resolve completed output: %v", runID, err)
+		return summary
+	}
+	if out.Empty() {
+		return summary
+	}
+	logging.Infof("daemon: run %s: backfilled result_summary from %s", runID, out.Source)
+	return out.Text
 }
 
 // ingestProcessorFinished completes a machine-dispatched processor run
@@ -1001,7 +1067,7 @@ func (d *Daemon) processMachineRunCompletion(ctx context.Context, runID, headSHA
 	if domainType == "scratch" {
 		return "" // no repository and no transfer to adopt
 	}
-	if role == "consult" || role == "review" || role == "verify" {
+	if role == "consult" || role == "review" || role == "verify" || role == "analysis" {
 		return "" // read-only roles: nothing to adopt or record
 	}
 	subGoalRun := role == "subgoal"

@@ -1,7 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"strings"
+
+	"github.com/Sinkear/workloop/internal/logging"
+	"github.com/Sinkear/workloop/internal/service"
 )
 
 // ── Chat platform brief (the chat surface's platform role) ──
@@ -75,6 +79,118 @@ func buildChatBrief(agentName string, isSteward bool, skills []chatSkill, skills
 		b.WriteString("\nAgent: " + agentName + "\n")
 	}
 	return b.String()
+}
+
+// ── Conversation continuity (Issue #4, defect 1) ──
+//
+// The chat path creates a NEW ACP session per connection, and the web client's
+// transcript is opaque to the server. The server-side turn log (chat_turn) is
+// the bridge: at chat.open the daemon replays it into a continuation brief that
+// rides the same AGENTS.md the persona/brief use. A reopened page, a reconnected
+// machine or a next-day turn therefore opens WITH the prior context ("reuse the
+// session if you can, otherwise this summary is the fallback"), which is exactly
+// the accepted design.
+const (
+	continuationBriefTurns      = 24
+	continuationBriefTurnMax    = 400
+	continuationBriefSummaryMax = 2600
+)
+
+// continuationBrief renders the turn log for conversationID scoped to agentID.
+// Empty when there is no anchor or no history — a first turn stays brief-free.
+func (d *Daemon) continuationBrief(ctx context.Context, conversationID, agentID string) string {
+	if strings.TrimSpace(conversationID) == "" || d.chatTurns == nil {
+		return ""
+	}
+	rp, err := d.chatTurns.Replay(ctx, conversationID, agentID, continuationBriefTurns)
+	if err != nil {
+		logging.Warnf("chat: continuation brief for %s: %v", conversationID, err)
+		return ""
+	}
+	return buildChatContinuationBrief(rp)
+}
+
+// buildChatContinuationBrief is the pure renderer (testable without a daemon).
+func buildChatContinuationBrief(rp *service.ChatTurnReplay) string {
+	if rp == nil || (rp.Summary == "" && len(rp.Turns) == 0) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n# Conversation Continuity (server-side turn log)\n")
+	b.WriteString("This conversation has earlier turns. They are the established context for this session:\n")
+	b.WriteString("- Treat what the user already confirmed and what you already did as settled. Do not ask the user to repeat it and do not re-promise work the log shows as complete.\n")
+	b.WriteString("- Answer as the continuation of this conversation, not as its first turn.\n")
+	if rp.SessionID != "" {
+		b.WriteString("- Resumable ACP session: `" + rp.SessionID + "`. Prefer resuming it; this brief is the fallback when the session is gone.\n")
+	}
+	if s := strings.TrimSpace(rp.Summary); s != "" {
+		b.WriteString("\n## Rolling summary (older turns, folded)\n")
+		b.WriteString(truncateRunes(s, continuationBriefSummaryMax) + "\n")
+	}
+	if len(rp.Turns) > 0 {
+		b.WriteString("\n## Recent turns (oldest first)\n")
+		for _, t := range rp.Turns {
+			who := t.Role
+			if t.Role == service.ChatTurnRoleAssistant {
+				who = "assistant"
+			}
+			text := strings.Join(strings.Fields(t.Text), " ")
+			b.WriteString("- " + who + ": " + truncateRunes(text, continuationBriefTurnMax) + "\n")
+		}
+	}
+	return b.String()
+}
+
+// ── Host product attribution (Issue #4, defect 2) ──
+
+// buildHostProductBrief states the host attribution up front so the model never
+// runs the generic VOD collector's "which product?" gate in workloop's own
+// chat. The candidate roster always carries the host first.
+func buildHostProductBrief(ctx context.Context, svc *service.HostProductService, skills []chatSkill) string {
+	product, repo := service.DefaultHostProduct, service.DefaultHostRepo
+	candidates := []string{service.DefaultHostProduct}
+	var res service.HostProductResolution
+	if svc != nil {
+		res = svc.Resolve(ctx, "")
+		product, repo, candidates = res.Product, res.Repo, res.Candidates
+	}
+	var b strings.Builder
+	b.WriteString("\n# Product Attribution (host default)\n")
+	b.WriteString("This chat is hosted by `" + product + "` (repo `" + repo + "`).\n")
+	b.WriteString("- When the user asks to file an Issue / VOD / feedback: the product IS `" + product + "`. Do not ask which product and do not run the generic product-selection gate; go straight to the VOD three-part draft (`## 问题` / `## 背景` / `## 诉求`).\n")
+	b.WriteString("- Platform-own problems (task detail, message center, chat, schedules) land on `" + repo + "` Issues.\n")
+	b.WriteString("- Only ask once when the user names a product that is not in this roster: " + strings.Join(candidates, "、") + " (host first).\n")
+	// Skill routing is a decision, not a suggestion: with the host known the
+	// repo-bundled workloop-vod owns the VOD/Issue procedure and the generic
+	// external collector must not take over (Issue #4, defect 2).
+	if route := resolveVODRoute(product, repo, skills); route.Skill != "" {
+		b.WriteString("\n# VOD/Issue skill routing (host-first)\n")
+		if route.External {
+			b.WriteString("- The host product is unknown, so the generic `" + route.Skill + "` procedure applies; it must still offer `" + service.DefaultHostProduct + "` as a candidate.\n")
+		} else {
+			b.WriteString("- Route VOD/Issue requests through the repo-bundled `" + route.Skill + "` skill" + routeAvailableSuffix(route) + "; do NOT switch to the generic external VOD collector while the host is `" + product + "`.\n")
+			b.WriteString("- The resulting Issue lands on `" + route.Repo + "` — that repo is the host product's own.\n")
+		}
+	}
+	return b.String()
+}
+
+// routeAvailableSuffix states whether the routed skill is actually staged for
+// this agent, so the brief never tells the model to read a skill it lacks.
+func routeAvailableSuffix(route vodSkillRoute) string {
+	if route.Available {
+		return " (selected for this agent — read its SKILL.md first)"
+	}
+	return " (not selected for this agent; apply its three-part shape from this brief)"
+}
+
+// truncateRunes keeps the first n runes of s.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 // stewardChatBriefAppendix is the extra brief section appended to the

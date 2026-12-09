@@ -6,7 +6,7 @@
     "dev": "next dev -p 47814",
     "build": "next build",
     "start": "next start -p 47814",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test lib/skill-batch-sync.test.ts"
+    "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test lib/*.test.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.4",

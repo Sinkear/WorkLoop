@@ -317,7 +317,8 @@ func (s *EvalService) evalAndRecord(ctx context.Context, su *EvalSuite, c EvalCa
 	round *EvalRound, ex CaseExecutor, judge CaseJudge) (*EvalRun, bool, error) {
 	input := CaseInput{
 		SuiteID: su.ID, CaseID: c.ID, BlueprintVersionID: versionID,
-		Prompt: c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
+		SquadID: su.SquadID,
+		Prompt:  c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
 	}
 	// Baseline reuse: a published version's behaviour on a frozen case does
 	// not change between rounds, so re-executing it would burn budget and

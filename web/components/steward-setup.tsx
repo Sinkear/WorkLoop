@@ -17,6 +17,7 @@ import { Bot, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui";
 import { useAgents, useCreateAgent, useMachines, useRuntimes } from "@/lib/queries";
 import type { Machine } from "@/lib/types";
+import { isSteward } from "@/lib/builtin-roles";
 import { cn } from "@/lib/utils";
 
 interface ProbedCLI {
@@ -46,7 +47,7 @@ export function StewardSetup({
   const create = useCreateAgent();
   const [error, setError] = useState("");
 
-  const hasSteward = (agents ?? []).some((a) => a.type === "steward");
+  const hasSteward = (agents ?? []).some(isSteward);
   if (agentsLoading || hasSteward) return null;
 
   const online = (machines ?? []).filter((m) => m.status === "connected");

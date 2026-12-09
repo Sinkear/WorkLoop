@@ -19,14 +19,30 @@ W-RSI（Workflow-level Recursive Self-Improvement）把 workloop 的一次 goal 
    - goal 详情页「编排」区：`GET /workflows/goals/{goalId}` 实时装配该 goal 的 DAG。
    - squad 详情页「编排」区：`GET /workflows/squads/{squadId}` 近期 goal 的编排摘要表。
 
+## 分析闭环：规则产出事实，agent 主导裁决
+
+终态训练任务（`execution_mode=train`，且采样命中）不再由确定性规则直接给出最终结论：
+
+1. **规则阶段**：冻结编排图、计算指标、产出候选 `rsi_finding`（`source=rule`）；此时 `rsi_report.status=analyzing`，规则结果是事实与候选，不是采纳决定。
+2. **agent 阶段**：同一个 goal 的 assignee（human goal 或无 leader 的 squad 回退到系统 steward）入队一个 `role=analysis` 的只读 run。agent 读取冻结图、指标、rule findings、blueprint spec、run/comment/历史裁决等证据，然后：
+   - 对**每条** rule finding 给出 `accept` / `reject` / `merge` 裁决；
+   - 可新增规则看不见的**语义 finding**（真实上下游依赖、交接质量、拆分粒度、缺失约束、验证位置、必须保留的人类门控等）；
+   - 可提出最多 5 条 patch proposal 与下一轮计划；
+   - 把唯一产物 `workloop-rsi-decision.json` 写进 executor 给出的 artifact 目录。
+3. **平台硬约束**：proposal 必须通过 V1–V6 与数据流引用校验；删除仍被 `{{node.X.*}}` 引用的节点/边会被拒绝；proposal 只以 `pending` 落库，绝不自动批准或发布。agent 的代码改动不会被 commit/push。
+4. **失败语义**：agent run 失败、超时、未上传 decision artifact、JSON 非法、或漏掉任何 rule finding 的裁决，都会把 session/report 标为 `failed`，并在 UI 明示「本轮无 agent 完成分析」。规则候选仅供参考，**不会**降级成 rules-only 的 `ready`。
+5. **事件**：只有 agent 的 decision 应用成功后，session 才进入 `ready` 并发布 `rsi:ready`；失败发布 `rsi:analysis_failed`。
+
+因此只有当分析 agent 真正完成裁决后，一轮 RSI 才算闭环；规则始终是事实来源与边界，不是最终决策者。
+
 ## 数据模型
 
 | 表 | 作用 |
 | --- | --- |
-| `training_session` | 一次训练会话，与 goal 一对一；状态机 `waiting → analyzing → ready / failed / skipped`；冗余 `node_count / critical_path_ms / parallel_speedup / finding_count` 供列表直读 |
+| `training_session` | 一次训练会话，与 goal 一对一；状态机 `waiting → analyzing → ready / failed / skipped`；`analysis_state`（`''/queued/running/done/failed`）与 `analysis_run_id` 记录 agent 裁决阶段；冗余 `node_count / critical_path_ms / parallel_speedup / finding_count` 供列表直读 |
 | `workflow_edge` | **预留表**：当前 Go 代码没有任何读/写路径（`rg workflow_edge` 只命中 schema/设计文档），DAG 边在读取时由 `sub_goal.depends_on` 与 run/verification_result/consult_request/change 实体现场装配；表内 `source` 列（explicit/inferred）是设计预留，不代表落库事实 |
 | `rsi_report` | 最新一轮分析的指标 `metrics_json`、基线 `baseline_json`、冻结图 `workflow_json` 与中文叙述（每次分析重建） |
-| `rsi_finding` | 规则发现：类别、严重度、置信度（L1/L2/L3）、证据、建议、确认状态（最新一轮） |
+| `rsi_finding` | 发现：`source=rule` 为规则候选，`source=agent` 为分析 agent 补充的语义发现；含类别、严重度、置信度（L1/L2/L3）、证据、建议、确认状态（最新一轮） |
 | `rsi_round` | **优化轮次账本**（洞察面板数据源）：每次分析追加一行——`round_no` 按 **domain** 递增、`trigger`（terminal/manual_retry）、冻结 metrics/baseline/findings、与同 domain 上一条账本的 `delta_json`；趋势数据由它逐行派生 |
 
 - `sub_goal` 新增 `depends_on`（JSON 数组，leader 分派时声明；只存声明，不落 `workflow_edge`）；`sub_goal.id` 即图节点键 `sg:<sub_goal_id>`。

@@ -467,12 +467,19 @@ type ChatOpenParams struct {
 	// daemon has not otherwise learned about yet (the machine may still be
 	// spawning). Empty is accepted for older daemons; the machine then mints
 	// its own id, but that legacy path cannot be timed out safely.
-	ChatID    string            `json:"chat_id,omitempty"`
-	AgentID   string            `json:"agent_id"`
-	ACPSpawn  []string          `json:"acp_spawn"` // how to start the CLI (acp_spawn)
-	Env       map[string]string `json:"env"`
-	Cwd       string            `json:"cwd"`
-	SkillsDir string            `json:"skills_dir,omitempty"` // project skills dir inside cwd ('' = the machine's CLI fallback)
+	ChatID  string `json:"chat_id,omitempty"`
+	AgentID string `json:"agent_id"`
+	// ConversationID anchors the server-side turn log (chat_turn). The web
+	// chat workbench sends its conversation id in the socket query; the
+	// daemon copies it here so the machine-side relay and the turn recorder
+	// share one identity. Empty = no conversation anchor: turns are not
+	// recorded and continuity injection is skipped (legacy clients keep the
+	// pure pass-through behavior).
+	ConversationID string            `json:"conversation_id,omitempty"`
+	ACPSpawn       []string          `json:"acp_spawn"` // how to start the CLI (acp_spawn)
+	Env            map[string]string `json:"env"`
+	Cwd            string            `json:"cwd"`
+	SkillsDir      string            `json:"skills_dir,omitempty"` // project skills dir inside cwd ('' = the machine's CLI fallback)
 	// ChatBrief is the chat-surface platform brief appended to the chat cwd's
 	// AGENTS.md alongside the agent's persona. The chat path has no prompt
 	// builder (the daemon is an ACP relay, not a prompt assembler like the run

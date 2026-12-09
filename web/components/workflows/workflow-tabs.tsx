@@ -1,8 +1,10 @@
 "use client";
 
 import { cn } from "@/lib/utils";
+import type { WorkflowTab } from "@/lib/workflow-tab";
 
-export type WorkflowTab = "spec" | "reviews" | "proposals" | "ab";
+// 页签类型以 lib/workflow-tab.ts 为单一来源（深链解析也用它）。
+export type { WorkflowTab } from "@/lib/workflow-tab";
 
 const TABS: { value: WorkflowTab; label: string }[] = [
   { value: "spec", label: "规范" },
