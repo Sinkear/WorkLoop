@@ -820,6 +820,8 @@ func (s *RunService) ClaimFriction(ctx context.Context, readyAgents []string) (i
 	placeholders, args := inPlaceholders(readyAgents)
 	q := `SELECT r.id, r.agent_id, COALESCE(r.role,''), COALESCE(r.queued_at,''),
 	        CASE
+	          WHEN a.runtime_id = '' THEN 'runtime not configured (bind a runtime to this agent in Agents)'
+	          WHEN rt.id IS NULL THEN 'runtime missing: ' || a.runtime_id
 	          WHEN rt.status = 'absent' THEN 'runtime absent (the machine''s probe no longer sees the CLI)'
 	          WHEN rt.machine_id != '' AND NOT EXISTS (
 	               SELECT 1 FROM machine m WHERE m.id = rt.machine_id AND m.status='connected')
@@ -855,7 +857,7 @@ func (s *RunService) ClaimFriction(ctx context.Context, readyAgents []string) (i
 	        END
 	      FROM run r
 	      JOIN agent a ON a.id = r.agent_id
-	      JOIN runtime rt ON rt.id = a.runtime_id
+	      LEFT JOIN runtime rt ON rt.id = a.runtime_id
 	      LEFT JOIN goal g ON g.id = r.goal_id
 	      WHERE r.status='queued' AND r.agent_id IN (` + placeholders + `)
 	      ORDER BY r.queued_at LIMIT 20`

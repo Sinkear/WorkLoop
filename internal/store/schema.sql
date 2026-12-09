@@ -123,12 +123,17 @@ CREATE TABLE IF NOT EXISTS runtime (
 -- domain (worktree), never by the agent (DESIGN.md §6).
 -- type: standard (user-created, the default) | steward (system-internal
 -- agent for team-import / intake; auto-seeded at daemon startup).
+-- builtin_role marks the four global singleton agents seeded at daemon
+-- startup: steward | executor | judge | proposer. Ordinary user agents keep
+-- ''. A partial unique index (created by the store migration, not here — an
+-- old DB does not have this column yet) enforces at most one row per role.
 CREATE TABLE IF NOT EXISTS agent (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL UNIQUE,
     type            TEXT NOT NULL DEFAULT 'standard',  -- standard | steward
+    builtin_role    TEXT NOT NULL DEFAULT '',  -- '' | steward | executor | judge | proposer
     description     TEXT NOT NULL DEFAULT '',  -- human-facing one-liner (shown in the web list); distinct from system_prompt (the persona)
-    runtime_id      TEXT NOT NULL REFERENCES runtime(id),
+    runtime_id      TEXT NOT NULL DEFAULT '',  -- '' = no runtime configured yet (not dispatchable)
     system_prompt   TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',  -- optional override
     env             TEXT NOT NULL DEFAULT '{}', -- agent-level env, layered over runtime env

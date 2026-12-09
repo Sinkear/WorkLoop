@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sinkear/workloop/internal/acp"
 	"github.com/Sinkear/workloop/internal/events"
 )
 
@@ -618,5 +619,358 @@ func TestStewardPromptMigration(t *testing.T) {
 	}
 	if reloaded.Description != "用户自定义管家描述" {
 		t.Fatalf("custom description = %q, want preserved", reloaded.Description)
+	}
+}
+
+// Create accepts an empty runtime_id (the agent is not dispatchable yet) and
+// always creates an ordinary user agent, never a builtin role.
+func TestCreateAgentAllowsEmptyRuntime(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	agentSvc := NewAgentService(st, events.NewBus())
+
+	a, err := agentSvc.Create(ctx, Agent{Name: "pending", RuntimeID: ""})
+	if err != nil {
+		t.Fatalf("create agent without runtime: %v", err)
+	}
+	if a.RuntimeID != "" {
+		t.Fatalf("runtime_id = %q, want empty", a.RuntimeID)
+	}
+	if a.BuiltinRole != "" {
+		t.Fatalf("builtin_role = %q, want empty", a.BuiltinRole)
+	}
+	got, err := agentSvc.Get(ctx, a.ID)
+	if err != nil {
+		t.Fatalf("get created agent: %v", err)
+	}
+	if got.RuntimeID != "" || got.BuiltinRole != "" {
+		t.Fatalf("reloaded agent = %+v, want empty runtime and builtin role", got)
+	}
+	// A non-empty but unknown runtime still fails.
+	if _, err := agentSvc.Create(ctx, Agent{Name: "bad", RuntimeID: "rt-missing"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown runtime: err = %v, want ErrNotFound", err)
+	}
+}
+
+// Update accepts clearing the runtime to an empty string and cannot repurpose
+// a builtin role through the API.
+func TestUpdateAgentAllowsEmptyRuntimeAndKeepsBuiltinRole(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO runtime (id,name,args,env,status,created_at)
+		 VALUES ('rt-hw','hwcloud@box','[]','{}','active','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	agentSvc := NewAgentService(st, events.NewBus())
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	list, _ := agentSvc.List(ctx)
+	var executor *Agent
+	for i := range list {
+		if list[i].BuiltinRole == BuiltinRoleExecutor {
+			executor = &list[i]
+			break
+		}
+	}
+	if executor == nil {
+		t.Fatalf("executor not seeded: %+v", list)
+	}
+	updated, err := agentSvc.Update(ctx, executor.ID, Agent{
+		Name:          executor.Name,
+		Type:          "steward",
+		BuiltinRole:   BuiltinRoleProposer,
+		Description:   executor.Description,
+		RuntimeID:     "",
+		SystemPrompt:  "",
+		Env:           map[string]string{},
+		McpServers:    []acp.McpServer{},
+		Skills:        []string{},
+		MaxConcurrent: 1,
+	})
+	if err != nil {
+		t.Fatalf("update executor: %v", err)
+	}
+	if updated.RuntimeID != "" {
+		t.Fatalf("runtime_id = %q, want empty (cleared)", updated.RuntimeID)
+	}
+	if updated.BuiltinRole != BuiltinRoleExecutor {
+		t.Fatalf("builtin_role = %q, want executor (API must not rewrite it)", updated.BuiltinRole)
+	}
+	if updated.Type != "standard" {
+		t.Fatalf("type = %q, want standard (builtin type is immutable)", updated.Type)
+	}
+}
+
+// The daemon boot path creates all four global roles even with no runtime.
+// A second call is idempotent and never overwrites user-edited copy.
+func TestSeedBuiltinAgentsWithoutRuntimeIsIdempotent(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	agentSvc := NewAgentService(st, events.NewBus())
+
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	list, err := agentSvc.List(ctx)
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	if len(list) != 4 {
+		t.Fatalf("seeded %d agents, want 4: %+v", len(list), list)
+	}
+	byRole := map[string]*Agent{}
+	for i := range list {
+		a := &list[i]
+		byRole[a.BuiltinRole] = a
+		if a.RuntimeID != "" {
+			t.Fatalf("%s runtime_id = %q, want empty without a runtime", a.BuiltinRole, a.RuntimeID)
+		}
+	}
+	for _, role := range []string{BuiltinRoleSteward, BuiltinRoleExecutor, BuiltinRoleJudge, BuiltinRoleProposer} {
+		if byRole[role] == nil {
+			t.Fatalf("builtin role %q was not seeded: %+v", role, list)
+		}
+	}
+	if byRole[BuiltinRoleSteward].Name != "AI SHELL" {
+		t.Fatalf("steward name = %q, want AI SHELL", byRole[BuiltinRoleSteward].Name)
+	}
+	if byRole[BuiltinRoleExecutor].Name != "执行器" ||
+		byRole[BuiltinRoleJudge].Name != "判读者" ||
+		byRole[BuiltinRoleProposer].Name != "提案者" {
+		t.Fatalf("builtin names = %q/%q/%q", byRole[BuiltinRoleExecutor].Name, byRole[BuiltinRoleJudge].Name, byRole[BuiltinRoleProposer].Name)
+	}
+	if byRole[BuiltinRoleExecutor].Description == "" ||
+		byRole[BuiltinRoleJudge].Description == "" ||
+		byRole[BuiltinRoleProposer].Description == "" {
+		t.Fatalf("builtin descriptions must be seeded: %+v", list)
+	}
+
+	// User edits survive a reseed: name, description and system_prompt.
+	executor := byRole[BuiltinRoleExecutor]
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE agent SET name=?, description=?, system_prompt=? WHERE id=?`,
+		"我的执行器", "用户改过的描述", "用户改过的提示词", executor.ID); err != nil {
+		t.Fatalf("edit executor: %v", err)
+	}
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("reseed builtin agents: %v", err)
+	}
+	got, err := agentSvc.Get(ctx, executor.ID)
+	if err != nil {
+		t.Fatalf("reload executor: %v", err)
+	}
+	if got.Name != "我的执行器" || got.Description != "用户改过的描述" || got.SystemPrompt != "用户改过的提示词" {
+		t.Fatalf("reseed overwrote user copy: %+v", got)
+	}
+	again, _ := agentSvc.List(ctx)
+	if len(again) != 4 {
+		t.Fatalf("reseed created duplicates: %d agents", len(again))
+	}
+}
+
+// With an active hwcloud runtime, all four seeded agents are bound to it.
+func TestSeedBuiltinAgentsBindsAvailableRuntime(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO runtime (id,name,args,env,status,created_at)
+		 VALUES ('rt-hw','hwcloud@box','[]','{}','active','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	agentSvc := NewAgentService(st, events.NewBus())
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	list, _ := agentSvc.List(ctx)
+	if len(list) != 4 {
+		t.Fatalf("seeded %d agents, want 4", len(list))
+	}
+	for _, a := range list {
+		if a.RuntimeID != "rt-hw" {
+			t.Fatalf("%s runtime_id = %q, want rt-hw", a.BuiltinRole, a.RuntimeID)
+		}
+	}
+}
+
+// A user agent that already owns a builtin name is not hijacked: the builtin
+// role is recorded under a suffixed name and the user's row stays ordinary.
+func TestSeedBuiltinAgentsDoesNotHijackUserName(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	agentSvc := NewAgentService(st, events.NewBus())
+	user, err := agentSvc.Create(ctx, Agent{Name: "执行器", RuntimeID: ""})
+	if err != nil {
+		t.Fatalf("create user agent: %v", err)
+	}
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	list, _ := agentSvc.List(ctx)
+	var builtin *Agent
+	for i := range list {
+		if list[i].BuiltinRole == BuiltinRoleExecutor {
+			builtin = &list[i]
+		}
+	}
+	if builtin == nil {
+		t.Fatalf("executor role not seeded: %+v", list)
+	}
+	if builtin.ID == user.ID || builtin.Name != "执行器（内置）" {
+		t.Fatalf("builtin executor = %+v, want separate row named 执行器（内置）", builtin)
+	}
+	reloadedUser, err := agentSvc.Get(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("reload user agent: %v", err)
+	}
+	if reloadedUser.Name != "执行器" || reloadedUser.BuiltinRole != "" {
+		t.Fatalf("user agent was hijacked: %+v", reloadedUser)
+	}
+}
+
+// A steward row seeded before builtin_role existed is tagged by the seed and
+// reused, not duplicated.
+func TestSeedBuiltinAgentsBackfillsLegacySteward(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,runtime_id,created_at)
+		 VALUES ('legacy-steward','AI SHELL','steward','','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy steward: %v", err)
+	}
+	agentSvc := NewAgentService(st, events.NewBus())
+	if err := agentSvc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	steward, err := agentSvc.GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("get steward: %v", err)
+	}
+	if steward.ID != "legacy-steward" || steward.BuiltinRole != BuiltinRoleSteward {
+		t.Fatalf("legacy steward = %+v, want tagged in place", steward)
+	}
+	list, _ := agentSvc.List(ctx)
+	if len(list) != 4 {
+		t.Fatalf("seeded %d agents, want 4 (legacy steward reused)", len(list))
+	}
+}
+
+// SeedSteward creates an empty-runtime steward when no runtime exists, and
+// EnsureStewardRuntime stays quiet until one appears, then binds it.
+func TestSeedStewardWithoutRuntime(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	agentSvc := NewAgentService(st, events.NewBus())
+	if err := agentSvc.SeedSteward(ctx); err != nil {
+		t.Fatalf("seed steward without runtime: %v", err)
+	}
+	steward, err := agentSvc.GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("get steward: %v", err)
+	}
+	if steward.RuntimeID != "" {
+		t.Fatalf("steward runtime_id = %q, want empty", steward.RuntimeID)
+	}
+	if steward.BuiltinRole != BuiltinRoleSteward {
+		t.Fatalf("steward builtin_role = %q, want steward", steward.BuiltinRole)
+	}
+	// No runtime to fill: quietly wait, do not report a dead runtime.
+	if err := agentSvc.EnsureStewardRuntime(ctx); err != nil {
+		t.Fatalf("ensure steward runtime without a runtime: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO runtime (id,name,args,env,status,created_at)
+		 VALUES ('rt-late','hwcloud@late','[]','{}','active','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed late runtime: %v", err)
+	}
+	if err := agentSvc.EnsureStewardRuntime(ctx); err != nil {
+		t.Fatalf("ensure steward runtime after runtime appears: %v", err)
+	}
+	steward, _ = agentSvc.GetSteward(ctx)
+	if steward.RuntimeID != "rt-late" {
+		t.Fatalf("steward runtime_id = %q, want rt-late", steward.RuntimeID)
+	}
+}
+
+// Creating type=steward through the API adopts the singleton builtin identity
+// when none exists, and rejects a second steward. This keeps GetSteward's
+// single-instance invariant intact even on a manual/legacy setup path.
+func TestCreateStewardAdoptsBuiltinRoleAndRejectsSecond(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	svc := NewAgentService(st, events.NewBus())
+
+	first, err := svc.Create(ctx, Agent{Name: "manual steward", Type: "steward"})
+	if err != nil {
+		t.Fatalf("create first steward: %v", err)
+	}
+	if first.BuiltinRole != BuiltinRoleSteward {
+		t.Fatalf("first steward builtin_role = %q, want %q", first.BuiltinRole, BuiltinRoleSteward)
+	}
+	got, err := svc.GetSteward(ctx)
+	if err != nil || got.ID != first.ID {
+		t.Fatalf("GetSteward = %+v err=%v, want %s", got, err, first.ID)
+	}
+
+	if _, err := svc.Create(ctx, Agent{Name: "second steward", Type: "steward"}); err == nil {
+		t.Fatal("a second steward create must be rejected")
+	}
+}
+
+// GetSteward resolves by builtin_role first. A user row with type=steward and
+// no builtin_role (created before the migration) must not shadow the singleton
+// even if it is older.
+func TestGetStewardPrefersBuiltinRoleOverLegacyType(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,builtin_role,runtime_id,max_concurrent,created_at)
+		 VALUES ('user-steward','user steward','steward','','',1,'2020-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed legacy user steward: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,builtin_role,runtime_id,max_concurrent,created_at)
+		 VALUES ('builtin-steward','AI SHELL','steward','steward','',1,'2021-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("seed builtin steward: %v", err)
+	}
+
+	got, err := NewAgentService(st, events.NewBus()).GetSteward(ctx)
+	if err != nil {
+		t.Fatalf("GetSteward: %v", err)
+	}
+	if got.ID != "builtin-steward" {
+		t.Fatalf("GetSteward picked %q, want the builtin_role=steward row", got.ID)
+	}
+}
+
+// Builtin roles are global singletons: Delete refuses them and DeleteImpact
+// surfaces the same reason to the confirm dialog.
+func TestDeleteRejectsBuiltinRole(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	svc := NewAgentService(st, events.NewBus())
+	if err := svc.SeedBuiltinAgents(ctx); err != nil {
+		t.Fatalf("seed builtin agents: %v", err)
+	}
+	executor, err := svc.getByBuiltinRole(ctx, BuiltinRoleExecutor)
+	if err != nil {
+		t.Fatalf("load builtin executor: %v", err)
+	}
+
+	err = svc.Delete(ctx, executor.ID)
+	if err == nil {
+		t.Fatal("deleting a builtin role must be rejected")
+	}
+	if code := codedCode(err); code != CodeValidation {
+		t.Fatalf("delete error code = %q, want %q (err=%v)", code, CodeValidation, err)
+	}
+
+	imp, err := svc.DeleteImpact(ctx, executor.ID)
+	if err != nil {
+		t.Fatalf("delete impact: %v", err)
+	}
+	if imp.CanDelete || len(imp.Blockers) == 0 || imp.Blockers[0].Kind != "builtin_role" {
+		t.Fatalf("delete impact must report builtin_role blocker, got %+v", imp)
 	}
 }

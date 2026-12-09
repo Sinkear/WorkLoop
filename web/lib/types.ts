@@ -209,10 +209,13 @@ export interface McpServer {
   headers?: { name: string; value: string }[]; // http / sse: request headers
 }
 
+export type BuiltinRole = "" | "steward" | "executor" | "judge" | "proposer";
+
 export interface Agent {
   id: string;
   name: string;
   type: string; // standard | steward
+  builtin_role: BuiltinRole; // '' | the four global built-in roles
   description?: string; // human-facing one-liner (shown in the web list); distinct from system_prompt
   runtime_id: string;
   system_prompt: string;
@@ -1416,12 +1419,14 @@ export type EvalSuite = {
   frozen_at: string;
 };
 
+export type EvalAssigneeType = "agent" | "squad";
+
 export type EvalTrainingRole = {
   configured: boolean;
   reason: string;
   budget_usd: number;
   timeout_seconds?: number;
-  assignee_type: string;
+  assignee_type: EvalAssigneeType;
   assignee_id: string;
   assignee_name: string;
 };
@@ -1433,9 +1438,14 @@ export type EvalTrainingStatus = {
 };
 
 export type EvalTrainingConfigInput = {
+  // 键名保留 *_agent_id 是为了兼容既有 API；值可以是 agent id 或 squad id，
+  // 具体由对应的 *_assignee_type 决定。
   executor_agent_id: string;
+  executor_assignee_type: EvalAssigneeType;
   judge_agent_id: string;
+  judge_assignee_type: EvalAssigneeType;
   proposer_agent_id: string;
+  proposer_assignee_type: EvalAssigneeType;
 };
 export type StagedPatch = {
   role: "main" | "backup";
