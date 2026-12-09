@@ -10,7 +10,9 @@ import {
   isGatewayTimeoutBody,
 } from "./gateway.ts";
 import {
+  evalJobElapsed,
   evalJobNotice,
+  evalJobStageLabel,
   isTerminalEvalJobState,
   pollEvalJob,
   TERMINAL_EVAL_JOB_STATES,
@@ -91,6 +93,22 @@ describe("eval job states", () => {
 
   it("成功终态没有提示", () => {
     assert.equal(evalJobNotice(job({ state: "done" })), "");
+  });
+
+  it("阶段文案按服务端稳定值本地化，未知阶段原样显示", () => {
+    assert.equal(evalJobStageLabel("queued"), "排队中");
+    assert.equal(evalJobStageLabel("authoring"), "正在生成草稿");
+    assert.equal(evalJobStageLabel("executing_round"), "正在执行用例");
+    assert.equal(evalJobStageLabel("validating"), "正在双向校验");
+    assert.equal(evalJobStageLabel(""), "排队中");
+    assert.equal(evalJobStageLabel("new_stage"), "new_stage");
+  });
+
+  it("耗时显示为秒或分秒，不显示负数", () => {
+    assert.equal(evalJobElapsed(1200), "1s");
+    assert.equal(evalJobElapsed(61_000), "1m 1s");
+    assert.equal(evalJobElapsed(60_000), "1m");
+    assert.equal(evalJobElapsed(-5), "0s");
   });
 });
 

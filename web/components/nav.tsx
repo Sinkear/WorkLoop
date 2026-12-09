@@ -17,9 +17,7 @@ import {
   ScrollText,
   Server,
   Settings,
-  Sparkles,
   Users,
-  Webhook,
   X,
 } from "lucide-react";
 import { useDomains, useGoals, usePendingGates } from "@/lib/queries";
@@ -35,13 +33,14 @@ import { useCreateDialog } from "@/components/create/create-dialog";
 import { BrandLockup } from "@/components/brand";
 import { cn } from "@/lib/utils";
 
-// 一级入口只回答“我平时在哪干活”：工作台 / 项目 / 小队 / 智能体 / 资源 / 运行环境 / 设置。
+// 一级入口只回答“我平时在哪干活”：工作台 / 项目 / 小队 / 智能体 / 运行环境 / 设置。
 // 「新建」按钮本身就是 AI 工作台（/goals/new）：用一句话创建对象 + 继续对话 + 历史会话，
 // 原「对话」页与「新建」页在 2026-12 合并成这一页，页内在「新建 / 对话」两档之间切换，
 // 所以侧栏不再单列「AI 工作台」或「对话」——入口只有一个「新建」。
-// 工作流不在全局导航里（它归小队）；技能、Hooks 退到“资源”下——实践库已拆除，
-// 实践改为直接挂在项目/小队/工作流页里；IM 渠道属于运行环境的接入配置；
-// 日志压到左下角。任务板不出现在侧栏：它是项目、工作台和「新建」共同的落点。
+// 工作流不在全局导航里（它归小队）；技能、Hooks 收进设置页的二级导航，
+// 不再占用主导航的一级入口。实践库已拆除，实践改为直接挂在项目/小队/
+// 工作流页里；IM 渠道属于运行环境的接入配置；日志压到左下角。任务板
+// 不出现在侧栏：它是项目、工作台和「新建」共同的落点。
 type NavItem = {
   href: string;
   label: string;
@@ -63,11 +62,6 @@ const MAIN_ITEMS: NavItem[] = [
   { href: "/projects", label: "项目", icon: FolderGit2 },
   { href: "/squads", label: "小队", icon: Users },
   { href: "/agents", label: "智能体", icon: Bot },
-];
-
-const RESOURCE_ITEMS: NavItem[] = [
-  { href: "/skills", label: "技能", icon: Sparkles },
-  { href: "/hooks", label: "Hooks", icon: Webhook },
 ];
 
 const SYSTEM_ITEMS: NavItem[] = [
@@ -132,6 +126,13 @@ export function Nav() {
       return pathname === "/squads" || pathname.startsWith("/squads/")
         || pathname === "/workflows" || pathname.startsWith("/workflows/");
     }
+    // 技能与 Hooks 收在设置下：进入它们时，主导航的「设置」仍应是当前区，
+    // 否则用户会以为自己离开了配置中心。
+    if (item.href === "/settings") {
+      return pathname === "/settings" || pathname.startsWith("/settings/")
+        || pathname === "/skills" || pathname.startsWith("/skills/")
+        || pathname === "/hooks" || pathname.startsWith("/hooks/");
+    }
     return pathname === item.href || pathname.startsWith(`${item.href}/`);
   };
 
@@ -191,11 +192,6 @@ export function Nav() {
               { href: "/squads", label: "小队" },
               { href: "/agents", label: "智能体" },
             ]}
-            onNavigate={() => setMobileOpen(false)}
-          />
-          <MobileGroup
-            title="资源"
-            items={RESOURCE_ITEMS.map((item) => ({ href: item.href, label: item.label }))}
             onNavigate={() => setMobileOpen(false)}
           />
           <MobileGroup
@@ -287,15 +283,6 @@ export function Nav() {
               )}
             </div>
           ))}
-        </div>
-
-        <div className="mb-2 mt-4">
-          <div className="select-none px-3 pb-1 text-[11px] font-medium text-ink-3">资源</div>
-          <div className="flex flex-col gap-0.5">
-            {RESOURCE_ITEMS.map((item) => (
-              <NavLink key={item.href} item={item} active={isActive(item)} />
-            ))}
-          </div>
         </div>
 
         <div className="flex flex-col gap-0.5 border-t border-line/70 pt-2">

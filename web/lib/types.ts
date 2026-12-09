@@ -1429,6 +1429,7 @@ export type EvalTrainingRole = {
   assignee_type: EvalAssigneeType;
   assignee_id: string;
   assignee_name: string;
+  runtime_id?: string;
 };
 
 export type EvalTrainingStatus = {

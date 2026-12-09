@@ -862,6 +862,13 @@ func (s *AgentService) getByBuiltinRole(ctx context.Context, role string) (*Agen
 	return s.Get(ctx, id)
 }
 
+// GetByBuiltinRole exposes the global singleton lookup by stable role marker.
+// Eval role resolution uses it to fall back to the four platform agents when no
+// explicit quick-setup identity has been saved.
+func (s *AgentService) GetByBuiltinRole(ctx context.Context, role string) (*Agent, error) {
+	return s.getByBuiltinRole(ctx, role)
+}
+
 // seedBuiltinAgent inserts one builtin agent or reconciles the existing row.
 func (s *AgentService) seedBuiltinAgent(ctx context.Context, spec builtinAgentSpec, runtimeID string) error {
 	existing, err := s.getByBuiltinRole(ctx, spec.Role)

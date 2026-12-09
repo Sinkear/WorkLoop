@@ -28,13 +28,51 @@ func (h *Handlers) requireEval() (*service.EvalService, error) {
 // immediately (no daemon restart). The static fields remain as a test/startup
 // fallback when Settings is absent.
 func (h *Handlers) currentEvalConfigs(ctx context.Context) (*service.TrainingConfig, *service.JudgeConfig, *service.ProposerConfig, bool) {
+	var training *service.TrainingConfig
+	var judge *service.JudgeConfig
+	var proposer *service.ProposerConfig
+	loaded := false
 	if h.Settings == nil {
-		return h.Training, h.Judge, h.Proposer, h.Training != nil || h.Judge != nil || h.Proposer != nil
+		training, judge, proposer = h.Training, h.Judge, h.Proposer
+		loaded = training != nil || judge != nil || proposer != nil
+	} else {
+		t := service.LoadTrainingConfig(ctx, h.Settings)
+		j := service.LoadJudgeConfig(ctx, h.Settings)
+		p := service.LoadProposerConfig(ctx, h.Settings)
+		training, judge, proposer = &t, &j, &p
+		loaded = true
 	}
-	training := service.LoadTrainingConfig(ctx, h.Settings)
-	judge := service.LoadJudgeConfig(ctx, h.Settings)
-	proposer := service.LoadProposerConfig(ctx, h.Settings)
-	return &training, &judge, &proposer, true
+	h.applyBuiltinEvalDefaults(ctx, training, judge, proposer)
+	return training, judge, proposer, loaded
+}
+
+// applyBuiltinEvalDefaults falls back to the global builtin executor/judge/
+// proposer when no explicit quick-setup identity is saved. The builtin agents
+// are global singletons seeded at boot, so operators no longer have to pick
+// three agents before opening an evaluation set. An explicit saved identity
+// always wins; the fallback only fills empty slots.
+func (h *Handlers) applyBuiltinEvalDefaults(ctx context.Context, training *service.TrainingConfig, judge *service.JudgeConfig, proposer *service.ProposerConfig) {
+	if h.Agent == nil {
+		return
+	}
+	if training != nil && training.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleExecutor); err == nil {
+			training.AssigneeType = service.AssigneeTypeAgent
+			training.AssigneeID = a.ID
+		}
+	}
+	if judge != nil && judge.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleJudge); err == nil {
+			judge.AssigneeType = service.AssigneeTypeAgent
+			judge.AssigneeID = a.ID
+		}
+	}
+	if proposer != nil && proposer.AssigneeID == "" {
+		if a, err := h.Agent.GetByBuiltinRole(ctx, service.BuiltinRoleProposer); err == nil {
+			proposer.AssigneeType = service.AssigneeTypeAgent
+			proposer.AssigneeID = a.ID
+		}
+	}
 }
 
 func (h *Handlers) currentEvalRuntime(ctx context.Context) *service.EvalRuntime {
@@ -335,6 +373,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"assignee_type": training.AssigneeType,
 			"assignee_id":   training.AssigneeID,
 			"assignee_name": name,
+			"runtime_id":    h.roleRuntimeID(ctx, training.AssigneeType, training.AssigneeID),
 		}
 	}
 	if !loaded || judge == nil {
@@ -345,6 +384,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"budget_usd": judge.BudgetUSD, "timeout_seconds": judge.Timeout.Seconds(),
 			"assignee_type": judge.AssigneeType, "assignee_id": judge.AssigneeID,
 			"assignee_name": h.roleName(ctx, judge.AssigneeType, judge.AssigneeID),
+			"runtime_id":    h.roleRuntimeID(ctx, judge.AssigneeType, judge.AssigneeID),
 		}
 	}
 	if !loaded || proposer == nil {
@@ -355,9 +395,24 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"budget_usd": proposer.BudgetUSD, "timeout_seconds": proposer.Timeout.Seconds(),
 			"assignee_type": proposer.AssigneeType, "assignee_id": proposer.AssigneeID,
 			"assignee_name": h.roleName(ctx, proposer.AssigneeType, proposer.AssigneeID),
+			"runtime_id":    h.roleRuntimeID(ctx, proposer.AssigneeType, proposer.AssigneeID),
 		}
 	}
 	return out
+}
+
+// roleRuntimeID resolves an agent-backed eval role's runtime. Squad roles
+// resolve through their leader elsewhere, so this returns "" for them rather
+// than asserting a runtime the UI cannot verify here.
+func (h *Handlers) roleRuntimeID(ctx context.Context, assigneeType, id string) string {
+	if id == "" || strings.TrimSpace(assigneeType) == service.AssigneeTypeSquad || h.Agent == nil {
+		return ""
+	}
+	a, err := h.Agent.Get(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return a.RuntimeID
 }
 
 // roleName resolves an eval role's display name. The id is an agent or squad

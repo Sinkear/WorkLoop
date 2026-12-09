@@ -193,6 +193,64 @@ func TestSaveTrainingConfigAllowsSharedAgent(t *testing.T) {
 	}
 }
 
+// The eval page no longer asks the operator to pick three agents: when no
+// explicit training identity is saved, the status resolves the global builtin
+// roles so the page only has to gate on runtime readiness.
+func TestTrainingStatusFallsBackToBuiltinRoles(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := "2026-01-01T00:00:00Z"
+	if _, err := st.DB().Exec(`INSERT INTO runtime (id,name,created_at) VALUES ('rt-builtin','rt-builtin',?)`, now); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	builtin := map[string]string{
+		service.BuiltinRoleExecutor: "ag-executor",
+		service.BuiltinRoleJudge:    "ag-judge",
+		service.BuiltinRoleProposer: "ag-proposer",
+	}
+	for role, id := range builtin {
+		if _, err := st.DB().Exec(
+			`INSERT INTO agent (id,name,builtin_role,runtime_id,max_concurrent,created_at)
+			 VALUES (?,?,?,'rt-builtin',1,?)`, id, id, role, now); err != nil {
+			t.Fatalf("seed builtin %s: %v", role, err)
+		}
+	}
+
+	bus := events.NewBus()
+	h := &Handlers{
+		Agent:    service.NewAgentService(st, bus),
+		Settings: service.NewSettingsService(st),
+		Eval:     service.NewEvalService(st, bus),
+	}
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	req := httptest.NewRequest(http.MethodGet, "/eval/training", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("training status: %d %s", rec.Code, rec.Body.String())
+	}
+	var status map[string]map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	for role, id := range builtin {
+		got := status[role]
+		if got["configured"] != true {
+			t.Fatalf("%s must fall back to the builtin agent: %+v", role, got)
+		}
+		if got["assignee_id"] != id {
+			t.Fatalf("%s assignee = %+v, want %s", role, got, id)
+		}
+		if got["runtime_id"] != "rt-builtin" {
+			t.Fatalf("%s runtime = %+v, want rt-builtin", role, got)
+		}
+	}
+}
+
 func TestSaveTrainingConfigAcceptsSquadIdentity(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {

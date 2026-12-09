@@ -17,6 +17,50 @@ export function isTerminalEvalJobState(state: string | undefined | null): boolea
 }
 
 /**
+ * evalJobStageLabel localizes the service's machine-readable stage. Unknown
+ * stages fall back to the raw value so a new backend stage is visible instead
+ * of silently reading as "排队中".
+ */
+export function evalJobStageLabel(stage: string | undefined | null): string {
+  switch (stage) {
+    case "":
+    case undefined:
+    case null:
+    case "queued":
+      return "排队中";
+    case "authoring":
+      return "正在生成草稿";
+    case "executing_round":
+      return "正在执行用例";
+    case "rejudging":
+      return "正在复核判定";
+    case "proposing":
+      return "正在生成提案";
+    case "validating":
+      return "正在双向校验";
+    case "persisting":
+      return "正在落库";
+    case "done":
+      return "已完成";
+    case "failed":
+      return "已失败";
+    case "rejected":
+      return "已拒绝";
+    default:
+      return stage;
+  }
+}
+
+/** evalJobElapsed renders elapsed_ms as a short human duration. */
+export function evalJobElapsed(ms: number | undefined | null): string {
+  const seconds = Math.max(0, Math.round((ms ?? 0) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+}
+
+/**
  * evalJobNotice 把非成功终态折成一句可读提示。
  *
  * rejected 不是崩溃：它是「任务跑完了，但 suite 在期间被冻结/关闭，所以

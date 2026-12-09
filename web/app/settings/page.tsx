@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Info, MessageSquare, RotateCcw } from "lucide-react";
-import { Button, PageBody, PageHeader, SectionCard } from "@/components/ui";
+import { Button, PageHeader, SectionCard } from "@/components/ui";
+import { SettingsShell } from "@/components/settings-shell";
 import { cn } from "@/lib/utils";
 
 // 设置页只放“本机浏览器”的东西：外观与本机缓存。
@@ -161,10 +162,10 @@ export default function SettingsPage() {
   };
 
   return (
-    <PageBody>
+    <SettingsShell>
       <PageHeader
         title="设置"
-        desc="外观与本机数据。平台级参数按用途分散：推送在「IM」，webhook secret 在「项目」页的项目配置里。"
+        desc="外观与本机数据；技能与 Hooks 收在左侧配置导航里。平台级参数按用途分散：推送在「IM」，webhook secret 在「项目」页的项目配置里。"
       />
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -248,6 +249,6 @@ export default function SettingsPage() {
           </div>
         </aside>
       </div>
-    </PageBody>
+    </SettingsShell>
   );
 }
