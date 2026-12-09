@@ -860,10 +860,10 @@ func executionShapeSignature(wf *WorkflowGraph) string {
 // and on the 3rd consecutive equal signature in the same domain asks the
 // blueprint service to auto-draft a v1 (idempotent by name, never published).
 func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error {
-	var status, bpVersion, projectID, assigneeType, assigneeID string
+	var status, bpVersion, projectID, assigneeType, assigneeID, executionContext string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT status, COALESCE(blueprint_version_id,''), COALESCE(project_id,''), assignee_type, COALESCE(assignee_id,'') FROM goal WHERE id=?`, goalID).
-		Scan(&status, &bpVersion, &projectID, &assigneeType, &assigneeID); err != nil {
+		`SELECT status, COALESCE(blueprint_version_id,''), COALESCE(project_id,''), assignee_type, COALESCE(assignee_id,''), COALESCE(execution_context,'') FROM goal WHERE id=?`, goalID).
+		Scan(&status, &bpVersion, &projectID, &assigneeType, &assigneeID, &executionContext); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -874,6 +874,20 @@ func (s *RSIService) RecordInferShape(ctx context.Context, goalID string) error 
 	// represent a repeatable success shape.
 	if status != "done" || bpVersion != "" {
 		return nil
+	}
+	// A probe that finished with no retrievable output is an empty turn, not
+	// an infer sample. Counting it would systematically inject noise into the
+	// isomorphism metric and could trigger a blueprint draft (Issue #11).
+	if executionContext == GoalExecutionContextProbe {
+		out, err := CollectProbeOutput(ctx, s.st, goalID)
+		if err != nil {
+			logging.Warnf("rsi: probe goal %s: resolve output for shape: %v", shortID(goalID), err)
+			return nil
+		}
+		if out.Empty() {
+			logging.Infof("rsi: probe goal %s finished with no retrievable output — not counted as an infer shape", shortID(goalID))
+			return nil
+		}
 	}
 	wf, err := s.BuildGoalWorkflow(ctx, goalID)
 	if err != nil {
