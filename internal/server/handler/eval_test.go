@@ -193,6 +193,68 @@ func TestSaveTrainingConfigAllowsSharedAgent(t *testing.T) {
 	}
 }
 
+func TestSaveTrainingConfigAcceptsSquadIdentity(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := "2026-01-01T00:00:00Z"
+	if _, err := st.DB().Exec(`INSERT INTO runtime (id,name,created_at) VALUES ('rt-eval','rt-eval',?)`, now); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+	for _, id := range []string{"a-judge", "a-prop"} {
+		if _, err := st.DB().Exec(`INSERT INTO agent (id,name,runtime_id,created_at) VALUES (?,?, 'rt-eval',?)`, id, id, now); err != nil {
+			t.Fatalf("seed agent %s: %v", id, err)
+		}
+	}
+	if _, err := st.DB().Exec(`INSERT INTO squad (id,name,leader_id,created_at) VALUES ('sq-exec','sq-exec','a-judge',?)`, now); err != nil {
+		t.Fatalf("seed squad: %v", err)
+	}
+
+	bus := events.NewBus()
+	h := &Handlers{
+		Store:    st,
+		Agent:    service.NewAgentService(st, bus),
+		Squad:    service.NewSquadService(st, bus),
+		Settings: service.NewSettingsService(st),
+		Eval:     service.NewEvalService(st, bus),
+	}
+	mux := http.NewServeMux()
+	h.Mount(mux)
+	put := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/eval/training", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := put(`{"executor_agent_id":"sq-exec","executor_assignee_type":"squad","judge_agent_id":"a-judge","proposer_agent_id":"a-prop"}`); rec.Code != http.StatusOK {
+		t.Fatalf("save squad executor: %d %s", rec.Code, rec.Body.String())
+	}
+	var status map[string]map[string]any
+	req := httptest.NewRequest(http.MethodGet, "/eval/training", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status["executor"]["assignee_type"] != service.AssigneeTypeSquad || status["executor"]["assignee_id"] != "sq-exec" {
+		t.Fatalf("executor identity = %+v, want squad/sq-exec", status["executor"])
+	}
+	if status["judge"]["assignee_type"] != service.AssigneeTypeAgent {
+		t.Fatalf("omitted type must default to agent, got %+v", status["judge"])
+	}
+
+	if rec := put(`{"executor_agent_id":"a-judge","executor_assignee_type":"robot","judge_agent_id":"a-judge","proposer_agent_id":"a-prop"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid type must be 400, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := put(`{"executor_agent_id":"missing-squad","executor_assignee_type":"squad","judge_agent_id":"a-judge","proposer_agent_id":"a-prop"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown squad must be 400, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 type acceptJudge struct{}
 
 func (acceptJudge) JudgeCase(_ context.Context, _ service.CaseInput, _ string, points []service.EvalPoint) ([]service.PointVerdict, error) {

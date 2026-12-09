@@ -63,7 +63,7 @@ const (
 // EvalSuite is one version of a case set.
 type EvalSuite struct {
 	ID                 string `json:"id"`
-	ProjectID           string `json:"project_id"`
+	ProjectID          string `json:"project_id"`
 	SquadID            string `json:"squad_id"`
 	BlueprintID        string `json:"blueprint_id"`
 	BlueprintVersionID string `json:"blueprint_version_id"`
@@ -147,10 +147,14 @@ type CaseInput struct {
 	SuiteID            string
 	CaseID             string
 	BlueprintVersionID string
-	Prompt             string
-	Attachments        []string
-	DomainTags         []string
-	Degraded           bool // only set by two-sided validation
+	// SquadID is the suite's owning squad. A probe measures that squad's
+	// workflow, so the goal it creates must be owned by the squad too —
+	// otherwise the workflow-ownership guard rejects the pin.
+	SquadID     string
+	Prompt      string
+	Attachments []string
+	DomainTags  []string
+	Degraded    bool // only set by two-sided validation
 }
 
 // CaseOutput is the runner's artifact plus its cost ledger. Status is advisory:
@@ -596,7 +600,8 @@ func (s *EvalService) ValidateCase(ctx context.Context, caseID string, ex CaseEx
 
 	base := CaseInput{
 		SuiteID: c.SuiteID, CaseID: c.ID, BlueprintVersionID: su.BlueprintVersionID,
-		Prompt: c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
+		SquadID: su.SquadID,
+		Prompt:  c.Prompt, Attachments: c.Attachments, DomainTags: c.DomainTags,
 	}
 	ref, err := ex.RunCase(ctx, base)
 	if err != nil {

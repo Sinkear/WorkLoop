@@ -227,6 +227,20 @@ func TestLiveExecutorUsesStampedProjectOverField(t *testing.T) {
 	}
 }
 
+// The suite's squad must reach the runner so the probe goal can be owned by it.
+func TestLiveExecutorCarriesSuiteSquad(t *testing.T) {
+	fr := &fakeRunner{out: WorkflowOutcome{Artifact: "ok"}}
+	ex := NewLiveExecutor(fr, "dom-1", 1.0)
+	if _, err := ex.RunCase(WithEvalDomain(context.Background(), "dom-1"), CaseInput{
+		CaseID: "c-1", BlueprintVersionID: "bpv-1", SquadID: "sq-1", Prompt: "p",
+	}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := fr.reqs[0].SquadID; got != "sq-1" {
+		t.Fatalf("request must carry the suite squad, got %q", got)
+	}
+}
+
 func TestLiveExecutorRefusesToRunWithoutProject(t *testing.T) {
 	fr := &fakeRunner{out: WorkflowOutcome{Artifact: "ok"}}
 	ex := NewLiveExecutor(fr, "", 1.0)
