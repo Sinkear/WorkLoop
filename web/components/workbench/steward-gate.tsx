@@ -17,6 +17,7 @@ import { ConnectCommand } from "@/components/workbench/connect-command";
 import { StewardSetup } from "@/components/steward-setup";
 import { useAgents, useMachines, useRuntimes } from "@/lib/queries";
 import type { Agent, Machine, Runtime } from "@/lib/types";
+import { isSteward } from "@/lib/builtin-roles";
 import { cn } from "@/lib/utils";
 
 export type StewardState = {
@@ -24,7 +25,11 @@ export type StewardState = {
   steward: Agent | undefined;
   runtime: Runtime | undefined;
   machine: Machine | undefined;
-  /** 管家存在且它绑定的运行时处于 active。 */
+  /** 至少有一台机器在线（与管家是否已绑运行时无关）。 */
+  anyMachineOnline: boolean;
+  /** 机器列表是否已经加载；未加载时不要断言「没有机器」。 */
+  machinesKnown: boolean;
+  /** 管家存在且它绑定的运行时 active、机器在线（或运行时无机器）。 */
   ready: boolean;
 };
 
@@ -32,16 +37,100 @@ export function useStewardState(): StewardState {
   const { data: agents, isLoading } = useAgents();
   const { data: runtimes } = useRuntimes();
   const { data: machines } = useMachines();
-  const steward = (agents ?? []).find((a) => a.type === "steward");
-  const runtime = steward ? (runtimes ?? []).find((r) => r.id === steward.runtime_id) : undefined;
+  const steward = (agents ?? []).find(isSteward);
+  const runtime = steward?.runtime_id
+    ? (runtimes ?? []).find((r) => r.id === steward.runtime_id)
+    : undefined;
   const machine = runtime ? (machines ?? []).find((m) => m.id === runtime.machine_id) : undefined;
+  // 与 claim 门一致：runtime active，且（无机器 或 机器 connected）。
+  const machineOk = runtime !== undefined && (runtime.machine_id === "" || machine?.status === "connected");
+  const machinesKnown = machines !== undefined;
+  const anyMachineOnline = (machines ?? []).some((m) => m.status === "connected");
   return {
-    loading: Boolean(isLoading) || (!runtimes && Boolean(steward)),
+    loading:
+      Boolean(isLoading) ||
+      (steward !== undefined && !runtimes),
     steward,
     runtime,
     machine,
-    ready: Boolean(steward) && runtime?.status === "active",
+    anyMachineOnline,
+    machinesKnown,
+    ready: Boolean(steward) && runtime?.status === "active" && machineOk,
   };
+}
+
+// 缺口原因与下一步提示。机器在线但管家没绑运行时，和「无在线机器」是两条
+// 不同的引导路径——不能都让用户去重跑 connect。
+function stewardGap(st: StewardState): { reason: string; hint: string } {
+  if (!st.machinesKnown) {
+    return { reason: "正在读取机器状态", hint: "机器与运行时的状态还在加载，稍候会自动刷新。" };
+  }
+  if (!st.steward) {
+    return {
+      reason: "还没有管家",
+      hint: st.anyMachineOnline
+        ? "机器已在线，但管家还没创建；重启 daemon 会自动创建，也可以现在立即创建。"
+        : "现在发出去也跑不起来。先在目标机器上运行下面的连接命令，机器注册后管家会自动创建。",
+    };
+  }
+  if (st.steward.runtime_id === "") {
+    return {
+      reason: "管家尚未配置运行时",
+      hint: st.anyMachineOnline
+        ? "机器已在线；去智能体页给管家绑定一个运行时即可，配置前不会派发任务。"
+        : "现在发出去也跑不起来。先连接一台机器，再回来给管家绑定运行时。",
+    };
+  }
+  if (!st.runtime) {
+    return {
+      reason: "管家绑定的运行时不存在",
+      hint: "去智能体页给管家换一个可用的运行时。",
+    };
+  }
+  if (st.runtime.status !== "active") {
+    return {
+      reason: `${st.runtime.name} 未激活`,
+      hint: "去运行环境激活它，或给管家换一个可用的运行时。",
+    };
+  }
+  return {
+    reason: `${st.runtime.name} 所在机器离线`,
+    hint: "重新连接那台机器，或在智能体页给管家换一个在线机器上的运行时。",
+  };
+}
+
+function machineRowDetail(st: StewardState): string {
+  if (!st.machinesKnown) return "正在读取机器状态…";
+  if (st.machine?.status === "connected") return `${st.machine.name} · 已连接`;
+  if (st.machine) return `${st.machine.name} · 未连接；换一个在线机器或重新连接`;
+  if (st.anyMachineOnline) return "已有在线机器；管家还没绑定到某台运行时。";
+  return "还没有在线机器：在目标机器上运行 workloop connect 后会出现在运行环境里。";
+}
+
+function runtimeRowDetail(st: StewardState): string {
+  if (!st.steward) return "管家还没创建；创建后再选运行时。";
+  if (st.steward.runtime_id === "") {
+    if (!st.machinesKnown) return "正在读取机器状态…";
+    return st.anyMachineOnline
+      ? "机器已在线，去智能体页给管家选一个运行时（可稍后配置，配置前不会派发任务）。"
+      : "先连接一台机器，再去智能体页给管家选运行时。";
+  }
+  if (!st.runtime) return "管家绑定的运行时已不存在；去智能体页换一个可用的运行时。";
+  return st.runtime.status === "active"
+    ? `${st.runtime.name} · active`
+    : `${st.runtime.name} · inactive，在运行环境里激活或换一个运行时`;
+}
+
+function stewardRowDetail(st: StewardState): string {
+  if (!st.steward) return "还没有内置管家；下面可以立刻创建。";
+  return st.steward.runtime_id === ""
+    ? `${st.steward.name} · 已创建（待配置运行时）`
+    : `${st.steward.name} · 已配置`;
+}
+
+function noticeActionLabel(st: StewardState): string {
+  if (!st.anyMachineOnline) return "去运行环境";
+  return st.steward ? "去智能体页绑定运行时" : "去智能体页创建管家";
 }
 
 function Row({
@@ -85,9 +174,7 @@ function Row({
 export function StewardInlineNotice() {
   const st = useStewardState();
   if (st.ready || st.loading) return null;
-  const reason = st.steward
-    ? `${st.runtime?.name ?? "运行时"} ${st.machine?.status === "connected" ? "未激活" : "所在机器离线"}`
-    : "还没有管家";
+  const { reason, hint } = stewardGap(st);
   return (
     <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3.5 shadow-xs">
       <div className="flex items-start gap-3">
@@ -97,23 +184,25 @@ export function StewardInlineNotice() {
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-semibold text-ink">管家还没上线</p>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-2">
-            {reason} · 现在发出去也跑不起来。在要跑任务的那台机器上执行下面这一行，机器会自动注册、运行时随之激活。
+            {reason} · {hint}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Link
-              href="/infra"
+              href={st.anyMachineOnline ? "/agents" : "/infra"}
               className="inline-flex h-7 items-center gap-1 rounded-md bg-ink px-2.5 text-[11.5px] font-medium text-surface-0 transition-opacity hover:opacity-90"
             >
-              去运行环境
+              {noticeActionLabel(st)}
               <ArrowRight className="h-3 w-3" />
             </Link>
-            <Link href="/agents" className="text-[11.5px] text-ink-3 hover:text-ink">
-              还没有管家？去智能体页
-            </Link>
+            {!st.steward ? (
+              <Link href="/agents" className="text-[11.5px] text-ink-3 hover:text-ink">
+                还没有管家？去智能体页
+              </Link>
+            ) : null}
           </div>
         </div>
       </div>
-      <ConnectCommand className="mt-2.5" />
+      {st.machinesKnown && !st.anyMachineOnline ? <ConnectCommand className="mt-2.5" /> : null}
     </div>
   );
 }
@@ -123,7 +212,6 @@ export function StewardGate({ className }: { className?: string }) {
 
   if (st.ready) return null;
 
-  const machineOk = st.machine?.status === "connected";
   const runtimeOk = st.runtime?.status === "active";
 
   return (
@@ -141,27 +229,19 @@ export function StewardGate({ className }: { className?: string }) {
           <Row
             index={1}
             title="机器在线"
-            detail={
-              st.machine
-                ? `${st.machine.name} · ${machineOk ? "已连接" : "未连接，先在目标机器上运行 workloop connect"}`
-                : "还没有绑定机器：在目标机器上运行 workloop connect 后会出现在运行环境里。"
-            }
-            ok={Boolean(machineOk)}
+            detail={machineRowDetail(st)}
+            ok={st.machinesKnown && st.anyMachineOnline}
           />
           <Row
             index={2}
             title="运行时已激活"
-            detail={
-              st.runtime
-                ? `${st.runtime.name} · ${runtimeOk ? "active" : "inactive，在运行环境里激活或换一个运行时"}`
-                : "管家的运行时还没绑定；在运行环境里选一台机器上的运行时。"
-            }
+            detail={runtimeRowDetail(st)}
             ok={Boolean(runtimeOk)}
           />
           <Row
             index={3}
             title="管家已创建"
-            detail={st.steward ? `${st.steward.name} · 已配置` : "还没有 type=steward 的智能体；下面可以立刻建一个。"}
+            detail={stewardRowDetail(st)}
             ok={Boolean(st.steward)}
           />
         </div>
@@ -188,8 +268,17 @@ export function StewardGate({ className }: { className?: string }) {
           </span>
         </div>
 
-        <p className="mt-6 text-[11px] text-ink-3">或者，在目标机器上跑这一行（自动装 CLI + 注册 + 常驻）：</p>
-        <ConnectCommand className="mt-1.5" />
+        {!st.machinesKnown ? null : st.anyMachineOnline ? (
+          <p className="mt-6 text-[11px] text-ink-3">
+            机器已在线。下一步：
+            {st.steward ? "去智能体页给管家绑定运行时。" : "去智能体页创建管家并绑定运行时。"}
+          </p>
+        ) : (
+          <>
+            <p className="mt-6 text-[11px] text-ink-3">或者，在目标机器上跑这一行（自动装 CLI + 注册 + 常驻）：</p>
+            <ConnectCommand className="mt-1.5" />
+          </>
+        )}
       </div>
     </div>
   );

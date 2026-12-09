@@ -1251,16 +1251,34 @@ function SuiteDetail({
   );
 }
 
-// ── 评测角色配置：允许同一 agent 兼任，但明确建议三角色分开 ──
+// ── 评测角色配置：身份可以是 agent 或 squad，但明确建议三角色分开 ──
 const EVAL_ROLES = [
-  { key: "executor", label: "执行器", hint: "真跑用例；预算按题封顶" },
-  { key: "judge", label: "判读者", hint: "只看任务、产物与评分点" },
+  {
+    key: "executor",
+    label: "执行器",
+    hint: "squad 类型时实际执行者是该小队 leader；所属 suite 有 squad 时以 suite 的 squad_id 为准",
+  },
+  { key: "judge", label: "判读者", hint: "建议保持独立 agent；squad 仅用于特殊需要" },
   {
     key: "proposer",
     label: "提案者 / 用例作者",
-    hint: "提案改动；也按开发者方向生成用例草稿",
+    hint: "建议保持独立 agent；squad 仅用于特殊需要",
   },
 ] as const;
+
+type EvalRoleKey = (typeof EVAL_ROLES)[number]["key"];
+type RoleChoice = { type: "agent" | "squad"; id: string };
+
+function roleChoiceFromStatus(
+  status: EvalTrainingStatus | undefined,
+  key: EvalRoleKey,
+): RoleChoice {
+  const r = status?.[key];
+  return {
+    type: r?.assignee_type === "squad" ? "squad" : "agent",
+    id: r?.assignee_id ?? "",
+  };
+}
 
 function sharedAgentCount(status?: EvalTrainingStatus) {
   const ids = EVAL_ROLES.map((r) => status?.[r.key]?.assignee_id).filter(Boolean) as string[];
@@ -1269,12 +1287,66 @@ function sharedAgentCount(status?: EvalTrainingStatus) {
 
 function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; onClose: () => void }) {
   const agents = useAgents();
+  const squads = useSquads();
   const save = useSaveEvalTrainingConfig();
-  const choices = (agents.data ?? []).filter((a) => a.type !== "steward");
-  const [executorID, setExecutorID] = useState(status?.executor.assignee_id ?? "");
-  const [judgeID, setJudgeID] = useState(status?.judge.assignee_id ?? "");
-  const [proposerID, setProposerID] = useState(status?.proposer.assignee_id ?? "");
-  const selected = [executorID, judgeID, proposerID];
+  const agentChoices = (agents.data ?? []).filter((a) => a.type !== "steward");
+  const squadChoices = squads.data ?? [];
+  const [roles, setRoles] = useState<Record<EvalRoleKey, RoleChoice>>(() => {
+    const init = {} as Record<EvalRoleKey, RoleChoice>;
+    for (const role of EVAL_ROLES) {
+      init[role.key] = roleChoiceFromStatus(status, role.key);
+    }
+    return init;
+  });
+  // 用户手动改过的槽位；status/agents 晚到时不得覆盖。
+  const [touched, setTouched] = useState<Partial<Record<EvalRoleKey, boolean>>>({});
+
+  // status 未配置时回退到预创建的内置 agent；status 晚于弹窗到达时，只同步
+  // 用户尚未编辑过的槽位，避免把已保存配置静默冲掉。
+  useEffect(() => {
+    if (!status) return;
+    setRoles((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const role of EVAL_ROLES) {
+        if (touched[role.key]) continue;
+        const r = status[role.key];
+        if (!r?.assignee_id) continue;
+        const type: RoleChoice["type"] = r.assignee_type === "squad" ? "squad" : "agent";
+        if (next[role.key].id === r.assignee_id && next[role.key].type === type) continue;
+        next[role.key] = { type, id: r.assignee_id };
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [status, touched]);
+
+  // agents 是异步查询，加载完成后只补空位，不覆盖用户已经做出的选择。
+  // 用户主动切成 squad 后 id 会被清空——那种槽位不补 agent。
+  useEffect(() => {
+    if (!agents.data) return;
+    setRoles((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const role of EVAL_ROLES) {
+        if (touched[role.key]) continue;
+        if (next[role.key].id || next[role.key].type === "squad") continue;
+        const builtin = agents.data!.find((a) => a.builtin_role === role.key);
+        if (builtin) {
+          next[role.key] = { type: "agent", id: builtin.id };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [agents.data, touched]);
+
+  const setRole = (key: EvalRoleKey, patch: Partial<RoleChoice>) => {
+    setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+    setRoles((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+  };
+
+  const selected = EVAL_ROLES.map((role) => roles[role.key].id);
   const unique = new Set(selected.filter(Boolean)).size;
   const sameAgent = selected.every(Boolean) && unique < 3;
   const canSave = selected.every(Boolean) && !save.isPending;
@@ -1293,9 +1365,12 @@ function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; on
             onClick={() =>
               save.mutate(
                 {
-                  executor_agent_id: executorID,
-                  judge_agent_id: judgeID,
-                  proposer_agent_id: proposerID,
+                  executor_agent_id: roles.executor.id,
+                  executor_assignee_type: roles.executor.type,
+                  judge_agent_id: roles.judge.id,
+                  judge_assignee_type: roles.judge.type,
+                  proposer_agent_id: roles.proposer.id,
+                  proposer_assignee_type: roles.proposer.type,
                 },
                 { onSuccess: onClose },
               )
@@ -1307,28 +1382,31 @@ function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; on
       }
     >
       <p className="text-sm leading-relaxed text-ink-2">
-        三个角色现在<b>可以选同一个 agent</b>，平台不再硬性拦截；但强烈建议配成三个不同 agent——提案者与判读者重合会变成自评，结论容易失真。
+        三个角色现在<b>可以选 agent 或 squad</b>，平台不再硬性拦截；但强烈建议配成三个不同身份——提案者与判读者重合会变成自评，结论容易失真。
       </p>
-      {choices.length >= 3 ? (
+      {agentChoices.length >= 3 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface-2/40 px-3 py-2 text-xs text-ink-3">
           <span>建议直接使用三名不同 agent。</span>
           <Button
             variant="ghost"
             className="h-7 px-2 text-xs"
             onClick={() => {
-              setExecutorID(choices[0].id);
-              setJudgeID(choices[1].id);
-              setProposerID(choices[2].id);
+              setTouched({ executor: true, judge: true, proposer: true });
+              setRoles({
+                executor: { type: "agent", id: agentChoices[0].id },
+                judge: { type: "agent", id: agentChoices[1].id },
+                proposer: { type: "agent", id: agentChoices[2].id },
+              });
             }}
           >
             一键填入三个不同 agent
           </Button>
         </div>
       ) : null}
-      {choices.length > 0 && choices.length < 3 ? (
+      {agentChoices.length > 0 && agentChoices.length < 3 ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
           <span>
-            当前只有 {choices.length} 个可用 agent。可以先复用同一身份把链路跑通，建议之后补齐到三名不同 agent。
+            当前只有 {agentChoices.length} 个可用 agent；也可以改用 squad，或先复用同一身份把链路跑通，建议之后补齐到三个不同角色。
           </span>
           <Link href="/agents" className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-amber-100">
             去创建 agent
@@ -1336,9 +1414,9 @@ function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; on
           </Link>
         </div>
       ) : null}
-      {choices.length === 0 ? (
+      {agentChoices.length === 0 && squadChoices.length === 0 ? (
         <Empty icon={<Bot className="h-5 w-5" />}>
-          还没有可用的 agent。先创建一个 agent 并绑定 runtime，再回来配置评测角色。
+          还没有可用的 agent 或 squad。先创建一个 agent（运行时可稍后配置），再回来配置评测角色。
           <Link href="/agents" className="mt-2 block text-accent hover:text-accent-dim">
             去创建 agent
           </Link>
@@ -1346,21 +1424,39 @@ function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; on
       ) : (
         <div className="grid gap-3">
           {EVAL_ROLES.map((role) => {
-            const value =
-              role.key === "executor" ? executorID : role.key === "judge" ? judgeID : proposerID;
-            const setValue =
-              role.key === "executor" ? setExecutorID : role.key === "judge" ? setJudgeID : setProposerID;
+            const choice = roles[role.key];
             return (
               <Field key={role.key} label={role.label} hint={role.hint}>
-                <select className={inputCls} value={value} onChange={(e) => setValue(e.target.value)}>
-                  <option value="">选择 agent…</option>
-                  {choices.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}
-                      {agent.model ? ` · ${agent.model}` : ""}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex gap-2">
+                  <select
+                    className={cn(inputCls, "w-28 shrink-0")}
+                    value={choice.type}
+                    onChange={(e) => setRole(role.key, { type: e.target.value as RoleChoice["type"], id: "" })}
+                  >
+                    <option value="agent">agent</option>
+                    <option value="squad">squad</option>
+                  </select>
+                  <select
+                    className={cn(inputCls, "min-w-0 flex-1")}
+                    value={choice.id}
+                    onChange={(e) => setRole(role.key, { id: e.target.value })}
+                  >
+                    <option value="">{choice.type === "agent" ? "选择 agent…" : "选择 squad…"}</option>
+                    {choice.type === "agent"
+                      ? agentChoices.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.name}
+                            {agent.runtime_id === "" ? "（待配置运行时）" : ""}
+                            {agent.model ? ` · ${agent.model}` : ""}
+                          </option>
+                        ))
+                      : squadChoices.map((squad) => (
+                          <option key={squad.id} value={squad.id}>
+                            {squad.name}
+                          </option>
+                        ))}
+                  </select>
+                </div>
               </Field>
             );
           })}
@@ -1368,11 +1464,11 @@ function EvalConfigDialog({ status, onClose }: { status?: EvalTrainingStatus; on
       )}
       {sameAgent ? (
         <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
-          当前只用了 {unique} 个不同 agent。可以保存，但判读与提案共享身份会削弱独立性。
+          当前只用了 {unique} 个不同身份。可以保存，但判读与提案共享身份会削弱独立性。
         </p>
       ) : unique === 3 ? (
         <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-          三个角色已使用不同 agent，判读与提案相互独立。
+          三个角色已使用不同身份，判读与提案相互独立。
         </p>
       ) : null}
       <ErrorNote error={save.error} />
@@ -1389,9 +1485,35 @@ function TrainingConfigCard({
   error: unknown;
   onOpenConfig: () => void;
 }) {
+  const agents = useAgents();
+  const squads = useSquads();
   const known = !!status;
   const ready = EVAL_ROLES.filter((r) => status?.[r.key]?.configured).length;
   const unique = sharedAgentCount(status);
+  const agentById = useMemo(() => new Map((agents.data ?? []).map((a) => [a.id, a])), [agents.data]);
+  const squadById = useMemo(() => new Map((squads.data ?? []).map((s: Squad) => [s.id, s])), [squads.data]);
+  const roles = EVAL_ROLES.map((role) => {
+    const r = status?.[role.key];
+    const type = r?.assignee_type === "squad" ? "squad" : "agent";
+    const id = r?.assignee_id ?? "";
+    const agent = type === "agent" ? agentById.get(id) : undefined;
+    const localName = type === "squad" ? squadById.get(id)?.name : agent?.name;
+    return { role, r, type, id, agent, name: r?.assignee_name || localName || "" };
+  });
+  const runtimePending = roles.some(
+    (x) => x.type === "agent" && x.r?.configured && x.agent?.runtime_id === "",
+  );
+  // 状态底部提示：用 if/else 表达分支，避免嵌套三元。
+  let footerNote: string;
+  if (ready < 3) {
+    footerNote = `还差 ${3 - ready} 个角色。点“快速配置”一次选好执行器、判读者与提案者；未配齐时执行类端点会返回 409。`;
+  } else if (runtimePending) {
+    footerNote = "三角色已配置，但所选 agent 还没有运行时；请先给它配置运行时，再跑评测。";
+  } else if (unique === 3) {
+    footerNote = "三角色已使用不同 agent / squad；执行、判读、提案彼此独立。";
+  } else {
+    footerNote = `三角色已就绪，但只用了 ${unique} 个不同身份。建议换成三个不同 agent / squad，避免自评偏置。`;
+  }
 
   return (
     <SectionCard
@@ -1409,8 +1531,7 @@ function TrainingConfigCard({
         }
       >
         <div className="grid gap-px bg-line sm:grid-cols-3">
-          {EVAL_ROLES.map((role) => {
-            const r = status?.[role.key];
+          {roles.map(({ role, r, type, id, agent, name }) => {
             const configured = !!r?.configured;
             return (
               <div key={role.key} className="bg-surface-1 p-4">
@@ -1419,9 +1540,15 @@ function TrainingConfigCard({
                   <Pill tone={configured ? "ok" : "warn"}>{configured ? "已配置" : "未配置"}</Pill>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-ink-3">{role.hint}</p>
-                <p className="mt-2 truncate text-xs font-medium text-ink-2" title={r?.assignee_name || r?.assignee_id}>
-                  {r?.assignee_name || (r?.assignee_id ? r.assignee_id.slice(0, 8) : "尚未选择 agent")}
-                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <Pill tone="neutral" mono>{type}</Pill>
+                  <span className="min-w-0 truncate text-xs font-medium text-ink-2" title={name || id}>
+                    {name || (id ? id.slice(0, 8) : "尚未选择 agent 或 squad")}
+                  </span>
+                </div>
+                {type === "agent" && agent?.runtime_id === "" ? (
+                  <p className="mt-1 text-[11px] text-amber-300">待配置运行时</p>
+                ) : null}
                 {configured ? (
                   <p className="mt-1 font-mono text-[10px] text-ink-3">
                     预算 ${r.budget_usd.toFixed(2)}
@@ -1437,11 +1564,7 @@ function TrainingConfigCard({
           })}
         </div>
         <p className="border-t border-line px-4 py-2.5 text-xs leading-relaxed text-ink-3">
-          {ready === 3 && unique === 3
-            ? "三角色已使用不同 agent；执行、判读、提案彼此独立。"
-            : ready === 3
-              ? `三角色已就绪，但只用了 ${unique} 个不同 agent。建议换成三个不同 agent，避免自评偏置。`
-              : `还差 ${3 - ready} 个角色。点“快速配置”一次选好执行器、判读者与提案者；未配齐时执行类端点会返回 409。`}
+          {footerNote}
         </p>
     </SectionCard>
   );

@@ -152,7 +152,7 @@ export const refreshRuntimeModels = (id: string) =>
 
 // ── Agent ──
 export const listAgents = () => api<Agent[]>("/agents");
-export const createAgent = (body: Omit<Agent, "id" | "created_at">) =>
+export const createAgent = (body: Omit<Agent, "id" | "created_at" | "builtin_role">) =>
   api<Agent>("/agents", { method: "POST", body: JSON.stringify(body) });
 export const updateAgent = (id: string, body: Record<string, unknown>) =>
   api<Agent>(`/agents/${id}`, { method: "PUT", body: JSON.stringify(body) });

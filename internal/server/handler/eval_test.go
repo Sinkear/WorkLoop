@@ -243,6 +243,9 @@ func TestSaveTrainingConfigAcceptsSquadIdentity(t *testing.T) {
 	if status["executor"]["assignee_type"] != service.AssigneeTypeSquad || status["executor"]["assignee_id"] != "sq-exec" {
 		t.Fatalf("executor identity = %+v, want squad/sq-exec", status["executor"])
 	}
+	if status["executor"]["assignee_name"] != "sq-exec" {
+		t.Fatalf("squad assignee_name = %+v, want sq-exec", status["executor"])
+	}
 	if status["judge"]["assignee_type"] != service.AssigneeTypeAgent {
 		t.Fatalf("omitted type must default to agent, got %+v", status["judge"])
 	}

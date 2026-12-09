@@ -32,9 +32,25 @@ const legacyStewardSystemPrompt = "你是一位严谨周到的管家。职责：
 // waits for this CLI to (re)appear rather than falling back to any other.
 const StewardSeedCLIName = "hwcloud"
 
+// The four global singleton agents seeded at daemon startup. builtin_role is
+// the stable identity (agent.name is user-editable and globally unique, so a
+// name collision must not steal a user's agent).
+const (
+	BuiltinRoleSteward  = "steward"
+	BuiltinRoleExecutor = "executor"
+	BuiltinRoleJudge    = "judge"
+	BuiltinRoleProposer = "proposer"
+)
+
 // stewardDescription is the human-facing one-liner shown in the web agent
 // list — what the steward does at a glance.
 const stewardDescription = "WorkLoop 平台管家：查平台状态、创建实体、派发任务并跟进"
+
+const (
+	executorDescription = "WorkLoop 内置执行器：在评测集所属小队名下真跑用例；运行时待配置"
+	judgeDescription    = "WorkLoop 内置判读者：只读任务、产物与评分点，逐点判定"
+	proposerDescription = "WorkLoop 内置提案者/用例作者：读失败用例与本轮方向，产出补丁与用例草稿"
+)
 
 // legacyStewardDescription is the old human-facing label. It is migrated to
 // stewardDescription only when the row still carries the untouched platform
@@ -51,6 +67,11 @@ type Agent struct {
 	// Type: standard (user-created, the default) | steward (system-internal
 	// parser agent for team-import / intake; auto-seeded at daemon startup).
 	Type string `json:"type"`
+	// BuiltinRole marks the four global singleton agents seeded at daemon
+	// startup: steward | executor | judge | proposer. Ordinary user agents
+	// keep "". The field is set only by the seed path; Create/Update preserve
+	// or clear it so the API cannot repurpose a builtin identity.
+	BuiltinRole string `json:"builtin_role"`
 	// Description is a human-facing one-liner shown in the web list — what
 	// this agent does in a glance. Distinct from SystemPrompt (the persona
 	// shipped to the model): description is for the operator browsing agents,
@@ -85,20 +106,33 @@ func (s *AgentService) Create(ctx context.Context, a Agent) (*Agent, error) {
 	if a.Name == "" {
 		return nil, NewFieldRequiredError("name")
 	}
-	if a.RuntimeID == "" {
-		return nil, NewFieldRequiredError("runtime_id")
-	}
-	// Verify runtime exists.
-	var rtID string
-	err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runtime WHERE id=?`, a.RuntimeID).Scan(&rtID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
+	// runtime_id is optional: '' means "not configured yet" and the agent is
+	// seeded/created but not dispatchable until a runtime is bound. Only a
+	// non-empty id is checked against the runtime table.
+	if a.RuntimeID != "" {
+		var rtID string
+		err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runtime WHERE id=?`, a.RuntimeID).Scan(&rtID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if a.Type == "" {
 		a.Type = "standard"
+	}
+	// Builtin identities are created by the seed; an API create cannot mint a
+	// second steward. When no steward exists yet (legacy/manual setup path),
+	// the request adopts the builtin identity so GetSteward stays a singleton.
+	a.BuiltinRole = ""
+	if a.Type == "steward" {
+		if _, err := s.GetSteward(ctx); err == nil {
+			return nil, NewValidationError("a steward agent already exists — edit it instead of creating another")
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		a.BuiltinRole = BuiltinRoleSteward
 	}
 	if a.Env == nil {
 		a.Env = map[string]string{}
@@ -117,10 +151,10 @@ func (s *AgentService) Create(ctx context.Context, a Agent) (*Agent, error) {
 	envJSON, _ := json.Marshal(a.Env)
 	mcpJSON, _ := json.Marshal(a.McpServers)
 	skillsJSON, _ := json.Marshal(a.Skills)
-	_, err = s.st.DB().ExecContext(ctx,
-		`INSERT INTO agent (id,name,type,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.ID, a.Name, a.Type, a.Description, a.RuntimeID, a.SystemPrompt, a.Model, string(envJSON), string(mcpJSON), skillsJSON, a.MaxConcurrent, a.CreatedAt)
+	_, err := s.st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.Name, a.Type, a.BuiltinRole, a.Description, a.RuntimeID, a.SystemPrompt, a.Model, string(envJSON), string(mcpJSON), skillsJSON, a.MaxConcurrent, a.CreatedAt)
 	if err != nil {
 		if ve := dupNameCodedError(err, CodeAgentNameExists, "agent", a.Name); ve != nil {
 			return nil, ve
@@ -142,11 +176,9 @@ func (s *AgentService) Update(ctx context.Context, id string, a Agent) (*Agent, 
 	if a.Name == "" {
 		return nil, NewFieldRequiredError("name")
 	}
-	if a.RuntimeID == "" {
-		return nil, NewFieldRequiredError("runtime_id")
-	}
-	var existingType string
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT type FROM agent WHERE id=?`, id).Scan(&existingType); err != nil {
+	var existingType, existingBuiltinRole string
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT type, builtin_role FROM agent WHERE id=?`, id).
+		Scan(&existingType, &existingBuiltinRole); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -155,13 +187,30 @@ func (s *AgentService) Update(ctx context.Context, id string, a Agent) (*Agent, 
 	if a.Type == "" {
 		a.Type = existingType
 	}
-	// Verify the target runtime exists (FK guard) — same as Create.
-	var rtID string
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runtime WHERE id=?`, a.RuntimeID).Scan(&rtID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
+	// The API cannot add or change a builtin identity; the UPDATE below does
+	// not write builtin_role, so the existing value survives. The type is also
+	// fixed for builtin rows: turning the executor into type=steward would
+	// break GetSteward's single-instance semantics.
+	a.BuiltinRole = existingBuiltinRole
+	if existingBuiltinRole != "" {
+		a.Type = existingType
+	} else if a.Type == "steward" && existingType != "steward" {
+		// Only the seeded singleton may carry type=steward. A normal agent
+		// cannot be promoted into the steward and create a second row that
+		// GetSteward's legacy fallback might pick. (A pre-builtin legacy
+		// steward keeps its type until the backfill tags it.)
+		return nil, NewValidationError("type cannot be changed to steward; edit the built-in steward instead")
+	}
+	// Empty runtime is allowed (the agent just stays undispatched). Only a
+	// non-empty target is verified against the runtime table.
+	if a.RuntimeID != "" {
+		var rtID string
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT id FROM runtime WHERE id=?`, a.RuntimeID).Scan(&rtID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("check runtime: %w", err)
 		}
-		return nil, fmt.Errorf("check runtime: %w", err)
 	}
 	if a.MaxConcurrent < 1 {
 		a.MaxConcurrent = 3
@@ -192,16 +241,16 @@ func (s *AgentService) UpsertByName(ctx context.Context, name, description, syst
 	if name = strings.TrimSpace(name); name == "" {
 		return nil, NewValidationError("agent name is required")
 	}
-	var existingID string
-	_ = s.st.DB().QueryRowContext(ctx, `SELECT id FROM agent WHERE name=?`, name).Scan(&existingID)
+	var existingID, existingBuiltinRole string
+	_ = s.st.DB().QueryRowContext(ctx, `SELECT id, builtin_role FROM agent WHERE name=?`, name).Scan(&existingID, &existingBuiltinRole)
 	if existingID != "" {
 		if skillIDs == nil {
 			skillIDs = []string{}
 		}
 		skillsJSON, _ := json.Marshal(skillIDs)
 		if _, err := s.st.DB().ExecContext(ctx,
-			`UPDATE agent SET description=?, system_prompt=?, skills=? WHERE id=?`,
-			description, systemPrompt, string(skillsJSON), existingID); err != nil {
+			`UPDATE agent SET description=?, system_prompt=?, skills=?, builtin_role=? WHERE id=?`,
+			description, systemPrompt, string(skillsJSON), existingBuiltinRole, existingID); err != nil {
 			return nil, fmt.Errorf("update agent %q: %w", name, err)
 		}
 		return s.Get(ctx, existingID)
@@ -216,13 +265,14 @@ func (s *AgentService) UpsertByName(ctx context.Context, name, description, syst
 		SystemPrompt:  systemPrompt,
 		Skills:        skillIDs,
 		MaxConcurrent: 1,
+		BuiltinRole:   "",
 	}
 	return s.Create(ctx, a)
 }
 
 func (s *AgentService) List(ctx context.Context) ([]Agent, error) {
 	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT id,name,type,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at
+		`SELECT id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at
 		 FROM agent ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -232,7 +282,7 @@ func (s *AgentService) List(ctx context.Context) ([]Agent, error) {
 	for rows.Next() {
 		var a Agent
 		var envJSON, mcpJSON, skillsJSON string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Type, &a.Description, &a.RuntimeID, &a.SystemPrompt, &a.Model, &envJSON, &mcpJSON, &skillsJSON, &a.MaxConcurrent, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Type, &a.BuiltinRole, &a.Description, &a.RuntimeID, &a.SystemPrompt, &a.Model, &envJSON, &mcpJSON, &skillsJSON, &a.MaxConcurrent, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(envJSON), &a.Env)
@@ -247,9 +297,9 @@ func (s *AgentService) Get(ctx context.Context, id string) (*Agent, error) {
 	var a Agent
 	var envJSON, mcpJSON, skillsJSON string
 	err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id,name,type,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at
+		`SELECT id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at
 		 FROM agent WHERE id=?`, id).
-		Scan(&a.ID, &a.Name, &a.Type, &a.Description, &a.RuntimeID, &a.SystemPrompt, &a.Model, &envJSON, &mcpJSON, &skillsJSON, &a.MaxConcurrent, &a.CreatedAt)
+		Scan(&a.ID, &a.Name, &a.Type, &a.BuiltinRole, &a.Description, &a.RuntimeID, &a.SystemPrompt, &a.Model, &envJSON, &mcpJSON, &skillsJSON, &a.MaxConcurrent, &a.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -268,6 +318,22 @@ func (s *AgentService) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Builtin roles are global singletons seeded at daemon startup. Deleting
+	// one leaves the eval pre-selection and steward gates broken until the
+	// next restart, so refuse up front (edit/rebind the row instead).
+	var builtinRole, name string
+	if err := tx.QueryRowContext(ctx, `SELECT builtin_role, name FROM agent WHERE id=?`, id).
+		Scan(&builtinRole, &name); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("load agent: %w", err)
+	}
+	if builtinRole != "" {
+		return NewCodedErrorDetail(CodeValidation,
+			fmt.Sprintf("agent %q is the built-in %s role and cannot be deleted; edit it instead", name, builtinRole),
+			map[string]any{"name": name, "builtin_role": builtinRole})
+	}
 	// Hard-reject guards: only LIVE work blocks the delete. Terminal goal /
 	// schedule / run history is not a reason to keep an agent around — the
 	// operator can delete the agent and the history stays queryable (goal
@@ -394,7 +460,7 @@ func (s *AgentService) Delete(ctx context.Context, id string) error {
 
 // AgentDeleteBlocker is one live-work reason an agent cannot be deleted.
 type AgentDeleteBlocker struct {
-	Kind    string `json:"kind"` // active_runs | active_goals
+	Kind    string `json:"kind"` // active_runs | active_goals | builtin_role
 	Count   int    `json:"count"`
 	Message string `json:"message"`
 }
@@ -405,6 +471,7 @@ type AgentDeleteBlocker struct {
 //   - active_runs: run rows in queued/running (blocking);
 //   - active_goals: goals assigned to the agent whose status is not terminal
 //     done/failed/cancelled (blocking);
+//   - builtin_role: the four global singletons cannot be deleted (blocking);
 //   - runs: all run rows that would be deleted (history included);
 //   - schedules/enabled_schedules: all assigned schedules (deleted with the
 //     agent) and how many are enabled;
@@ -444,8 +511,8 @@ func countInt(ctx context.Context, q rowCounter, query string, args ...any) (int
 // agent → ErrNotFound (handler maps to 404).
 func (s *AgentService) DeleteImpact(ctx context.Context, id string) (*AgentDeleteImpact, error) {
 	db := s.st.DB()
-	var name string
-	err := db.QueryRowContext(ctx, `SELECT name FROM agent WHERE id=?`, id).Scan(&name)
+	var name, builtinRole string
+	err := db.QueryRowContext(ctx, `SELECT name, builtin_role FROM agent WHERE id=?`, id).Scan(&name, &builtinRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -454,6 +521,14 @@ func (s *AgentService) DeleteImpact(ctx context.Context, id string) (*AgentDelet
 	}
 
 	imp := &AgentDeleteImpact{AgentID: id, Blockers: []AgentDeleteBlocker{}}
+	if builtinRole != "" {
+		imp.Blockers = append(imp.Blockers, AgentDeleteBlocker{
+			Kind:  "builtin_role",
+			Count: 1,
+			Message: fmt.Sprintf("agent %q is the built-in %s role and cannot be deleted; edit it instead",
+				name, builtinRole),
+		})
+	}
 	if imp.ActiveRuns, err = countInt(ctx, db,
 		`SELECT COUNT(*) FROM run WHERE agent_id=? AND status IN ('queued','running')`, id); err != nil {
 		return nil, fmt.Errorf("count active runs: %w", err)
@@ -503,14 +578,20 @@ func (s *AgentService) DeleteImpact(ctx context.Context, id string) (*AgentDelet
 	return imp, nil
 }
 
-// GetSteward returns the system-internal steward agent (type=steward), used by
-// the team-import flow to run the exploration processor task. Returns
-// ErrNotFound if no steward agent exists (the daemon seed has not run or no
-// active runtime was available at startup).
+// GetSteward returns the system-internal steward agent. builtin_role is the
+// stable identity (a user agent cannot mint it: Create adopts the singleton or
+// rejects a second one), while type='steward' is kept as a fallback for rows
+// created before builtin_role existed. Returns ErrNotFound if no steward agent
+// exists (the daemon seed has not run).
 func (s *AgentService) GetSteward(ctx context.Context) (*Agent, error) {
+	if a, err := s.getByBuiltinRole(ctx, BuiltinRoleSteward); err == nil {
+		return a, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	var id string
 	if err := s.st.DB().QueryRowContext(ctx,
-		`SELECT id FROM agent WHERE type='steward' LIMIT 1`).Scan(&id); err != nil {
+		`SELECT id FROM agent WHERE type='steward' ORDER BY created_at, id LIMIT 1`).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -533,6 +614,22 @@ func (s *AgentService) EnsureStewardRuntime(ctx context.Context) error {
 	st, err := s.GetSteward(ctx)
 	if err != nil {
 		return err
+	}
+	// A steward seeded before any runtime existed carries ''. Try to fill it
+	// when a usable hwcloud runtime appears; otherwise stay quiet — this is a
+	// normal "not configured yet" state, not a dead runtime.
+	if st.RuntimeID == "" {
+		activeID, err := s.firstHwcloudRuntimeID(ctx)
+		if err != nil {
+			if errors.Is(err, ErrValidation) {
+				return nil
+			}
+			return err
+		}
+		if _, err := s.st.DB().ExecContext(ctx, `UPDATE agent SET runtime_id=? WHERE id=?`, activeID, st.ID); err != nil {
+			return fmt.Errorf("bind steward runtime: %w", err)
+		}
+		return nil
 	}
 	var rtStatus, machineStatus string
 	if err := s.st.DB().QueryRowContext(ctx,
@@ -618,36 +715,71 @@ func (s *AgentService) ListActiveRuntimeIDs(ctx context.Context) ([]string, erro
 	return ids, rows.Err()
 }
 
-// SeedSteward inserts the system-internal steward agent if none exists. Called
-// at daemon startup. The steward is bound to the first active hwcloud runtime;
-// if no hwcloud runtime is active, the seed is skipped (ImportTeam will report
-// the error when the user tries to import). If the steward already exists but
-// its runtime is no longer usable, EnsureStewardRuntime reassigns or waits.
-// Either way the platform's built-in skills are (re)attached — an existing
-// steward seeded before they existed gains them on this boot.
-func (s *AgentService) SeedSteward(ctx context.Context) error {
-	a, err := s.GetSteward(ctx)
-	if err == nil {
-		// Migrate the platform default prompt even when the runtime is
-		// temporarily unavailable: the prompt is a DB concern, and leaving the
-		// old copy in place would duplicate the new persona prefix in chat.
-		if err := s.clearDefaultStewardDBPrompt(ctx, a.ID); err != nil {
+// builtinAgentSpec describes one global singleton agent seeded by the daemon.
+// system_prompt stays empty: the platform prompt is prepended at execution
+// time, and these are platform copy the user may later edit.
+type builtinAgentSpec struct {
+	Role        string
+	Name        string
+	Type        string
+	Description string
+}
+
+// builtinAgentSpecs is the fixed order the four global agents are seeded in.
+var builtinAgentSpecs = []builtinAgentSpec{
+	{BuiltinRoleSteward, "AI SHELL", "steward", stewardDescription},
+	{BuiltinRoleExecutor, "执行器", "standard", executorDescription},
+	{BuiltinRoleJudge, "判读者", "standard", judgeDescription},
+	{BuiltinRoleProposer, "提案者", "standard", proposerDescription},
+}
+
+// SeedBuiltinAgents creates/repairs the four global singleton agents: steward,
+// executor, judge and proposer. They are created even when no runtime exists
+// (an empty runtime_id means "not configured yet"), so the eval UI can
+// pre-select them; the user binds a runtime later. Idempotent: an existing
+// builtin role is matched by builtin_role and its user-edited name/system_prompt
+// are never overwritten — only an empty description and runtime are filled.
+func (s *AgentService) SeedBuiltinAgents(ctx context.Context) error {
+	runtimeID, err := s.firstHwcloudRuntimeID(ctx)
+	if err != nil {
+		if !errors.Is(err, ErrValidation) {
 			return err
 		}
-		if err := s.EnsureStewardRuntime(ctx); err != nil {
-			return err
-		}
-		return s.ensureStewardBuiltinSkills(ctx, a.ID)
+		runtimeID = ""
 	}
-	if !errors.Is(err, ErrNotFound) {
+	// A steward row seeded before builtin_role existed is matched by type for
+	// one boot, then carries builtin_role='steward' from here on.
+	if err := s.backfillLegacyStewardRole(ctx); err != nil {
+		return err
+	}
+	for _, spec := range builtinAgentSpecs {
+		if err := s.seedBuiltinAgent(ctx, spec, runtimeID); err != nil {
+			return fmt.Errorf("seed builtin %s agent: %w", spec.Role, err)
+		}
+	}
+	return nil
+}
+
+// SeedSteward inserts the system-internal steward if none exists. Kept as the
+// steward-only entry point (startup uses SeedBuiltinAgents for all four). With
+// no usable hwcloud runtime, the steward is still created with an empty
+// runtime_id and binds later; ImportTeam reports the missing runtime then.
+func (s *AgentService) SeedSteward(ctx context.Context) error {
+	if err := s.backfillLegacyStewardRole(ctx); err != nil {
+		return err
+	}
+	if _, err := s.GetSteward(ctx); err == nil {
+		return s.seedBuiltinAgent(ctx, builtinAgentSpecs[0], "")
+	} else if !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	activeID, err := s.firstHwcloudRuntimeID(ctx)
 	if err != nil {
 		if errors.Is(err, ErrValidation) {
-			return nil
+			activeID = ""
+		} else {
+			return err
 		}
-		return err
 	}
 	if err := s.insertSteward(ctx, activeID); err != nil {
 		return fmt.Errorf("seed steward agent: %w", err)
@@ -664,6 +796,9 @@ func (s *AgentService) SeedSteward(ctx context.Context) error {
 // named runtime doesn't exist or isn't active (seed path), or no active
 // runtime is available (self-heal path).
 func (s *AgentService) SeedStewardForRuntime(ctx context.Context, runtimeName string) error {
+	if err := s.backfillLegacyStewardRole(ctx); err != nil {
+		return err
+	}
 	a, err := s.GetSteward(ctx)
 	if err == nil {
 		if err := s.clearDefaultStewardDBPrompt(ctx, a.ID); err != nil {
@@ -692,6 +827,133 @@ func (s *AgentService) SeedStewardForRuntime(ctx context.Context, runtimeName st
 	return nil
 }
 
+// backfillLegacyStewardRole tags the oldest type='steward' row when it predates
+// builtin_role. Only one row is tagged: the partial unique index allows a single
+// builtin_role='steward' row.
+func (s *AgentService) backfillLegacyStewardRole(ctx context.Context) error {
+	var n int
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM agent WHERE builtin_role=?`, BuiltinRoleSteward).Scan(&n); err != nil {
+		return fmt.Errorf("count builtin stewards: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.st.DB().ExecContext(ctx,
+		`UPDATE agent SET builtin_role=?
+		  WHERE id=(SELECT id FROM agent WHERE type='steward' AND builtin_role=''
+		              ORDER BY created_at, id LIMIT 1)`, BuiltinRoleSteward); err != nil {
+		return fmt.Errorf("backfill steward builtin role: %w", err)
+	}
+	return nil
+}
+
+// getByBuiltinRole loads a builtin agent by its stable role marker.
+func (s *AgentService) getByBuiltinRole(ctx context.Context, role string) (*Agent, error) {
+	var id string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT id FROM agent WHERE builtin_role=?`, role).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+// seedBuiltinAgent inserts one builtin agent or reconciles the existing row.
+func (s *AgentService) seedBuiltinAgent(ctx context.Context, spec builtinAgentSpec, runtimeID string) error {
+	existing, err := s.getByBuiltinRole(ctx, spec.Role)
+	if err == nil {
+		return s.reconcileBuiltinAgent(ctx, existing, spec, runtimeID)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	// agent.name is globally UNIQUE. A same-named user agent wins: keep it
+	// untouched and record the builtin role under a suffixed name instead.
+	name, err := s.freeAgentName(ctx, spec.Name)
+	if err != nil {
+		return err
+	}
+	skills := []string{}
+	if spec.Role == BuiltinRoleSteward {
+		skills = stewardBuiltinSkillIDs()
+	}
+	skillsJSON, _ := json.Marshal(skills)
+	id := newID()
+	if _, err := s.st.DB().ExecContext(ctx,
+		`INSERT INTO agent (id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, name, spec.Type, spec.Role, spec.Description, runtimeID, "", "", "{}", "[]", string(skillsJSON), 3, now()); err != nil {
+		return err
+	}
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("reload seeded %s agent: %w", spec.Role, err)
+	}
+	s.bus.Publish(ctx, events.Event{Topic: "agent:created", Payload: *a})
+	return nil
+}
+
+// reconcileBuiltinAgent repairs the fields the platform owns on an existing
+// builtin agent. It never touches name or system_prompt (user-editable), and
+// fills description/runtime only when they are still empty.
+func (s *AgentService) reconcileBuiltinAgent(ctx context.Context, a *Agent, spec builtinAgentSpec, runtimeID string) error {
+	if spec.Role == BuiltinRoleSteward {
+		// The platform persona lives in the chat prefix, so migrate an old
+		// default DB prompt and (re)attach builtin skills on every boot. This
+		// is also where a steward created before any runtime existed gets its
+		// runtime filled once one appears.
+		if err := s.clearDefaultStewardDBPrompt(ctx, a.ID); err != nil {
+			return err
+		}
+		if err := s.EnsureStewardRuntime(ctx); err != nil {
+			return err
+		}
+		if err := s.ensureStewardBuiltinSkills(ctx, a.ID); err != nil {
+			return err
+		}
+	}
+	if a.Description == "" {
+		if _, err := s.st.DB().ExecContext(ctx,
+			`UPDATE agent SET description=? WHERE id=?`, spec.Description, a.ID); err != nil {
+			return fmt.Errorf("fill %s description: %w", spec.Role, err)
+		}
+	}
+	if a.RuntimeID == "" && runtimeID != "" {
+		if _, err := s.st.DB().ExecContext(ctx,
+			`UPDATE agent SET runtime_id=? WHERE id=?`, runtimeID, a.ID); err != nil {
+			return fmt.Errorf("bind %s runtime: %w", spec.Role, err)
+		}
+	}
+	return nil
+}
+
+// freeAgentName returns preferred when free, otherwise the first free
+// "（内置）"/"（内置 N）" suffixed variant.
+func (s *AgentService) freeAgentName(ctx context.Context, preferred string) (string, error) {
+	candidate := preferred
+	for n := 0; n < 100; n++ {
+		var id string
+		err := s.st.DB().QueryRowContext(ctx,
+			`SELECT id FROM agent WHERE name=?`, candidate).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("check agent name %q: %w", candidate, err)
+		}
+		if n == 0 {
+			candidate = preferred + "（内置）"
+		} else {
+			candidate = fmt.Sprintf("%s（内置 %d）", preferred, n+1)
+		}
+	}
+	return "", fmt.Errorf("no free agent name for %q", preferred)
+}
+
 // insertSteward inserts the system-internal steward agent bound to the given
 // runtime. Shared by SeedSteward (first active runtime) and SeedStewardForRuntime
 // (named runtime). Publishes agent:created so the daemon builds the steward's
@@ -701,12 +963,19 @@ func (s *AgentService) SeedStewardForRuntime(ctx context.Context, runtimeName st
 // steward's runs queue forever (dispatchOnce only claims for agents with a
 // worker in d.workers).
 func (s *AgentService) insertSteward(ctx context.Context, runtimeID string) error {
+	// A user agent may already own the platform name; the steward keeps its
+	// builtin_role identity under a suffixed display name instead of failing
+	// the seed on the global name unique constraint.
+	name, err := s.freeAgentName(ctx, "AI SHELL")
+	if err != nil {
+		return err
+	}
 	id := newID()
 	skillsJSON, _ := json.Marshal(stewardBuiltinSkillIDs())
 	if _, err := s.st.DB().ExecContext(ctx,
-		`INSERT INTO agent (id,name,type,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, "AI SHELL", "steward", stewardDescription, runtimeID, "", "", "{}", "[]", string(skillsJSON), 3, now()); err != nil {
+		`INSERT INTO agent (id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, name, "steward", BuiltinRoleSteward, stewardDescription, runtimeID, "", "", "{}", "[]", string(skillsJSON), 3, now()); err != nil {
 		return err
 	}
 	a, err := s.Get(ctx, id)

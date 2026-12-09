@@ -327,7 +327,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 	if !loaded || training == nil {
 		out["executor"] = map[string]any{"configured": false, "reason": "training config is not loaded"}
 	} else {
-		name := h.agentName(ctx, training.AssigneeID)
+		name := h.roleName(ctx, training.AssigneeType, training.AssigneeID)
 		out["executor"] = map[string]any{
 			"configured":    training.Configured(),
 			"reason":        training.MissingReason(),
@@ -344,7 +344,7 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"configured": judge.Configured(), "reason": judge.MissingReason(),
 			"budget_usd": judge.BudgetUSD, "timeout_seconds": judge.Timeout.Seconds(),
 			"assignee_type": judge.AssigneeType, "assignee_id": judge.AssigneeID,
-			"assignee_name": h.agentName(ctx, judge.AssigneeID),
+			"assignee_name": h.roleName(ctx, judge.AssigneeType, judge.AssigneeID),
 		}
 	}
 	if !loaded || proposer == nil {
@@ -354,10 +354,30 @@ func (h *Handlers) evalTrainingStatus(ctx context.Context) map[string]any {
 			"configured": proposer.Configured(), "reason": proposer.MissingReason(),
 			"budget_usd": proposer.BudgetUSD, "timeout_seconds": proposer.Timeout.Seconds(),
 			"assignee_type": proposer.AssigneeType, "assignee_id": proposer.AssigneeID,
-			"assignee_name": h.agentName(ctx, proposer.AssigneeID),
+			"assignee_name": h.roleName(ctx, proposer.AssigneeType, proposer.AssigneeID),
 		}
 	}
 	return out
+}
+
+// roleName resolves an eval role's display name. The id is an agent or squad
+// depending on assignee_type (the legacy default is agent). A missing target
+// resolves to "" so the status endpoint still renders the id.
+func (h *Handlers) roleName(ctx context.Context, assigneeType, id string) string {
+	if id == "" {
+		return ""
+	}
+	if strings.TrimSpace(assigneeType) == service.AssigneeTypeSquad {
+		if h.Squad == nil {
+			return ""
+		}
+		sq, err := h.Squad.Get(ctx, id)
+		if err != nil {
+			return ""
+		}
+		return sq.Name
+	}
+	return h.agentName(ctx, id)
 }
 
 func (h *Handlers) agentName(ctx context.Context, id string) string {

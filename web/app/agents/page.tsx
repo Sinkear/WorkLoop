@@ -20,6 +20,7 @@ import {
 import { Pin, PinOff, Pencil, Trash2, MessageSquare, Bot, Sparkles, Search } from "lucide-react";
 import { cn, relTime } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
+import { builtinRoleLabel, isSteward } from "@/lib/builtin-roles";
 
 type AgentScope = "all" | "pinned";
 
@@ -45,7 +46,8 @@ export default function AgentsPage() {
   }, []);
 
   const pinnedSet = new Set(pinnedIds ?? []);
-  const runtimeName = (id: string) => runtimes?.find((r) => r.id === id)?.name ?? id;
+  const runtimeName = (id: string) =>
+    id === "" ? "待配置运行时" : (runtimes?.find((r) => r.id === id)?.name ?? id);
   const pinnedAgents = (agents ?? []).filter((a) => pinnedSet.has(a.id));
 
   const q = query.trim().toLowerCase();
@@ -58,8 +60,8 @@ export default function AgentsPage() {
   });
 
   const total = agents?.length ?? 0;
-  const stewardCount = (agents ?? []).filter((a) => a.type === "steward").length;
-  const usedRuntimes = new Set((agents ?? []).map((a) => a.runtime_id)).size;
+  const stewardCount = (agents ?? []).filter(isSteward).length;
+  const usedRuntimes = new Set((agents ?? []).map((a) => a.runtime_id).filter(Boolean)).size;
 
   const togglePin = (a: Agent) => {
     const next = !pinnedSet.has(a.id);
@@ -197,7 +199,8 @@ export default function AgentsPage() {
             <ul className="divide-y divide-line">
               {visibleAgents.map((a: Agent) => {
                 const pinned = pinnedSet.has(a.id);
-                const isSteward = a.type === "steward";
+                const stewardRow = isSteward(a);
+                const roleLabel = builtinRoleLabel(a);
                 return (
                   <li key={a.id} className="group px-4 py-3 transition-colors hover:bg-surface-2/40">
                     <div className="flex items-start gap-3">
@@ -209,7 +212,7 @@ export default function AgentsPage() {
                             : "border-line bg-surface-2 text-ink-3"
                         )}
                       >
-                        {isSteward ? <Sparkles className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
+                        {stewardRow ? <Sparkles className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
                       </span>
 
                       <div className="min-w-0 flex-1">
@@ -224,9 +227,9 @@ export default function AgentsPage() {
                           <span className="font-mono text-[11px] text-ink-3" title={a.id}>
                             {a.id.slice(0, 8)}
                           </span>
-                          {isSteward && (
+                          {roleLabel && (
                             <span className="inline-flex items-center rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                              管家
+                              {roleLabel}
                             </span>
                           )}
                           {pinned && (
@@ -240,7 +243,12 @@ export default function AgentsPage() {
                           {a.description || "未填写描述"}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
-                          <span title={a.runtime_id}>运行时 · {runtimeName(a.runtime_id)}</span>
+                          <span
+                            title={a.runtime_id}
+                            className={cn(!a.runtime_id && "text-amber-300")}
+                          >
+                            运行时 · {runtimeName(a.runtime_id)}
+                          </span>
                           <span className="font-mono">model · {a.model || "默认"}</span>
                           <span className="font-mono">并发 · {a.max_concurrent}</span>
                           <span title={new Date(a.created_at).toLocaleString()}>

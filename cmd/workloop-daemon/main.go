@@ -137,12 +137,12 @@ func main() {
 		logging.Warnf("seed builtin skills: %v", err)
 	}
 
-	// Seed the system-internal steward agent (type=steward) — used by team-import
-	// to run the exploration processor task. Binds to the first active runtime;
-	// skipped if no runtime is active yet (ImportTeam reports the error then).
-	// Runs after the builtin skill seed so the steward can reference it.
-	if err := agentSvc.SeedSteward(context.Background()); err != nil {
-		logging.Warnf("seed steward agent: %v", err)
+	// Seed the four global builtin agents (steward/executor/judge/proposer).
+	// They are created even when no runtime is active yet (runtime_id=''), so
+	// the eval UI can pre-select them; a runtime is bound later. Runs after the
+	// builtin skill seed so the steward can reference it.
+	if err := agentSvc.SeedBuiltinAgents(context.Background()); err != nil {
+		logging.Warnf("seed builtin agents: %v", err)
 	}
 	rsiSvc := service.NewRSIService(st, bus)
 	goalSvc.SetRSI(rsiSvc)

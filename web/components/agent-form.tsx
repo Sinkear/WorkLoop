@@ -9,6 +9,7 @@ import {
   useSkills,
 } from "@/lib/queries";
 import type { Agent, McpServer } from "@/lib/types";
+import { BUILTIN_ROLE_LABEL } from "@/lib/builtin-roles";
 import { Button, Dialog, Field, inputCls } from "@/components/ui";
 
 // 模型下拉的来源是「所选运行时探测上报的模型」（GET /runtimes/{id}/models），
@@ -64,6 +65,9 @@ export function AgentForm({ agent, onClose, onCreated, embedded }: { agent?: Age
   const { data: runtimes } = useRuntimes();
   const [name, setName] = useState(agent?.name ?? "");
   const [type, setType] = useState(agent?.type ?? "standard");
+  const builtinRole = agent?.builtin_role ?? "";
+  const builtinRoleLabel = BUILTIN_ROLE_LABEL[builtinRole] ?? "";
+  const typeLocked = Boolean(agent) && builtinRole !== "";
   const [description, setDescription] = useState(agent?.description ?? "");
   const [runtimeId, setRuntimeId] = useState(agent?.runtime_id ?? "");
   // 钩子必须无条件在顶层调用；id 为空时内部 enabled=false，不会发请求。
@@ -103,7 +107,7 @@ export function AgentForm({ agent, onClose, onCreated, embedded }: { agent?: Age
   }
   const modelLoading = Boolean(runtimeId) && modelsLoading;
   const modelHint = !runtimeId
-    ? "先选择运行时；模型选项来自所选运行时的探测上报"
+    ? "未绑定运行时，模型不可选；绑定运行时后再回来选择"
     : modelLoading && detectedModels.length === 0
       ? "正在读取运行时探测到的模型…"
       : detectedModels.length === 0
@@ -154,15 +158,28 @@ export function AgentForm({ agent, onClose, onCreated, embedded }: { agent?: Age
       }
     >
       <form id="agent-form" onSubmit={handleSubmit} className="space-y-4">
+        {builtinRole ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent">
+            <span className="font-medium">内置角色：{builtinRoleLabel || builtinRole}</span>
+            <span className="text-ink-3">类型不可更改；名称、描述、提示词与运行时仍可编辑。</span>
+          </div>
+        ) : null}
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="名称">
             <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} required />
           </Field>
-          <Field label="类型" hint="标准=普通 agent；管家=系统级 agent（team 导入 / 自然语言指令）">
-            <select value={type} onChange={(e) => setType(e.target.value)} className={inputCls}>
-              <option value="standard">标准</option>
-              <option value="steward">管家</option>
-            </select>
+          <Field label="类型" hint={typeLocked ? "内置角色类型固定，不可切换；名称、描述、提示词与运行时仍可编辑。" : "标准=普通 agent；管家=系统级 agent（team 导入 / 自然语言指令）"}>
+            {typeLocked ? (
+              <div className={`${inputCls} flex items-center gap-2 text-ink-3`}>
+                <span className="text-ink">{builtinRoleLabel || "内置角色"}</span>
+                <span className="text-xs">内置角色类型只读</span>
+              </div>
+            ) : (
+              <select value={type} onChange={(e) => setType(e.target.value)} className={inputCls}>
+                <option value="standard">标准</option>
+                <option value="steward">管家</option>
+              </select>
+            )}
           </Field>
         </div>
 
@@ -171,9 +188,9 @@ export function AgentForm({ agent, onClose, onCreated, embedded }: { agent?: Age
         </Field>
 
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Runtime">
-            <select value={runtimeId} onChange={(e) => setRuntimeId(e.target.value)} className={inputCls} required>
-              <option value="">选择…</option>
+          <Field label="Runtime" hint="未绑定运行时的 agent 不会被派发；可以先保存，之后再回来配置。">
+            <select value={runtimeId} onChange={(e) => setRuntimeId(e.target.value)} className={inputCls}>
+              <option value="">稍后配置（不绑定运行时）</option>
               {runtimes?.map((rt) => (
                 <option key={rt.id} value={rt.id}>{rt.name}</option>
               ))}

@@ -438,7 +438,9 @@ func fieldName(kind, key string) string {
 // intakeAgent resolves the steward agent — the system-internal parser that
 // serves both the Feishu IM path and the Web assistant path. A missing
 // steward means the daemon hasn't seeded one (no active runtime at startup);
-// the error surfaces the setup hint.
+// the error surfaces the setup hint. An unbound runtime is rejected here too:
+// the claim gate inner-joins runtime, so a run queued on a blank runtime_id
+// would never be claimed and the caller would wait forever.
 func (s *IntakeService) intakeAgent(ctx context.Context) (string, error) {
 	if s.agentSvc == nil {
 		return "", errors.New("intake: agent service not wired")
@@ -446,6 +448,9 @@ func (s *IntakeService) intakeAgent(ctx context.Context) (string, error) {
 	agent, err := s.agentSvc.GetSteward(ctx)
 	if err != nil {
 		return "", errors.New("steward agent does not exist — connect a machine and restart the daemon")
+	}
+	if agent.RuntimeID == "" {
+		return "", errors.New("steward agent has no runtime configured — bind a runtime to it in the Agents page first")
 	}
 	return agent.ID, nil
 }

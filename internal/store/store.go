@@ -85,6 +85,16 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
 
+	// agent.runtime_id used to be a NOT NULL FK to runtime(id). Built-in
+	// agents are seeded before any runtime exists, so the runtime became
+	// optional ('' = not configured yet) and the four global roles gained a
+	// builtin_role marker. The old table cannot be altered in place (SQLite
+	// cannot drop a column constraint), so rebuild it once on legacy DBs.
+	if err := migrateAgentRuntimeOptional(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate agent runtime optional: %w", err)
+	}
+
 	// blueprints gained an owning squad in Phase B. The old table has an
 	// inline UNIQUE(name), which SQLite cannot drop with ALTER TABLE; rebuild
 	// it before the generic ADD COLUMN loop (the loop also cannot express a
@@ -594,6 +604,79 @@ func backfillEvalSuiteSquads(db *sql.DB) error {
 		   SET squad_id = COALESCE((SELECT b.squad_id FROM blueprint b WHERE b.id = eval_suite.blueprint_id), '')
 		 WHERE squad_id = ''`)
 	return err
+}
+
+// migrateAgentRuntimeOptional rebuilds the agent table once, adding
+// builtin_role and making runtime_id optional (an empty string means "not
+// configured yet"; the old NOT NULL REFERENCES runtime(id) rejected it).
+// Foreign keys are disabled on the dedicated connection (PRAGMA is
+// per-connection), and the child tables (run/squad/agent_pin) keep referencing
+// agent(id) after the rename. The partial unique index lives here rather than
+// in schema.sql: an old DB has no builtin_role column until the rebuild, so
+// schema.sql's CREATE INDEX would fail before this runs.
+func migrateAgentRuntimeOptional(db *sql.DB) error {
+	ctx := context.Background()
+	var hasCol int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('agent') WHERE name='builtin_role'`).Scan(&hasCol); err != nil {
+		return fmt.Errorf("inspect agent columns: %w", err)
+	}
+	if hasCol == 0 {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+			return fmt.Errorf("disable foreign keys: %w", err)
+		}
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		stmts := []string{
+			`CREATE TABLE agent_new (
+				id              TEXT PRIMARY KEY,
+				name            TEXT NOT NULL UNIQUE,
+				type            TEXT NOT NULL DEFAULT 'standard',
+				builtin_role    TEXT NOT NULL DEFAULT '',
+				description     TEXT NOT NULL DEFAULT '',
+				runtime_id      TEXT NOT NULL DEFAULT '',
+				system_prompt   TEXT NOT NULL DEFAULT '',
+				model           TEXT NOT NULL DEFAULT '',
+				env             TEXT NOT NULL DEFAULT '{}',
+				mcp_servers     TEXT NOT NULL DEFAULT '[]',
+				skills          TEXT NOT NULL DEFAULT '[]',
+				max_concurrent  INTEGER NOT NULL DEFAULT 1,
+				created_at      TEXT NOT NULL
+			)`,
+			`INSERT INTO agent_new
+				(id,name,type,builtin_role,description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at)
+			 SELECT id,name,type,'',description,runtime_id,system_prompt,model,env,mcp_servers,skills,max_concurrent,created_at
+			   FROM agent`,
+			`DROP TABLE agent`,
+			`ALTER TABLE agent_new RENAME TO agent`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_builtin_role ON agent(builtin_role) WHERE builtin_role != ''`,
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("rebuild agent: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+			return fmt.Errorf("restore foreign keys: %w", err)
+		}
+		return nil
+	}
+	if _, err := db.ExecContext(ctx,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_builtin_role ON agent(builtin_role) WHERE builtin_role != ''`); err != nil {
+		return fmt.Errorf("create builtin role index: %w", err)
+	}
+	return nil
 }
 
 // migrateBlueprintOwnership rebuilds the blueprint table once, adding
