@@ -99,7 +99,7 @@ cd web && npm install && npm run dev        # 终端 2：Web :47814
 - `workloop connect` 是**执行面**：拉取 run、spawn agent CLI、托管聊天。daemon 从不自己 spawn agent；请在有 agent CLI 的机器上保持 `connect` 运行。
 - 事故取证：导出 `$WORKLOOP_HOME/daemon.log` 和 `$WORKLOOP_HOME/cli.log`；同一个 state 文件一次只能由一个 `workloop connect` 持有（第二个会被拒绝；第二个身份请使用独立的 `WORKLOOP_HOME`）。
 - 机器级预算显式配置：`--max-runs`/`--max-spawns` 限制全机并发 run 与 ACP 握手，`--max-chats` 在 run 池之外预留聊天容量，`--cgroup-dir` 配合 `--memory-max-mb`/`--cpu-max-percent` 把所有子进程放进同一个已委派的 cgroup v2。
-- Web 是独立的 Next.js 应用。生产构建用 `npm run build && npm start`；`./package.sh` 会打出带 `start-all.sh` 的 tarball，一条命令同时拉起 daemon 和 Web。
+- Web 是独立的 Next.js 应用。生产构建用 `npm run build && npm start`；`./package.sh` 会打出带 `start-all.sh` 的 tarball，一条命令同时拉起 daemon、Web 和本机 connect（执行面；已有 systemd 常驻时用 `WORKLOOP_NO_CONNECT=1` 跳过）。
 - 首次打开 Web 会引导你登记一个域（仓库 URL 或 `scratch`）和一个 agent。`connect` 探测到本机 CLI 后，对应的 runtime 才会出现。
 
 ### 第一个任务

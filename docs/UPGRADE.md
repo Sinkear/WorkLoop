@@ -129,6 +129,12 @@ DATA=/var/lib/workloop
 export WORKLOOP_HOME=$DATA
 ```
 
+`start-all.sh` 会同时拉起 daemon、本机 connect（执行面）和前端。若用 systemd 直接
+`ExecStart=/opt/workloop/start-all.sh`，保持默认的 `KillMode=control-group`：否则 stop 只杀脚本本身，
+会留下一个孤儿 connect 占着 state 锁，下次启动的 connect 就会争锁退出（Web 看起来仍在线，容易误判）。
+connect 只认继承来的 `PATH`（外加常见安装目录），systemd 里要显式 `Environment=PATH=...`，
+否则探测不到 claude/codex 之类的 CLI，升级后又会「运行时不见了」。
+
 步骤：
 
 ```bash
@@ -137,6 +143,8 @@ sudo tar -xzf workloop-v0.0.1-beta.2-linux-amd64.tar.gz -C /opt
 sudo mv /opt/workloop-v0.0.1-beta.2-linux-amd64 /opt/workloop-next
 
 # 1. 停服务（systemd 或 start-all.sh 的进程）
+#    start-all.sh 同时托管 daemon 和本机 connect（执行面），一并停掉；
+#    若 connect 另有独立 unit，那个 unit 也要 stop。
 sudo systemctl stop workloop        # 如果有 unit
 # 或：kill $(cat /run/workloop.pid)
 

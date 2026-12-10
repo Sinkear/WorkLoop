@@ -13,7 +13,7 @@
 #   web/server.js          前端自包含服务（:47814，无需 node_modules / 源码）
 #   web/.next/static       前端静态资源
 #   web/public             前端公共资源
-#   start-all.sh           一键启动 daemon + 前端
+#   start-all.sh           一键启动 daemon + 前端 + 本机 connect（执行面）
 #   README.deploy.md       部署说明
 #   docs/                  路径 / 升级 / 模板文档
 #
@@ -79,9 +79,14 @@ for arch in $ARCHS; do
 
   cat > "$REL/start-all.sh" <<'EOF'
 #!/bin/sh
-# 一键启动：daemon(:${DAEMON_PORT:-47813}) + 前端(:${WEB_PORT:-47814})。
-#   ./start-all.sh            前台运行（两个进程）
+# 一键启动：daemon(:${DAEMON_PORT:-47813}) + 本机 connect（执行面）+ 前端(:${WEB_PORT:-47814})。
+#   ./start-all.sh            前台运行（Ctrl+C 一起停）
 #   WEB_PORT=47814 HOST=0.0.0.0 ./start-all.sh
+#   WORKLOOP_NO_CONNECT=1 ./start-all.sh   # 不拉本机 connect（已有 systemd 常驻时用）
+#
+# 为什么默认带 connect：daemon 是纯 hub，从不探测本机、也不 spawn agent；
+# 运行时行全部来自 connect 的 probe 上报。缺了它，Web 上这台机器的所有运行时
+# 都会显示"机器离线"——看着像运行时丢了，其实只是心跳没接上。
 #
 # 数据目录（agents / squads / goals / skills / runs）默认在
 # $WORKLOOP_HOME（缺省 ~/.workloop），可用 WORKLOOP_HOME 或 WORKLOOP_DB
@@ -105,7 +110,17 @@ echo "workloop: home=$WORKLOOP_HOME db=$DB"
 
 ./bin/workloop-daemon -addr "127.0.0.1:$DAEMON_PORT" -db "$DB" &
 DAEMON_PID=$!
-trap 'kill $DAEMON_PID 2>/dev/null' EXIT INT TERM
+CONNECT_PID=""
+WEB_PID=""
+# 三个子进程同生命周期：脚本退出（Ctrl+C / TERM / 前端进程退出）时一起收掉，
+# 避免留下一条没人管的 connect 继续抢 state 锁、或一个孤立的 daemon。
+stop_all() {
+  [ -n "$WEB_PID" ] && kill "$WEB_PID" 2>/dev/null
+  [ -n "$CONNECT_PID" ] && kill "$CONNECT_PID" 2>/dev/null
+  kill "$DAEMON_PID" 2>/dev/null
+  return 0
+}
+trap stop_all EXIT INT TERM
 
 # 先确认 daemon 真的起来了：端口被占用时它会立刻退出，不能继续把 web
 # 指向一个旧的/别人的 daemon。
@@ -129,8 +144,35 @@ if [ "$READY" != 1 ]; then
   exit 1
 fi
 
+# ── 执行面：本机 connect ───────────────────────────────────────────────
+# 这台机器的心跳与运行时注册全在这里：register 时 probe 本机 agent CLI，
+# 然后按 "<cli>@<machine>" 逐个 upsert 运行时行。daemon 只做 hub，永远不会
+# 替你做这件事。
+if [ "${WORKLOOP_NO_CONNECT:-}" = "1" ]; then
+  echo "connect: 跳过本机接入（WORKLOOP_NO_CONNECT=1）"
+else
+  MACHINE_NAME="${WORKLOOP_MACHINE_NAME:-$(hostname)}"
+  CONNECT_LOG="$WORKLOOP_HOME/connect.log"
+  ./bin/workloop connect --server "http://127.0.0.1:$DAEMON_PORT" --name "$MACHINE_NAME" >>"$CONNECT_LOG" 2>&1 &
+  CONNECT_PID=$!
+  sleep 2
+  if kill -0 "$CONNECT_PID" 2>/dev/null; then
+    echo "connect: 本机已接入 machine=$MACHINE_NAME（日志 $CONNECT_LOG）"
+  else
+    # 一个 state 文件只允许一个 connect。这里不起作用通常意味着本机已有
+    # systemd/bootstrap 拉起的常驻实例——那台才是真正的执行面，不要杀它。
+    CONNECT_PID=""
+    echo "⚠ connect 未能常驻——见 $CONNECT_LOG。" >&2
+    echo "  若本机已有另一个 connect 持有同一 machine 身份，这是预期的；Web 上仍会显示在线。" >&2
+  fi
+fi
+
+# 前端放后台再 wait：前台跑 node 时，TERM 要等 node 自己退出才会进 trap。
+# 放后台后 Ctrl+C / TERM 立刻进 stop_all，把三个进程一起收掉。
 cd web
-HOSTNAME="$HOST" PORT="$WEB_PORT" node server.js
+HOSTNAME="$HOST" PORT="$WEB_PORT" node server.js &
+WEB_PID=$!
+wait "$WEB_PID"
 EOF
   chmod +x "$REL/start-all.sh"
   # start-all.sh 是 quoted heredoc（避免 $ 被展开）；端口占位后统一替换。
@@ -149,6 +191,22 @@ EOF
 ## 快速开始
     ./start-all.sh
     # 打开 http://127.0.0.1:47814
+    # Ctrl+C 一起停（daemon + 本机 connect + 前端）
+
+`start-all.sh` 会顺带把**本机 connect（执行面）**拉起来：daemon 只是 hub，
+探测本机 agent CLI、上报运行时、执行 run 全靠 connect。没有它，`/infra` 上
+这台机器的运行时全都会显示「机器离线」——运行时并没有丢，只是心跳没接上。
+
+## 运行时/执行面
+- 运行时行 = connect 每次 register 时 probe 到的本机 CLI（`<cli>@<机器名>`），
+  daemon 从不自己探测或 spawn agent。
+- connect 日志：`$WORKLOOP_HOME/connect.log`；事故取证再加 `cli.log`/`daemon.log`。
+- 同一份 `WORKLOOP_HOME` 同时只能有一个 connect（state 锁）；本机已有 systemd
+  常驻实例时，用 `WORKLOOP_NO_CONNECT=1 ./start-all.sh`，否则新起的那个会因争锁退出
+  （Web 仍在线，那是预期行为）。
+- connect 按继承来的 `PATH` + 常见安装目录探测 agent CLI。systemd 之类环境里 PATH
+  很窄，探测不到就会"少运行时"：请在 unit 里显式设置 `Environment=PATH=...`，把
+  claude/codex/cursor-agent 所在的 bin 目录带进去。
 
 ## 端口
 - 47814：Web 前端（/backend/* 与 /ws 由它反代到 daemon，浏览器无需直连 daemon 端口）
@@ -159,6 +217,8 @@ EOF
 - DAEMON_PORT（默认见 start-all.sh；本包的反代目标在打包时固化，换端口必须重新打包）
 - WORKLOOP_HOME（默认 ~/.workloop）：**所有持久数据（SQLite、runs、skills）的根目录**
 - WORKLOOP_DB：单独指定 SQLite 路径（优先于 WORKLOOP_HOME/workloop.db）
+- WORKLOOP_MACHINE_NAME（默认 hostname）：本机 connect 上报的机器名；同名机器只允许一台
+- WORKLOOP_NO_CONNECT=1：不启动本机 connect（执行面由 systemd/别处常驻时用）
 
 ## 数据与升级（重要）
 制品（bin/、web/、start-all.sh）与数据（WORKLOOP_HOME）是分开的。升级时**只替换 bin/ 和 web/**，

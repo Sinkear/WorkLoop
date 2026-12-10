@@ -99,7 +99,7 @@ Open **<http://127.0.0.1:47814>**.
 - `workloop connect` is the **execution plane**: it pulls runs, spawns the agent CLI and hosts chats. The daemon never spawns agents itself; keep `connect` running on the machine that has your agent CLIs.
 - Incident forensics: export `$WORKLOOP_HOME/daemon.log` and `$WORKLOOP_HOME/cli.log`; only one `workloop connect` may own a state file at a time (a second one is refused; use a separate `WORKLOOP_HOME` for a second identity).
 - Machine budgets are explicit: `--max-runs`/`--max-spawns` cap total concurrent runs and ACP handshakes, `--max-chats` reserves chat capacity outside that pool, and `--cgroup-dir` plus `--memory-max-mb`/`--cpu-max-percent` place every child in one delegated cgroup v2.
-- The web UI is a separate Next.js app. For a production build use `npm run build && npm start`; `./package.sh` produces a tarball with `start-all.sh` that runs both processes.
+- The web UI is a separate Next.js app. For a production build use `npm run build && npm start`; `./package.sh` produces a tarball with `start-all.sh` that runs the daemon, the web UI and a local `connect` (the execution plane; set `WORKLOOP_NO_CONNECT=1` when `connect` is already supervised elsewhere).
 - On first launch, the web UI walks you through registering a domain (repo URL or `scratch`) and an agent. A runtime appears after `connect` probes the installed agent CLIs.
 
 ### First goal
